@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+exclude = ["tools/ui-visual"]
+members = [
+    "crates/fefw-core",
+    "crates/fefw-assets",
+    "crates/fefw-catalog-bridge",
+    "crates/fefw-cli",
+    "crates/fefw-ui",
+    "crates/fefw-extractor",
+]
+
+[workspace.package]
+# Minimum toolchain declared for workspace compatibility. The locked dependency graph
+# (`nsh-*` require 1.97), not the edition floor (1.85), sets this value.
+rust-version = "1.97"
+
+[workspace.dependencies]
+# Workspace member crates
+fefw-core = { path = "crates/fefw-core" }
+fefw-assets = { path = "crates/fefw-assets" }
+fefw-catalog-bridge = { path = "crates/fefw-catalog-bridge" }
+
+# Shared Core dependencies
+clap = { version = "4.6.7", features = ["derive"] }
+nucleo-matcher = "0.3.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+serde_yaml = "0.9.34"
+thiserror = "2.0.21"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter", "ansi"] }
+zstd = "0.14.3"
+rkyv = "0.8.18"
+sha2 = "0.11"
+tar = "0.4"
+redb = "4.5.0"
+tempfile = "3"
+
+# NSH (Native Shell) UI dependencies.
+# `default-features = false` lives here rather than on the member's `workspace = true`
+# lines: Cargo 1.97 rejects a member that disables a feature the
+# workspace dependency left enabled, so the opt-out has to be the workspace default.
+nsh-core = "0.7.0"
+nsh-base = { version = "0.7.0", default-features = false }
+nsh-engine = { version = "0.7.0", default-features = false }
+nsh-testing = { version = "0.7.0", default-features = false }
+nsh-platform-macos = { version = "0.7.0", default-features = false }
+nsh-platform-windows = { version = "0.7.0", default-features = false }
+nsh-platform-linux = { version = "0.7.0", default-features = false }
