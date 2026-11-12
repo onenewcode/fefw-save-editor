@@ -40,7 +40,7 @@ three adapters: a desktop app, a command-line tool, and a RomFS asset extractor.
 
 ## Run
 
-Requires Rust 1.85+ (2024 edition). From the repository root:
+From the repository root:
 
 ```bash
 cargo run -p fefw-ui
@@ -53,6 +53,14 @@ cargo test --workspace
 The desktop app supports macOS, Windows, and Linux. The core engine is implemented and
 tested (29 tests); the desktop view panes are still a scaffold rendering placeholder
 data. See the [feature catalog](docs/features/FEATURES.md) for status.
+
+## Development
+
+### AI Tooling & Skills
+
+This repository supports semantic code analysis and Agent Skills for AI-assisted development:
+
+- **Code Graph Navigation**: Semantic exploration is configured via Codegraph (`.codegraph/` and codegraph MCP) for precise cross-crate symbol search, caller/callee graphs, and references.
 
 ## Documentation
 

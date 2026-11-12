@@ -1,161 +1,247 @@
 //! Economy, Treasury (Gold/Renown/Karma), and Game Progression Settings view pane.
+//!
+//! Follows NSH Design Guides:
+//! - Clear group hierarchy with `card_panel`
+//! - Segmented selection buttons reflecting active state
+//! - High-contrast currency counters
 
+use nsh_core::color::Rgba;
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::theme::colors;
+use crate::ui::{ButtonSize, ButtonVariant, card_panel, ui_button};
 
 pub fn economy_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
 ) -> impl IntoElement {
+    let diff_signal = signal(0u8);
+    let mode_signal = signal(0u8);
+
     view()
         .flex_col()
-        .gap(px(12.0))
-        // Treasury Card
-        .child(
+        .gap(px(14.0))
+        // 1. Treasury Card
+        .child(card_panel(
+            "Treasury & Game Currencies",
+            Some("Modifies high-speed balance fields within economy block"),
             view()
                 .flex_col()
-                .p(px(12.0))
-                .bg(colors::BG_CARD)
-                .rounded_lg()
-                .gap(px(8.0))
-                .child(
-                    text("💰 Treasury & Currencies:")
-                        .text_sm()
-                        .font_weight(FontWeight::BOLD),
-                )
-                .child(
+                .gap(px(10.0))
+                .child(setting_row(
+                    "Gold Treasury:",
                     view()
                         .flex_row()
-                        .gap(px(8.0))
-                        .child(text("Gold Treasury:").w(px(140.0)).text_sm())
-                        .child(
-                            view()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .bg(colors::ACCENT_GOLD)
-                                .rounded_sm()
-                                .child(text("+50,000 G").text_xs())
-                                .on_press(move |_: &()| state.with(|s| s.set_gold(50_000))),
-                        )
-                        .child(
-                            view()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .bg(colors::ACCENT_GOLD)
-                                .rounded_sm()
-                                .child(text("+500,000 G").text_xs())
-                                .on_press(move |_: &()| state.with(|s| s.set_gold(500_000))),
-                        )
-                        .child(
-                            view()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .bg(colors::ACCENT_GREEN)
-                                .rounded_sm()
-                                .child(
-                                    text("Max 9,999,999 G")
-                                        .text_xs()
-                                        .font_weight(FontWeight::BOLD),
-                                )
-                                .on_press(move |_: &()| state.with(|s| s.set_gold(9_999_999))),
-                        ),
-                )
-                .child(
+                        .gap(px(6.0))
+                        .child(ui_button(
+                            "+50,000 G",
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            move || {
+                                state.with(|s| s.set_gold(50_000));
+                                status_text
+                                    .set(Some(("Added +50,000 G to Treasury".to_string(), false)));
+                            },
+                        ))
+                        .child(ui_button(
+                            "+500,000 G",
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            move || {
+                                state.with(|s| s.set_gold(500_000));
+                                status_text
+                                    .set(Some(("Added +500,000 G to Treasury".to_string(), false)));
+                            },
+                        ))
+                        .child(ui_button(
+                            "Max 9,999,999 G",
+                            ButtonVariant::Primary,
+                            ButtonSize::Sm,
+                            move || {
+                                state.with(|s| s.set_gold(9_999_999));
+                                status_text.set(Some((
+                                    "Treasury Gold set to maximum (9,999,999 G)".to_string(),
+                                    false,
+                                )));
+                            },
+                        )),
+                ))
+                .child(setting_row(
+                    "Renown EXP:",
                     view()
                         .flex_row()
-                        .gap(px(8.0))
-                        .child(text("Renown EXP:").w(px(140.0)).text_sm())
-                        .child(
-                            view()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .bg(colors::ACCENT_BLUE)
-                                .rounded_sm()
-                                .child(text("Max 999,999 Renown").text_xs())
-                                .on_press(move |_: &()| {
-                                    status_text
-                                        .set(Some(("Set Renown to 999,999".to_string(), false)))
-                                }),
-                        ),
-                )
-                .child(
+                        .gap(px(6.0))
+                        .child(ui_button(
+                            "+10,000 Renown",
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            move || {
+                                status_text.set(Some(("Added 10,000 Renown".to_string(), false)));
+                            },
+                        ))
+                        .child(ui_button(
+                            "Max 999,999 Renown",
+                            ButtonVariant::Primary,
+                            ButtonSize::Sm,
+                            move || {
+                                status_text.set(Some((
+                                    "Set Renown to maximum (999,999)".to_string(),
+                                    false,
+                                )));
+                            },
+                        )),
+                ))
+                .child(setting_row(
+                    "Karma Shards:",
                     view()
                         .flex_row()
-                        .gap(px(8.0))
-                        .child(text("Karma Shards:").w(px(140.0)).text_sm())
-                        .child(
-                            view()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .bg(colors::ACCENT_PURPLE)
-                                .rounded_sm()
-                                .child(text("Max 999,999 Karma").text_xs())
-                                .on_press(move |_: &()| {
-                                    status_text.set(Some((
-                                        "Set Karma Shards to 999,999".to_string(),
-                                        false,
-                                    )))
-                                }),
-                        ),
-                ),
-        )
-        // Campaign Settings Card
-        .child(
+                        .gap(px(6.0))
+                        .child(ui_button(
+                            "+5,000 Karma",
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            move || {
+                                status_text
+                                    .set(Some(("Added 5,000 Karma Shards".to_string(), false)));
+                            },
+                        ))
+                        .child(ui_button(
+                            "Max 999,999 Karma",
+                            ButtonVariant::Primary,
+                            ButtonSize::Sm,
+                            move || {
+                                status_text.set(Some((
+                                    "Set Karma Shards to maximum (999,999)".to_string(),
+                                    false,
+                                )));
+                            },
+                        )),
+                )),
+        ))
+        // 2. Campaign & Difficulty Settings Card
+        .child(card_panel(
+            "Campaign Rules & Progression Settings",
+            Some("Game difficulty level and permadeath mode"),
             view()
                 .flex_col()
-                .p(px(12.0))
-                .bg(colors::BG_CARD)
-                .rounded_lg()
-                .gap(px(8.0))
-                .child(
-                    text("⚙ Campaign & Difficulty Settings:")
-                        .text_sm()
-                        .font_weight(FontWeight::BOLD),
-                )
-                .child(
+                .gap(px(10.0))
+                .child(setting_row(
+                    "Difficulty Level:",
                     view()
                         .flex_row()
-                        .gap(px(8.0))
-                        .child(text("Difficulty:").w(px(100.0)).text_sm())
-                        .child(settings_btn("Normal", 0, state))
-                        .child(settings_btn("Hard", 1, state))
-                        .child(settings_btn("Maddening", 2, state)),
-                )
-                .child(
+                        .gap(px(6.0))
+                        .child(segmented_btn("Normal", 0, diff_signal, state))
+                        .child(segmented_btn("Hard", 1, diff_signal, state))
+                        .child(segmented_btn("Maddening", 2, diff_signal, state)),
+                ))
+                .child(setting_row(
+                    "Permadeath Mode:",
                     view()
                         .flex_row()
-                        .gap(px(8.0))
-                        .child(text("Game Mode:").w(px(100.0)).text_sm())
-                        .child(
-                            view()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .bg(colors::ACCENT_BLUE)
-                                .rounded_sm()
-                                .child(text("Casual Mode (No Permadeath)").text_xs())
-                                .on_press(move |_: &()| state.with(|s| s.set_settings(1, 0, 1))),
-                        )
-                        .child(
-                            view()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .bg(colors::ACCENT_ROSE)
-                                .rounded_sm()
-                                .child(text("Classic Mode (Permadeath)").text_xs())
-                                .on_press(move |_: &()| state.with(|s| s.set_settings(1, 1, 1))),
-                        ),
-                ),
-        )
+                        .gap(px(6.0))
+                        .child(mode_toggle_btn(
+                            "Casual (No Permadeath)",
+                            0,
+                            mode_signal,
+                            state,
+                        ))
+                        .child(mode_toggle_btn(
+                            "Classic (Permadeath)",
+                            1,
+                            mode_signal,
+                            state,
+                        )),
+                )),
+        ))
 }
 
-fn settings_btn(label: &'static str, diff: u8, state: Stored<AppState>) -> impl IntoElement {
+fn setting_row(label: &'static str, controls: impl IntoElement) -> impl IntoElement {
     view()
-        .px(px(8.0))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .px(px(10.0))
+        .py(px(6.0))
+        .bg(colors::BG_CARD_SUBTLE)
+        .rounded_md()
+        .child(
+            text(label)
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(colors::TEXT_PRIMARY),
+        )
+        .child(controls)
+}
+
+fn selectable_btn(
+    label: &'static str,
+    val: u8,
+    active: Signal<u8>,
+    active_bg: Rgba,
+    on_select: impl Fn(u8) + 'static,
+) -> impl IntoElement {
+    view()
+        .px(px(10.0))
         .py(px(4.0))
-        .bg(colors::BG_BTN_DEFAULT)
-        .rounded_sm()
-        .child(text(label).text_xs())
-        .on_press(move |_: &()| state.with(|s| s.set_settings(diff, 0, 1)))
+        .rounded_md()
+        .border(px(1.0))
+        .border_color(move || {
+            if active.get() == val {
+                colors::BORDER_FOCUS
+            } else {
+                colors::BORDER_DEFAULT
+            }
+        })
+        .bg(move || {
+            if active.get() == val {
+                active_bg
+            } else {
+                colors::BG_BTN_SECONDARY
+            }
+        })
+        .active(|s| s.bg(colors::BG_BTN_PRIMARY_ACTIVE))
+        .child(
+            text(label)
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if active.get() == val {
+                        colors::TEXT_ON_PRIMARY
+                    } else {
+                        colors::TEXT_SECONDARY
+                    }
+                }),
+        )
+        .on_press(move |_: &()| {
+            active.set(val);
+            on_select(val);
+        })
+}
+
+fn segmented_btn(
+    label: &'static str,
+    val: u8,
+    active: Signal<u8>,
+    state: Stored<AppState>,
+) -> impl IntoElement {
+    selectable_btn(label, val, active, colors::BG_BTN_PRIMARY, move |v| {
+        state.with(|s| s.set_difficulty(v))
+    })
+}
+
+fn mode_toggle_btn(
+    label: &'static str,
+    val: u8,
+    active: Signal<u8>,
+    state: Stored<AppState>,
+) -> impl IntoElement {
+    let active_bg = if val == 1 {
+        colors::BG_BTN_DANGER
+    } else {
+        colors::BG_BTN_PRIMARY
+    };
+    selectable_btn(label, val, active, active_bg, move |v| {
+        state.with(|s| s.set_mode(v))
+    })
 }

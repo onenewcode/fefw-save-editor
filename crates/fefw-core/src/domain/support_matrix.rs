@@ -67,14 +67,12 @@ impl SupportMatrixAggregate {
             phase_counts[r] += 1;
         }
 
-        let mut best_phase = 0;
-        let mut max_count = 0;
-        for (phase, &count) in phase_counts.iter().enumerate() {
-            if count > max_count {
-                max_count = count;
-                best_phase = phase;
-            }
-        }
+        let (best_phase, max_count) = phase_counts
+            .iter()
+            .enumerate()
+            .max_by_key(|&(_, &count)| count)
+            .map(|(phase, &count)| (phase, count))
+            .unwrap_or((0, 0));
 
         if max_count < 32 {
             return None;

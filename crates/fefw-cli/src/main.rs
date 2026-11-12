@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use fefw_assets::{CatalogResolver, UiI18n};
 use fefw_core::SaveFile;
-use fefw_core::infra::i18n::I18nEngine;
 use fefw_core::infra::sniffer::{candidate_save_roots, find_save_directories, scan_save_slots};
 
 #[derive(Parser, Debug)]
@@ -48,10 +48,19 @@ enum Commands {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .init();
+
     let cli = Cli::parse();
+    tracing::debug!(command = ?cli.command, "executing CLI command");
 
     match cli.command {
         Commands::Detect => {
+            tracing::info!("detecting emulator NAND save directories");
             println!("=== Candidate Emulator NAND Save Roots ===");
             let roots = candidate_save_roots();
             if roots.is_empty() {
@@ -79,6 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         Commands::Inspect { path } => {
+            tracing::info!(path = %path.display(), "inspecting save file");
             println!("Inspecting: {}", path.display());
             let save = SaveFile::from_file(&path)?;
 
@@ -129,11 +139,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             let units = save.units()?;
+            let mut catalog = CatalogResolver::new();
+            let _ = catalog.load_active_language("en");
+
             println!("\n--- Units ({} Total) ---", units.len());
             for (i, u) in units.iter().take(15).enumerate() {
+                let unit_name = catalog.unit_name(u.person_id);
+                let class_name = catalog.job_name(u.active_class);
                 println!(
-                    "  #{:<2} PID: 0x{:08X} | Lvl: {:<2} EXP: {:<2} | Class: 0x{:08X}",
-                    i, u.person_id, u.level, u.exp, u.active_class
+                    "  #{:<2} {:<16} (0x{:08X}) | Lvl: {:<2} EXP: {:<2} | Class: {:<14} (0x{:08X})",
+                    i + 1,
+                    unit_name,
+                    u.person_id,
+                    u.level,
+                    u.exp,
+                    class_name,
+                    u.active_class
                 );
             }
             if units.len() > 15 {
@@ -142,13 +163,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         Commands::Verify { path } => {
+            tracing::info!(path = %path.display(), "verifying save file checksums");
             let save = SaveFile::from_file(&path)?;
             let issues = save.container.verify();
             if issues.is_empty() {
+                tracing::info!(path = %path.display(), "save file integrity verified successfully");
                 println!("✅ Save file integrity check passed: 100% Valid!");
             } else {
+                tracing::error!(
+                    path = %path.display(),
+                    issue_count = issues.len(),
+                    "save file integrity check failed"
+                );
+                for issue in &issues {
+                    tracing::error!(issue = %issue, "integrity violation");
+                }
                 eprintln!("❌ Integrity check issues detected:");
-                for issue in issues {
+                for issue in &issues {
                     eprintln!("  - {}", issue);
                 }
                 std::process::exit(1);
@@ -156,18 +187,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         Commands::RepairConvoy { path } => {
-            println!("Repairing convoy warehouse in: {}", path.display());
+            tracing::info!(path = %path.display(), "repairing convoy warehouse");
             let mut save = SaveFile::from_file(&path)?;
             let count = save.repair_convoy()?;
 
-            println!("Successfully salvaged {count} slots. Rebuilding Transporter block...");
+            tracing::info!(salvaged_slots = count, "rebuilding transporter block");
             save.save_atomic(&path, 19)?;
-            println!("✅ Convoy repaired and saved cleanly!");
+            println!("✅ Convoy repaired and saved cleanly (salvaged {count} slots)!");
         }
 
         Commands::Locales => {
+            tracing::info!("listing registered i18n locales");
             println!("=== Registered i18n Locales ===");
-            let i18n = I18nEngine::new();
+            let i18n = UiI18n::new();
             for meta in i18n.list_locales() {
                 println!(
                     "  🌐 [{:<6}] {} ({})",

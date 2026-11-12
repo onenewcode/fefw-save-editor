@@ -20,7 +20,7 @@ owns no domain logic; `fefw-core` has no dependency back on this crate.
 | `inspect <FILE>` | `SaveFile::from_file`, `SaveContainer::header_ok/payload_ok`, `settings`, `economy`, `block_table`, `units` | read-only slot report |
 | `verify <FILE>` | `SaveFile::from_file`, `SaveContainer::verify` | read-only; exits `1` on checksum mismatch |
 | `repair-convoy <FILE>` | `SaveFile::repair_convoy`, `SaveFile::save_atomic` | splices the rebuilt convoy body, re-parses the AST, then writes the slot atomically with a one-time `.bak` guard |
-| `locales` | `infra::i18n::I18nEngine::list_locales` | read-only locale listing |
+| `locales` | `fefw_assets::UiI18n::list_locales` | read-only locale listing |
 
 `<FILE>` is a save slot path (for example `Auto` or `Chapter_Ism_0_2`).
 
@@ -28,9 +28,12 @@ owns no domain logic; `fefw-core` has no dependency back on this crate.
 
 ```text
 fefw-editor (clap) → fefw-core (domain / application / infrastructure)
-                     ↘ no GUI, no reverse dependency
+                   → fefw-assets (i18n / catalog resolution)
+                   ↘ no GUI, no reverse dependency
 ```
 
 The CLI is a thin adapter: it parses arguments, invokes public core APIs, and formats
-output. Binary mutation rules, checksums, and persistence stay in `fefw-core`.
+output. Operational telemetry and diagnostics are emitted via `tracing`, while user-facing
+inspection and verification reports are written to standard output. Binary mutation rules,
+checksums, and persistence stay in `fefw-core`.
 

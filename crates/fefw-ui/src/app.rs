@@ -1,4 +1,9 @@
 //! FEFW Save Editor: Root Application Layout & UI Coordinator.
+//!
+//! Follows NSH Design Guides & Impeccable Design Standards:
+//! - Primary Action Toolbar at Top
+//! - Responsive Main Workspace: Sidebar + Scrollable Domain Pane + Sliding Diff Drawer
+//! - Proper Bottom Status Strip anchored to window bottom
 
 use nsh_core::prelude::*;
 
@@ -36,35 +41,59 @@ pub fn FefwSaveEditorApp(
         .text_color(colors::TEXT_PRIMARY)
         // 1. Top Action Toolbar
         .child(render_toolbar(state, status_text, diff_open, diff_count))
-        // 2. Status Strip
-        .child(render_status_bar(status_text))
-        // 3. Main Workspace: Navigation Sidebar + Tab Content + Diff Drawer
+        // 2. Main Workspace (flex-1): Navigation Sidebar + Scrollable Center Pane + Diff Drawer
         .child(
             view()
+                .flex_1()
                 .flex_row()
                 .w_full()
-                .gap(px(1.0))
                 // Left Navigation Sidebar
                 .child(render_sidebar(active_tab))
-                // Center Domain Content Area
+                // Center Domain Content Area with Scroll
                 .child(
-                    view()
-                        .flex_col()
-                        .p(px(16.0))
-                        .gap(px(12.0))
+                    scroll()
+                        .flex_1()
+                        .p(px(20.0))
+                        .gap(px(16.0))
                         .bg(colors::BG_APP)
                         // Dynamic Tab Header Title
                         .child(
-                            text(move || match active_tab.get() {
-                                Tab::Units => "👥 Characters & Unit Studio",
-                                Tab::Convoy => "📦 Convoy Storage Warehouse (1,329 Slots)",
-                                Tab::Economy => "💰 Economy, Rules & Game Progression",
-                                Tab::Supports => "🤝 Support Matrix & Relationship Graph",
-                                Tab::Flags => "🚩 Dynamic Flag Registry (4.17MB High-Speed Index)",
-                            })
-                            .text_xl()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(colors::TEXT_HEADING),
+                            view()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    text(move || match active_tab.get() {
+                                        Tab::Units => "Characters & Unit Studio",
+                                        Tab::Convoy => "Convoy Storage Warehouse",
+                                        Tab::Economy => "Treasury, Rules & Progression",
+                                        Tab::Supports => "Social Relationship Matrix",
+                                        Tab::Flags => "Game Flag Registry",
+                                    })
+                                    .text_xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(colors::TEXT_HEADING),
+                                )
+                                .child(
+                                    text(move || match active_tab.get() {
+                                        Tab::Units => {
+                                            "Inspect and modify unit stats, caps, proficiencies, and equipment."
+                                        }
+                                        Tab::Convoy => {
+                                            "Manage 1,329 inventory supply slots, stack quantities, and defragment storage."
+                                        }
+                                        Tab::Economy => {
+                                            "Adjust gold treasury, renown, karma shards, and campaign difficulty."
+                                        }
+                                        Tab::Supports => {
+                                            "View and adjust affinity points, unlock conversation milestones."
+                                        }
+                                        Tab::Flags => {
+                                            "Search and toggle story progression, recruitment, and event flags."
+                                        }
+                                    })
+                                    .text_xs()
+                                    .text_color(colors::TEXT_MUTED),
+                                ),
                         )
                         // Dynamic Tab Panes via NSH when(...)
                         .child(when(
@@ -91,4 +120,6 @@ pub fn FefwSaveEditorApp(
                 // Right Pre-Save Diff Drawer
                 .child(render_diff_drawer(diff_open, diff_count)),
         )
+        // 3. Bottom Status Strip (proper desktop status bar)
+        .child(render_status_bar(status_text, state))
 }

@@ -1,147 +1,164 @@
-//! 4.17MB Dynamic Flag Explorer & Category Filtering view pane.
+//! Dynamic Flag Explorer & Category Filtering view pane.
+//!
+//! Follows NSH Design Guides:
+//! - Search input bound to AppState flag_search
+//! - Interactive category filter pills with active state
+//! - High-contrast monospace hash alignment and status toggles
 
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::theme::colors;
+use crate::ui::{ButtonSize, ButtonVariant, card_panel, search_input_box, ui_button};
+
+const FLAG_CATEGORIES: [&str; 5] = ["All", "Recruited", "Met", "Supports", "Unlocks"];
+
+const PREVIEW_FLAGS: [(&str, &str, bool); 6] = [
+    ("0x740DB2B8", "面識_イシュマール (Met: Eshmel)", true),
+    ("0x00BAEAAC", "加入_セオドラ (Recruited: Theodora)", true),
+    ("0xBF5D945E", "面識_アデバヨール (Met: Adebayor)", true),
+    ("0x6153AB88", "機能開放_鍛冶屋 (Unlock Smithy)", true),
+    ("0xE5F6A7B8", "支援会話_イシュマール_セオドラ_A", true),
+    ("0x8CC77116", "加入_竜化_イシエト (Recruited: Eishet)", true),
+];
 
 pub fn flags_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
 ) -> impl IntoElement {
+    let search_query = signal(state.with(|s| s.flag_search.clone()));
+    let active_cat = signal(0usize);
+
+    let mut cat_bar = view().flex_row().gap(px(6.0));
+    for (idx, &cat) in FLAG_CATEGORIES.iter().enumerate() {
+        cat_bar = cat_bar.child(filter_pill(cat, idx, active_cat));
+    }
+
+    let mut entries_list = view().flex_col().gap(px(6.0));
+    for (hash, name, val) in PREVIEW_FLAGS {
+        entries_list = entries_list.child(flag_row(hash, name, val, state, status_text));
+    }
+
     view()
         .flex_col()
-        .gap(px(12.0))
-        // Category Filter Bar
-        .child(
-            view()
-                .flex_row()
-                .gap(px(8.0))
-                .p(px(8.0))
-                .bg(colors::BG_CARD)
-                .rounded_lg()
-                .child(text("Category:").text_sm().font_weight(FontWeight::BOLD))
-                .child(flag_pill("All (~50,098)"))
-                .child(flag_pill("Recruited (加入_)"))
-                .child(flag_pill("Met (面識_)"))
-                .child(flag_pill("Supports (支援会話_)"))
-                .child(flag_pill("Unlocks (機能開放_)"))
-                .child(flag_pill("Achievements (実績_)")),
-        )
-        // Flag Registry Table
-        .child(
-            view()
-                .flex_col()
-                .p(px(12.0))
-                .bg(colors::BG_CARD)
-                .rounded_lg()
-                .gap(px(6.0))
-                .child(
-                    text("Fortune's Weave Flag Registry Preview:")
-                        .text_sm()
-                        .font_weight(FontWeight::BOLD),
-                )
-                .child(flag_row(
-                    "0x740DB2B8",
-                    "面識_イシュマール (Met: Eshmel)",
-                    "True",
-                    state,
-                    status_text,
-                ))
-                .child(flag_row(
-                    "0x00BAEAAC",
-                    "加入_セオドラ (Recruited: Theodora)",
-                    "True",
-                    state,
-                    status_text,
-                ))
-                .child(flag_row(
-                    "0xBF5D945E",
-                    "面識_アデバヨール (Met: Adebayor)",
-                    "True",
-                    state,
-                    status_text,
-                ))
-                .child(flag_row(
-                    "0x6153AB88",
-                    "機能開放_鍛冶屋 (Unlock Smithy)",
-                    "True",
-                    state,
-                    status_text,
-                ))
-                .child(flag_row(
-                    "0xE5F6A7B8",
-                    "支援会話_イシュマール_セオドラ_A",
-                    "True",
-                    state,
-                    status_text,
-                ))
-                .child(flag_row(
-                    "0x8CC77116",
-                    "加入_竜化_イシエト (Recruited: Eishet)",
-                    "True",
-                    state,
-                    status_text,
-                )),
-        )
+        .gap(px(14.0))
+        // 1. Search and Category Filter Bar
+        .child(card_panel(
+            "Flag Explorer & Filters",
+            Some("Total 50,098 boolean event and progression flags"),
+            view().flex_col().gap(px(10.0)).child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(search_input_box(
+                        "Search flags by name or 0x hash...",
+                        search_query,
+                    ))
+                    .child(cat_bar),
+            ),
+        ))
+        // 2. Flag Registry Table Preview
+        .child(card_panel(
+            "Flag Registry Entries",
+            Some("Deterministic FNV-1 64 entity hash + state mapping"),
+            entries_list,
+        ))
 }
 
-fn flag_pill(name: &'static str) -> impl IntoElement {
+fn filter_pill(name: &'static str, id: usize, active_cat: Signal<usize>) -> impl IntoElement {
     view()
         .px(px(8.0))
         .py(px(4.0))
-        .bg(colors::BG_BTN_HOVER)
-        .rounded_sm()
-        .child(text(name).text_xs())
+        .rounded_md()
+        .border(px(1.0))
+        .border_color(move || {
+            if active_cat.get() == id {
+                colors::BORDER_FOCUS
+            } else {
+                colors::BORDER_DEFAULT
+            }
+        })
+        .bg(move || {
+            if active_cat.get() == id {
+                colors::BG_BTN_PRIMARY
+            } else {
+                colors::BG_CARD_SUBTLE
+            }
+        })
+        .active(|s| s.bg(colors::BG_BTN_PRIMARY_ACTIVE))
+        .child(
+            text(name)
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if active_cat.get() == id {
+                        colors::TEXT_ON_PRIMARY
+                    } else {
+                        colors::TEXT_SECONDARY
+                    }
+                }),
+        )
+        .on_press(move |_: &()| active_cat.set(id))
 }
 
 fn flag_row(
     hash: &'static str,
     name: &'static str,
-    val: &'static str,
+    val: bool,
     _state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
 ) -> impl IntoElement {
     let flag_val = signal(val);
     view()
         .flex_row()
-        .gap(px(12.0))
-        .child(
-            text(hash)
-                .w(px(100.0))
-                .text_xs()
-                .font_family("monospace")
-                .text_color(colors::TEXT_MUTED),
-        )
-        .child(
-            text(name)
-                .w(px(280.0))
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM),
-        )
-        .child(
-            text(move || flag_val.get().to_string())
-                .w(px(60.0))
-                .text_xs()
-                .font_weight(FontWeight::BOLD)
-                .text_color(colors::ACCENT_GREEN),
-        )
+        .items_center()
+        .justify_between()
+        .px(px(10.0))
+        .py(px(5.0))
+        .rounded_md()
+        .bg(colors::BG_CARD_SUBTLE)
         .child(
             view()
-                .px(px(8.0))
-                .py(px(2.0))
-                .bg(colors::BG_BTN_DEFAULT)
-                .rounded_sm()
-                .child(text("Toggle").text_xs())
-                .on_press(move |_: &()| {
-                    flag_val.update(|v| {
-                        if *v == "True" {
-                            *v = "False";
-                        } else {
-                            *v = "True";
-                        }
-                    });
-                    status_text.set(Some((format!("Toggled flag {hash}"), false)));
-                }),
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .child(
+                    text(hash)
+                        .w(px(90.0))
+                        .text_xs()
+                        .font_family("monospace")
+                        .text_color(colors::TEXT_MUTED),
+                )
+                .child(
+                    text(name)
+                        .w(px(260.0))
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colors::TEXT_PRIMARY),
+                )
+                .child(
+                    text(move || if flag_val.get() { "True" } else { "False" })
+                        .w(px(50.0))
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(move || {
+                            if flag_val.get() {
+                                colors::STATUS_SUCCESS
+                            } else {
+                                colors::TEXT_MUTED
+                            }
+                        }),
+                ),
         )
+        .child(ui_button(
+            "Toggle",
+            ButtonVariant::Secondary,
+            ButtonSize::Sm,
+            move || {
+                let next = !flag_val.get();
+                flag_val.set(next);
+                status_text.set(Some((format!("Toggled flag {hash} to {next}"), false)));
+            },
+        ))
 }

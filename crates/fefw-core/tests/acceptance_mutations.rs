@@ -38,6 +38,7 @@ fn test_ac_mut_01_to_08_unit_attributes_and_masteries() {
     };
 
     let target_stats = UnitStats {
+        hp_gained: 15,
         str: 45,
         mag: 30,
         dex: 28,
@@ -46,9 +47,12 @@ fn test_ac_mut_01_to_08_unit_attributes_and_masteries() {
         def: 24,
         res: 19,
         cha: 33,
-        hp_gained: 15,
     };
     unit.write_stats_in_place(&mut payload, target_stats);
+    // Verify exact byte positions: index 0 (HP gained) at +37, index 1 (Str) at +39
+    assert_eq!(i16::from_le_bytes([payload[47], payload[48]]), 15);
+    assert_eq!(i16::from_le_bytes([payload[49], payload[50]]), 45);
+    assert_eq!(i16::from_le_bytes([payload[63], payload[64]]), 33);
     let read_back_stats = UnitStats::from_slice(&[
         i16::from_le_bytes([payload[47], payload[48]]),
         i16::from_le_bytes([payload[49], payload[50]]),
@@ -70,7 +74,7 @@ fn test_ac_mut_01_to_08_unit_attributes_and_masteries() {
     // AC-MUT-03 & 04: set_level and set_exp (+59 and +60)
     unit.write_level_exp_in_place(&mut payload, 42, 85);
     assert_eq!(payload[69], 42); // start(10) + 59
-    assert_eq!(payload[70], 85); // start(10) + 60
+    assert_eq!(read_u16_le(&payload[70..72]), 4185); // start(10) + 60..62: (42 - 1) * 100 + 85 = 4185
 
     // AC-MUT-05: set_job / set_class (+14)
     unit.write_active_class_in_place(&mut payload, 0xABCDEF01);
@@ -190,6 +194,10 @@ fn test_ac_mut_25_to_29_mounts_battalions_supports() {
     let ride_body = ride_pool.serialize_body();
     assert_eq!(ride_body[0], 0);
     assert_eq!(read_u16_le(&ride_body[1..3]), RIDE_CAPACITY as u16);
+    assert_eq!(
+        ride_body.len(),
+        3 + ride_pool.rides[0].serialize().len() + 199
+    );
 
     // AC-MUT-26: with_legions (LegionPool 300 capacity)
     let legion = Legion {
@@ -201,6 +209,7 @@ fn test_ac_mut_25_to_29_mounts_battalions_supports() {
     let legion_body = legion_pool.serialize_body();
     assert_eq!(legion_body[0], 0);
     assert_eq!(read_u16_le(&legion_body[1..3]), LEGION_CAPACITY as u16);
+    assert_eq!(legion_body.len(), 3 + 17 + 299);
 
     // AC-MUT-27: set_points (Support points in-place, preserving extra word)
     let mut matrix = SupportMatrixAggregate::default();

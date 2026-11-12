@@ -31,7 +31,12 @@ pub struct FlagMap {
 
 impl FlagMap {
     pub fn serialize_body(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let body_len = 3 + self
+            .flags
+            .iter()
+            .map(|fl| if fl.is_wide { 9 } else { 5 })
+            .sum::<usize>();
+        let mut out = Vec::with_capacity(body_len);
         // Tag 0 + u16 count
         out.push(0);
         let mut count_bytes = [0u8; 2];

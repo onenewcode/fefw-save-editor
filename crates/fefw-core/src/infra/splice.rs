@@ -5,6 +5,8 @@
 
 use std::collections::HashSet;
 
+use tracing::{debug, error, trace};
+
 use super::endian::{read_u32_le, write_u32_le};
 
 use super::ast::SaveTree;
@@ -34,6 +36,15 @@ pub fn splice(
     let node = &tree.nodes[owner];
     let delta = insert.len() as isize - length as isize;
     let stop = at + length;
+
+    trace!(
+        owner,
+        at = format_args!("{at:#08x}"),
+        length,
+        insert_len = insert.len(),
+        delta,
+        "initiating AST splice operation"
+    );
 
     if (delta & 3) != 0 {
         return Err(SaveError::Corrupted(
@@ -78,7 +89,13 @@ pub fn splice(
     }
 
     // Construct new payload
-    let new_len = (payload.len() as isize + delta) as usize;
+    let new_len = (payload.len() as isize)
+        .checked_add(delta)
+        .filter(|&len| len >= 0)
+        .map(|len| len as usize)
+        .ok_or_else(|| {
+            SaveError::Corrupted("Splice resulting payload length is negative".to_string())
+        })?;
     let mut new_payload = Vec::with_capacity(new_len);
     new_payload.extend_from_slice(&payload[..at]);
     new_payload.extend_from_slice(insert);
@@ -148,11 +165,24 @@ pub fn splice(
         .collect();
 
     if !lost.is_empty() || !gained.is_empty() {
+        error!(
+            lost_count = lost.len(),
+            gained_count = gained.len(),
+            "splice invariant failed: AST node mismatch after edit"
+        );
         return Err(SaveError::Corrupted(format!(
             "Splice invariant failed: lost {:?}, gained {:?}",
             lost, gained
         )));
     }
+
+    debug!(
+        owner,
+        at = format_args!("{at:#08x}"),
+        old_len = payload.len(),
+        new_len = new_payload.len(),
+        "splice succeeded with verified AST read-back"
+    );
 
     Ok(new_payload)
 }
@@ -169,6 +199,13 @@ pub fn copy_object(
     }
 
     let n = &tree.nodes[node_idx];
+    trace!(
+        node_idx,
+        orig_start = format_args!("{:#08x}", n.start),
+        new_start = format_args!("{new_start:#08x}"),
+        len = n.end - n.start,
+        "cloning AST object node"
+    );
     let mut buf = payload[n.start..n.end].to_vec();
     let shift = new_start as isize - n.start as isize;
 
@@ -215,6 +252,9 @@ mod tests {
             u_ends: vec![],
         };
         assert!(splice(&dummy_tree, &[0u8; 64], 0, 4, 0, &[1, 2, 3]).is_err());
+
+        // Negative delta overflow check
+        assert!(splice(&dummy_tree, &[0u8; 64], 0, 4, 100, &[]).is_err());
 
         // Construct a synthetic 80-byte payload with 2 members and 1 table
         // 0: struct pointing to 64 with 2 members

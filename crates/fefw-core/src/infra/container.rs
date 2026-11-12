@@ -14,6 +14,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use tracing::{debug, error, info, trace, warn};
+
 use super::endian::{read_u32_le, write_u32_le};
 
 use super::hash::{fnv1_32, fnv1a_32};
@@ -65,6 +67,12 @@ impl SaveContainer {
         // Decompress payload
         let payload = zstd::decode_all(&raw[zstd_offset..])
             .map_err(|e| SaveError::DecompressionError(e.to_string()))?;
+
+        debug!(
+            zstd_offset,
+            payload_len = payload.len(),
+            "successfully decompressed save container payload"
+        );
 
         let container = Self {
             raw,
@@ -160,6 +168,16 @@ impl SaveContainer {
             out.resize(0x124, 0);
         }
 
+        // Sync cached difficulty and mode into container header (load-screen summary at 38..40)
+        // Python fefw_save.py:259: if st and out[36] == 15: out[38] = st[1]; out[39] = st[2]
+        if out.len() > 39
+            && out[36] == 15
+            && let Some((diff, mode)) = extract_loadscreen_settings_summary(&payload_copy)
+        {
+            out[38] = diff;
+            out[39] = mode;
+        }
+
         // Update container length and magic fields
         let total_minus_104 = (out.len() - 0x104) as u32;
         write_u32_le(&mut out[0x100..0x104], total_minus_104);
@@ -186,6 +204,13 @@ impl SaveContainer {
             write_u32_le(&mut out[8..12], header_hash);
         }
 
+        debug!(
+            raw_len = payload_copy.len(),
+            compressed_len = compressed_frame.len(),
+            payload_hash = format_args!("{payload_hash:#010x}"),
+            "serialized and compressed save container"
+        );
+
         Ok(out)
     }
 
@@ -195,6 +220,7 @@ impl SaveContainer {
     /// 3. Flushes and atomically renames `<path>.tmp` to `<path>`.
     pub fn save_atomic(&self, path: impl AsRef<Path>, level: i32) -> Result<()> {
         let target_path = path.as_ref();
+        info!(target = %target_path.display(), level, "initiating atomic save to disk");
 
         // 1. Create virgin backup if not present
         if target_path.exists() {
@@ -202,7 +228,11 @@ impl SaveContainer {
             bak_os.push(".bak");
             let bak_path = PathBuf::from(bak_os);
             if !bak_path.exists() {
-                let _ = fs::copy(target_path, &bak_path);
+                if let Err(e) = fs::copy(target_path, &bak_path) {
+                    warn!(error = %e, backup = %bak_path.display(), "failed to create virgin .bak backup");
+                } else {
+                    info!(backup = %bak_path.display(), "preserved virgin .bak backup");
+                }
             }
         }
 
@@ -217,9 +247,24 @@ impl SaveContainer {
         fs::write(&tmp_path, &bytes)?;
 
         // 4. Atomic rename
-        fs::rename(&tmp_path, target_path)?;
+        if let Err(e) = fs::rename(&tmp_path, target_path) {
+            error!(error = %e, temp = %tmp_path.display(), target = %target_path.display(), "atomic rename failed");
+            return Err(SaveError::Io(e));
+        }
 
+        info!(target = %target_path.display(), bytes = bytes.len(), "atomic save completed successfully");
         Ok(())
+    }
+}
+
+/// Extracts cached campaign difficulty and mode from payload header if available.
+pub fn extract_loadscreen_settings_summary(payload: &[u8]) -> Option<(u8, u8)> {
+    if payload.len() > 15 && payload.get(12) == Some(&15) {
+        Some((payload[14], payload[15]))
+    } else if payload.len() > 11 && payload.get(8) == Some(&15) {
+        Some((payload[10], payload[11]))
+    } else {
+        None
     }
 }
 
@@ -249,6 +294,10 @@ pub fn fix_embedded_hashes(payload: &mut [u8]) {
 
     // Process from deepest to outermost
     spots.sort_unstable_by(|a, b| b.cmp(a));
+    trace!(
+        count = spots.len(),
+        "scanning embedded sub-saves for checksum healing"
+    );
 
     for at in spots {
         if at + 16 > payload.len() {
@@ -259,6 +308,12 @@ pub fn fix_embedded_hashes(payload: &mut [u8]) {
 
         if version == 1 && at + 32 + size <= payload.len() {
             let hash = fnv1_32(&payload[at + 32..at + 32 + size]);
+            trace!(
+                offset = at,
+                size,
+                hash = format_args!("{hash:#010x}"),
+                "healed embedded sub-save checksum"
+            );
             write_u32_le(&mut payload[at + 8..at + 12], hash);
         }
     }
@@ -333,5 +388,28 @@ mod tests {
 
         let written_hash = read_u32_le(&payload[sub_at + 8..sub_at + 12]);
         assert_eq!(written_hash, expected_hash);
+    }
+
+    #[test]
+    fn test_container_syncs_cached_settings_into_header() {
+        let mut payload = vec![0u8; 64];
+        payload[12] = 15; // valid settings marker
+        payload[13] = 2; // playthrough
+        payload[14] = 3; // difficulty = Maddening
+        payload[15] = 1; // mode = Classic
+
+        let mut raw = create_synthetic_container(&payload);
+        raw[36] = 15; // load-screen summary marker in raw header
+        raw[38] = 0; // old difficulty
+        raw[39] = 0; // old mode
+
+        let container = SaveContainer::from_bytes(raw, None).expect("parse");
+        let reencoded = container.to_bytes(3).expect("to_bytes");
+
+        assert_eq!(reencoded[38], 3); // difficulty synced
+        assert_eq!(reencoded[39], 1); // mode synced
+
+        let reparsed = SaveContainer::from_bytes(reencoded, None).expect("reparse");
+        assert!(reparsed.header_ok()); // header checksum valid with updated 38, 39
     }
 }

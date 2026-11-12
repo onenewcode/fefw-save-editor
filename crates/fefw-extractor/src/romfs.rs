@@ -17,9 +17,30 @@ pub struct RomFsExtractor {
 
 impl RomFsExtractor {
     pub fn new(rom_root: impl Into<PathBuf>) -> Self {
-        Self {
-            rom_root: rom_root.into(),
-        }
+        let root = rom_root.into();
+        let resolved = if root.join("Msg").is_dir() {
+            root
+        } else if root.join("romfs").join("Msg").is_dir() {
+            root.join("romfs")
+        } else if let Ok(entries) = std::fs::read_dir(&root) {
+            let mut candidate = root.clone();
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    if p.join("Msg").is_dir() {
+                        candidate = p;
+                        break;
+                    } else if p.join("romfs").join("Msg").is_dir() {
+                        candidate = p.join("romfs");
+                        break;
+                    }
+                }
+            }
+            candidate
+        } else {
+            root
+        };
+        Self { rom_root: resolved }
     }
 
     /// Discovers all available language message directories under `Msg/`.
@@ -28,12 +49,12 @@ impl RomFsExtractor {
     /// Recognizes standard Nintendo Switch region codes:
     /// - `JPja` / `ja` -> "ja" (Japanese)
     /// - `USen` / `EUen` / `en` -> "en" (English)
-    /// - `CNzh` / `zh-CN` -> "zh-CN" (Simplified Chinese)
+    /// - `CNzh` / `zh-CN` / `zh` -> "zh" (Simplified Chinese)
     /// - `TWzh` / `zh-TW` -> "zh-TW" (Traditional Chinese)
-    /// - `FRfr` / `fr` -> "fr" (French)
-    /// - `GEde` / `de` -> "de" (German)
-    /// - `ITit` / `it` -> "it" (Italian)
-    /// - `SPes` / `es` -> "es" (Spanish)
+    /// - `FRfr` / `EUfr` / `USfr` / `fr` -> "fr" (French)
+    /// - `GEde` / `EUde` / `de` -> "de" (German)
+    /// - `ITit` / `EUit` / `it` -> "it" (Italian)
+    /// - `SPes` / `EUes` / `USes` / `es` -> "es" (Spanish)
     /// - `KRko` / `ko` -> "ko" (Korean)
     pub fn discover_languages(&self) -> Vec<(String, PathBuf)> {
         let mut list = Vec::new();
@@ -48,12 +69,12 @@ impl RomFsExtractor {
                 let code = match dirname {
                     "JPja" | "ja" => "ja",
                     "USen" | "EUen" | "en" => "en",
-                    "CNzh" | "zh-CN" => "zh-CN",
+                    "CNzh" | "zh-CN" | "zh" => "zh",
                     "TWzh" | "zh-TW" => "zh-TW",
-                    "FRfr" | "fr" => "fr",
-                    "GEde" | "de" => "de",
-                    "ITit" | "it" => "it",
-                    "SPes" | "es" => "es",
+                    "FRfr" | "EUfr" | "USfr" | "fr" => "fr",
+                    "GEde" | "EUde" | "de" => "de",
+                    "ITit" | "EUit" | "it" => "it",
+                    "SPes" | "EUes" | "USes" | "es" => "es",
                     "KRko" | "ko" => "ko",
                     other => other,
                 };
@@ -119,7 +140,26 @@ impl RomFsExtractor {
                     let Ok(s) = std::str::from_utf8(chunk) else {
                         continue;
                     };
-                    if s.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                    if s.chars().all(|c| {
+                        c.is_alphanumeric()
+                            || matches!(
+                                c,
+                                '_' | '+'
+                                    | '＋'
+                                    | '|'
+                                    | '['
+                                    | ']'
+                                    | '-'
+                                    | '.'
+                                    | '・'
+                                    | ' '
+                                    | '/'
+                                    | '('
+                                    | ')'
+                                    | '（'
+                                    | '）'
+                            )
+                    }) {
                         strings.push(s.to_string());
                     }
                 }

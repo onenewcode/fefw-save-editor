@@ -40,13 +40,13 @@ impl MsbtFile {
 
     /// Parse raw MSBT binary buffer.
     pub fn parse(raw: &[u8]) -> Result<Self> {
-        if raw.len() < 32 || &raw[0..8] != b"MsgStrt2" {
+        if raw.len() < 32 || (&raw[0..8] != b"MsgStdBn" && &raw[0..8] != b"MsgStrt2") {
             return Err(SaveError::Corrupted(
-                "Not an MSBT file (expected MsgStrt2 header)".to_string(),
+                "Not an MSBT file (expected MsgStdBn or MsgStrt2 header)".to_string(),
             ));
         }
 
-        let is_utf16 = raw.get(0x0C..0x0E) == Some(&[0xFF, 0xFE]);
+        let is_utf16 = raw.get(0x0C) == Some(&1) || raw.get(0x0A) == Some(&1);
 
         // Find LBL1 and TXT2 sections
         let lbl_pos = raw
@@ -115,23 +115,49 @@ impl MsbtFile {
                 while end + 1 < raw.len() && (raw[end] != 0 || raw[end + 1] != 0) {
                     end += 2;
                 }
-                let u16_slice: Vec<u16> = raw[str_start..end]
-                    .chunks_exact(2)
-                    .map(read_u16_le)
-                    .collect();
-                String::from_utf16_lossy(&u16_slice)
+                let mut chars = Vec::new();
+                let mut p = str_start;
+                while p + 1 < end {
+                    let code = read_u16_le(&raw[p..p + 2]);
+                    if code == 0x000E {
+                        // MSBT control tag: group(u16), type(u16), arg_len_bytes(u16)
+                        if p + 8 <= end {
+                            let arg_len = read_u16_le(&raw[p + 6..p + 8]) as usize;
+                            p += 8 + arg_len;
+                        } else {
+                            break;
+                        }
+                    } else {
+                        chars.push(code);
+                        p += 2;
+                    }
+                }
+                String::from_utf16_lossy(&chars).trim().to_string()
             } else {
                 let end = raw[str_start..]
                     .iter()
                     .position(|&b| b == 0)
                     .map(|p| str_start + p)
                     .unwrap_or(raw.len());
-                String::from_utf8_lossy(&raw[str_start..end]).to_string()
+                let mut bytes = Vec::new();
+                let mut p = str_start;
+                while p < end {
+                    if raw[p] == 0x0E {
+                        if p + 7 <= end {
+                            let arg_len = read_u16_le(&raw[p + 5..p + 7]) as usize;
+                            p += 7 + arg_len;
+                        } else {
+                            break;
+                        }
+                    } else {
+                        bytes.push(raw[p]);
+                        p += 1;
+                    }
+                }
+                String::from_utf8_lossy(&bytes).trim().to_string()
             };
 
-            // Strip MSBT control escape sequences (starts with 0x0E)
-            let clean_text = text.split('\x0E').next().unwrap_or("").trim().to_string();
-            texts.push(clean_text);
+            texts.push(text);
         }
 
         // Map labels to texts
@@ -143,5 +169,75 @@ impl MsbtFile {
         }
 
         Ok(Self { messages })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_msbt_utf16_and_control_tags() {
+        // Construct a synthetic MSBT with MsgStrt2, UTF-16 BOM, LBL1, and TXT2
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"MsgStrt2"); // 0..8
+        raw.extend_from_slice(&[0xFF, 0xFE]); // 8..10 BOM
+        raw.extend_from_slice(&[0, 0]); // 10..12
+        raw.extend_from_slice(&[1, 0, 0, 0]); // 12..16 encoding = 1
+        raw.resize(32, 0); // 16..32 rest of header
+
+        // LBL1 section
+        let _lbl_start = raw.len();
+        raw.extend_from_slice(b"LBL1");
+        raw.extend_from_slice(&[0; 12]); // 16-byte section header
+        let _lbl_body = raw.len();
+        raw.extend_from_slice(&1u32.to_le_bytes()); // 1 bucket
+        let entry_off = 4 + 8; // offset from lbl_body to entries
+        raw.extend_from_slice(&1u32.to_le_bytes()); // count = 1
+        raw.extend_from_slice(&(entry_off as u32).to_le_bytes()); // offset
+
+        // Label entry: len(u8), name, txt_index(u32)
+        let label_name = b"MIID_IronSword";
+        raw.push(label_name.len() as u8);
+        raw.extend_from_slice(label_name);
+        raw.extend_from_slice(&0u32.to_le_bytes()); // index 0
+
+        // Pad to 16-byte boundary
+        while raw.len() % 16 != 0 {
+            raw.push(0);
+        }
+
+        // TXT2 section
+        let _txt_start = raw.len();
+        raw.extend_from_slice(b"TXT2");
+        raw.extend_from_slice(&[0; 12]); // 16-byte section header
+        let _txt_body = raw.len();
+        raw.extend_from_slice(&1u32.to_le_bytes()); // count = 1
+        let str_rel_off = 4 + 4; // offset from txt_body
+        raw.extend_from_slice(&(str_rel_off as u32).to_le_bytes());
+
+        // UTF-16 text with control sequence: "Iron " + 0x000E tag + "Sword"
+        let prefix: Vec<u16> = "Iron ".encode_utf16().collect();
+        for code in prefix {
+            raw.extend_from_slice(&code.to_le_bytes());
+        }
+        // Control sequence: 0x000E, group=1, tag=2, arg_len=4, 4 bytes arg
+        raw.extend_from_slice(&0x000Eu16.to_le_bytes());
+        raw.extend_from_slice(&1u16.to_le_bytes());
+        raw.extend_from_slice(&2u16.to_le_bytes());
+        raw.extend_from_slice(&4u16.to_le_bytes());
+        raw.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        let suffix: Vec<u16> = "Sword".encode_utf16().collect();
+        for code in suffix {
+            raw.extend_from_slice(&code.to_le_bytes());
+        }
+        // null terminator (u16 0)
+        raw.extend_from_slice(&[0, 0]);
+
+        let msbt = MsbtFile::parse(&raw).expect("parse msbt");
+        assert_eq!(
+            msbt.messages.get("MIID_IronSword").map(|s| s.as_str()),
+            Some("Iron Sword")
+        );
     }
 }

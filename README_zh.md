@@ -36,7 +36,7 @@ FEFW Save Editor 用于读取、分析和编辑 Switch 平台及 Eden、Ryujinx�
 
 ## 运行
 
-需要 Rust 1.85+（2024 edition）。在仓库根目录执行：
+在仓库根目录执行：
 
 ```bash
 cargo run -p fefw-ui
@@ -48,6 +48,15 @@ cargo test --workspace
 
 桌面应用支持 macOS、Windows 与 Linux。核心引擎已实现并通过 29 项测试；桌面视图面板
 仍为展示占位数据的脚手架。各功能状态见[功能目录](docs/features/FEATURES.md)。
+
+## 开发
+
+### AI 辅助与 Agent Skills
+
+本项目支持代码图谱与 Agent Skills 辅助开发与代码评审：
+
+- **代码图谱导航**：项目已配置 Codegraph（`.codegraph/` 知识库及 codegraph MCP 服务），支持在工作区多 crate 之间进行精准语义导航、调用链追踪与符号引用检索。
+
 
 ## 文档
 

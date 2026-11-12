@@ -5,13 +5,12 @@ and exposes typed accessors that locate and parse child aggregates on demand:
 
 | Aggregate | Responsibility | Key invariants |
 | :--- | :--- | :--- |
-| `UnitAggregate` | One unit record: 9 gained stats (s16), level/exp, HP, person/class ids, weapon masteries, class list, carried items, skill lists | level 1..99; items tagged `0x41` (5B) / `0x61` (13B); skills tagged `0x43` |
-| `ConvoyAggregate` | Transporter warehouse | fixed 1,329 slots; empty = 2B, occupied = 7B/15B; salvage/repair restores alignment |
+| `UnitAggregate` | One unit record: 9 gained stats (s16: HP, Str, Mag, Dex, Spd, Lck, Def, Res, Cha), level/exp (u16 cumulative EXP), HP, person/class ids, weapon masteries, class list, carried items, skill lists | level 1..99; items tagged `0x41` (5B) / `0x61` (13B); skills tagged `0x43` |
+| `ConvoyAggregate` | Transporter warehouse | fixed 1,329 slots; empty = 2B, occupied = 7B/15B; salvage/repair locates damaged nodes and restores alignment |
 | `SupportMatrixAggregate` | Support point pairs + conversation flags | 12-byte entries; points 0..3200; `extra` word preserved |
 | `FlagRegistryAggregate` | `GameUserData` flag maps | narrow 5B (`hash,u8`) vs wide 9B (`hash,0xFF,i32`); promotion triggers a splice |
-| `EconomyAggregate` | Gold, renown, karma shards | gold @ +6, renown @ +10, karma @ +15 within `GameUserData` |
-| `RidePool` / `LegionPool` | Mount / battalion storage | 200 rides, 300 legions |
-| `Catalog` | Static entity metadata | embedded YAML, keyed by 32-bit id hash |
+| `EconomyAggregate` | Gold, renown, karma shards | tag 23 at `node.start + 4`; gold @ body + 6, renown @ body + 10, karma @ body + 15 within `GameUserData` body |
+| `RidePool` / `LegionPool` | Mount / battalion storage | 200 rides, 300 legions; unused slots padded with 0x00 single-byte markers |
 | `UnitPreset` | Serializable unit build templates | JSON import/export; god-mode / base-reset templates |
 
 In-place writers (e.g. `write_stats_in_place`, `write_gold_in_place`) mutate fixed-width
@@ -28,7 +27,6 @@ specification.
 | `convoy.rs` | `ConvoyAggregate`, `ConvoySlot`, `CONVOY_CAPACITY` (1329), salvage |
 | `support_matrix.rs` | `SupportMatrixAggregate`, conversation flag hashing |
 | `flag_registry.rs` | `FlagRegistryAggregate`, `FlagMap`, `FlagEntry` (narrow/wide) |
-| `economy.rs` | `EconomyAggregate`, `GameSettings` |
+| `economy.rs` | `EconomyAggregate`, `GameSettings`, `Difficulty`, `GameMode` |
 | `mounts.rs` | `RidePool` (200), `LegionPool` (300) |
-| `catalog.rs` | `Catalog` — embedded YAML entity metadata |
 | `preset.rs` | `UnitPreset` JSON templates |

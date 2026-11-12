@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
+use tracing::{debug, error, info};
 
 use crate::error::{Result, SaveError};
 
@@ -71,6 +72,13 @@ pub fn create_snapshot(save_path: impl AsRef<Path>, label: &str) -> Result<Snaps
     let meta_json = serde_json::to_string_pretty(&meta).unwrap_or_default();
     fs::write(meta_path, meta_json)?;
 
+    info!(
+        id = %meta.id,
+        slot = %meta.slot_name,
+        size = meta.file_size,
+        "created save snapshot archive"
+    );
+
     Ok(meta)
 }
 
@@ -109,12 +117,21 @@ pub fn list_snapshots(save_path: impl AsRef<Path>) -> Result<Vec<SnapshotMeta>> 
     }
 
     results.sort_by_key(|s| std::cmp::Reverse(s.timestamp_secs));
+    debug!(
+        slot = slot_name,
+        count = results.len(),
+        "listed historical snapshots"
+    );
     Ok(results)
 }
 
 /// Restore a milestone snapshot over a target save slot.
 pub fn restore_snapshot(snapshot: &SnapshotMeta, target_save_path: impl AsRef<Path>) -> Result<()> {
     if !snapshot.file_path.exists() {
+        error!(
+            snapshot_path = %snapshot.file_path.display(),
+            "cannot restore snapshot: file does not exist"
+        );
         return Err(SaveError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             format!("Snapshot file not found: {}", snapshot.file_path.display()),
@@ -123,6 +140,11 @@ pub fn restore_snapshot(snapshot: &SnapshotMeta, target_save_path: impl AsRef<Pa
 
     let target = target_save_path.as_ref();
     fs::copy(&snapshot.file_path, target)?;
+    info!(
+        id = %snapshot.id,
+        target = %target.display(),
+        "restored milestone snapshot to target save slot"
+    );
     Ok(())
 }
 

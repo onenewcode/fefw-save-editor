@@ -16,11 +16,20 @@ mod app;
 mod components;
 mod state;
 mod theme;
+mod ui;
 mod views;
 
 use app::FefwSaveEditorApp;
 
 fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    tracing::info!("starting FEFW Save Editor Longbridge NSH desktop application");
     let root = Root::of::<FefwSaveEditorApp>().app_id("io.github.fefw-save-editor");
 
     let options = AppOptions {
@@ -30,5 +39,5 @@ fn main() -> ExitCode {
         ..Default::default()
     };
 
-    run_app(AppSource::Rust(root), options)
+    run_app(AppSource::Rust(root), options).into()
 }

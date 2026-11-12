@@ -37,6 +37,7 @@ desktop.ini
 .agents/
 .claude/
 .codex/
+.grok/
 
 # Temporary Saves & Snapshot Test Artifacts
 *.tmp

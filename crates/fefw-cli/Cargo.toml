@@ -9,4 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 fefw-core = { workspace = true }
+fefw-assets = { workspace = true }
 clap = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

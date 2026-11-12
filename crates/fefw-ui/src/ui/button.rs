@@ -1,0 +1,81 @@
+//! Styled Button Component for FEFW Save Editor UI Design System.
+
+use nsh_base::button;
+use nsh_core::prelude::*;
+
+use crate::theme::colors;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonVariant {
+    Primary,
+    Secondary,
+    Danger,
+    Ghost,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum ButtonSize {
+    Sm,
+    Md,
+}
+
+pub fn ui_button(
+    label: impl IntoReactive<SharedString> + 'static,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let (px_val, py_val, is_sm) = match size {
+        ButtonSize::Sm => (px(8.0), px(3.0), true),
+        ButtonSize::Md => (px(12.0), px(6.0), false),
+    };
+
+    let bg_normal = match variant {
+        ButtonVariant::Primary => colors::BG_BTN_PRIMARY,
+        ButtonVariant::Secondary => colors::BG_BTN_SECONDARY,
+        ButtonVariant::Danger => colors::BG_BTN_DANGER,
+        ButtonVariant::Ghost => colors::BG_HEADER,
+    };
+
+    let bg_active = match variant {
+        ButtonVariant::Primary => colors::BG_BTN_PRIMARY_ACTIVE,
+        ButtonVariant::Secondary => colors::BG_BTN_SECONDARY_ACTIVE,
+        ButtonVariant::Danger => colors::BG_BTN_DANGER_ACTIVE,
+        ButtonVariant::Ghost => colors::BG_BTN_GHOST_HOVER,
+    };
+
+    let text_col = match variant {
+        ButtonVariant::Primary => colors::TEXT_ON_PRIMARY,
+        ButtonVariant::Danger => colors::TEXT_ON_DANGER,
+        ButtonVariant::Secondary => colors::TEXT_PRIMARY,
+        ButtonVariant::Ghost => colors::TEXT_SECONDARY,
+    };
+
+    let txt = if is_sm {
+        text(label)
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(text_col)
+    } else {
+        text(label)
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(text_col)
+    };
+
+    button()
+        .px(px_val)
+        .py(py_val)
+        .rounded_md()
+        .border(px(1.0))
+        .border_color(match variant {
+            ButtonVariant::Primary => colors::BG_BTN_PRIMARY_HOVER,
+            ButtonVariant::Danger => colors::BG_BTN_DANGER_HOVER,
+            _ => colors::BORDER_DEFAULT,
+        })
+        .bg(bg_normal)
+        .active(move |s| s.bg(bg_active))
+        .on_press(move |_: &()| on_press())
+        .child(txt)
+}

@@ -65,11 +65,9 @@ impl BatchPropagator {
     /// Sync gold across multiple save files in-place.
     pub fn sync_gold(targets: &mut [&mut SaveFile], gold: u32) -> Result<()> {
         for save in targets.iter_mut() {
-            let mut eco = match save.economy()? {
-                Some(e) => e,
-                None => continue,
-            };
-            eco.write_gold_in_place(&mut save.container.payload, gold);
+            if let Some(mut eco) = save.economy()? {
+                eco.write_gold_in_place(&mut save.container.payload, gold);
+            }
         }
         Ok(())
     }
@@ -82,12 +80,10 @@ impl BatchPropagator {
         karma_shards: u32,
     ) -> Result<()> {
         for save in targets.iter_mut() {
-            let mut eco = match save.economy()? {
-                Some(e) => e,
-                None => continue,
-            };
-            eco.write_gold_in_place(&mut save.container.payload, gold);
-            eco.write_currencies_in_place(&mut save.container.payload, renown, karma_shards);
+            if let Some(mut eco) = save.economy()? {
+                eco.write_gold_in_place(&mut save.container.payload, gold);
+                eco.write_currencies_in_place(&mut save.container.payload, renown, karma_shards);
+            }
         }
         Ok(())
     }
@@ -95,11 +91,9 @@ impl BatchPropagator {
     /// Sync campaign difficulty and mode across multiple save files in-place.
     pub fn sync_settings(targets: &mut [&mut SaveFile], settings: GameSettings) -> Result<()> {
         for save in targets.iter_mut() {
-            let header = match save.block_table.get("Header") {
-                Some(h) => h,
-                None => continue,
-            };
-            settings.write_to_header(&mut save.container.payload[header.start..header.end]);
+            if let Some(header) = save.block_table.get("Header") {
+                settings.write_to_header(&mut save.container.payload[header.start..header.end]);
+            }
         }
         Ok(())
     }
@@ -151,6 +145,7 @@ mod tests {
             crate::infra::pointer::encode_ptr(4, 0),
         );
         crate::infra::endian::write_u32_le(&mut p1[4..8], crate::infra::pointer::encode_ptr(64, 0));
+        p1[8] = 23; // GameUserData body tag 23
 
         let mut save1 = SaveFile::from_payload(p1.clone()).expect("save1");
         let mut save2 = SaveFile::from_payload(p1).expect("save2");

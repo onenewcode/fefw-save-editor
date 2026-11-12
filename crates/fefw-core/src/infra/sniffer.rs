@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
+use tracing::{debug, trace};
 
 pub const TITLE_ID: &str = "04007EF01F8AE000";
 
@@ -23,99 +24,102 @@ pub struct SlotInfo {
     pub mtime: u64,
 }
 
+fn get_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
 /// Returns standard platform candidate roots where Switch emulators store NAND user saves.
+///
+/// Discovers directories in a cross-platform manner across:
+/// - Environment variables (`FEFW_SAVE_DIR`, `FEFW_SAVE_ROOT`)
+/// - macOS (`~/Library/Application Support/{eden, Ryujinx, yuzu, suyu, sudachi}`)
+/// - Linux XDG (`$XDG_DATA_HOME`, `$XDG_CONFIG_HOME`, Flatpak applications)
+/// - Windows (`%APPDATA%` Roaming, `%LOCALAPPDATA%` Local, `%USERPROFILE%`)
 pub fn candidate_save_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
 
-    // Home directory resolution
-    if let Ok(home) = std::env::var("HOME") {
-        let home_p = Path::new(&home);
+    // 1. Explicit user override via environment variables
+    if let Ok(dir) = std::env::var("FEFW_SAVE_DIR") {
+        roots.push(PathBuf::from(dir));
+    }
+    if let Ok(root) = std::env::var("FEFW_SAVE_ROOT") {
+        roots.push(PathBuf::from(root));
+    }
 
+    // 2. Home directory resolution (macOS, Linux / SteamOS, Windows fallback)
+    if let Some(home_p) = get_home_dir() {
         // macOS Application Support
         let app_support = home_p.join("Library").join("Application Support");
+        for emu in &[
+            "eden", "Eden", "Ryujinx", "ryujinx", "yuzu", "suyu", "sudachi",
+        ] {
+            let sub = if emu.eq_ignore_ascii_case("ryujinx") {
+                Path::new("bis").join("user").join("save")
+            } else {
+                Path::new("nand").join("user").join("save")
+            };
+            roots.push(app_support.join(emu).join(&sub));
+        }
+
+        // Linux XDG_DATA_HOME (default ~/.local/share)
+        let data_home = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_p.join(".local").join("share"));
+        for emu in &["eden", "Eden", "yuzu", "suyu", "sudachi"] {
+            roots.push(data_home.join(emu).join("nand").join("user").join("save"));
+        }
+
+        // Linux XDG_CONFIG_HOME (default ~/.config)
+        let config_home = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_p.join(".config"));
         roots.push(
-            app_support
-                .join("eden")
-                .join("nand")
-                .join("user")
-                .join("save"),
-        );
-        roots.push(
-            app_support
+            config_home
                 .join("Ryujinx")
                 .join("bis")
                 .join("user")
                 .join("save"),
         );
         roots.push(
-            app_support
-                .join("yuzu")
-                .join("nand")
-                .join("user")
-                .join("save"),
-        );
-
-        // Linux .local / .config
-        let local_share = home_p.join(".local").join("share");
-        roots.push(
-            local_share
-                .join("eden")
-                .join("nand")
-                .join("user")
-                .join("save"),
-        );
-        roots.push(
-            local_share
-                .join("yuzu")
-                .join("nand")
-                .join("user")
-                .join("save"),
-        );
-
-        let config_dir = home_p.join(".config");
-        roots.push(
-            config_dir
-                .join("Ryujinx")
+            config_home
+                .join("ryujinx")
                 .join("bis")
                 .join("user")
                 .join("save"),
         );
+
+        // Linux Flatpak packages (standard on Steam Deck / SteamOS / desktop Linux)
+        let var_app = home_p.join(".var").join("app");
+        let flatpak_paths = [
+            ("org.ryujinx.Ryujinx", "config/Ryujinx/bis/user/save"),
+            ("org.yuzu_emu.yuzu", "data/yuzu/nand/user/save"),
+            ("org.suyu_emu.suyu", "data/suyu/nand/user/save"),
+            ("org.sudachi_emu.sudachi", "data/sudachi/nand/user/save"),
+            ("io.github.eden_emu.eden", "data/eden/nand/user/save"),
+        ];
+        for (app_id, rel) in flatpak_paths {
+            roots.push(var_app.join(app_id).join(rel));
+        }
     }
 
-    // Windows APPDATA resolution
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let appdata_p = Path::new(&appdata);
-        roots.push(
-            appdata_p
-                .join("eden")
-                .join("nand")
-                .join("user")
-                .join("save"),
-        );
-        roots.push(
-            appdata_p
-                .join("Eden")
-                .join("nand")
-                .join("user")
-                .join("save"),
-        );
-        roots.push(
-            appdata_p
-                .join("Ryujinx")
-                .join("bis")
-                .join("user")
-                .join("save"),
-        );
-        roots.push(
-            appdata_p
-                .join("yuzu")
-                .join("nand")
-                .join("user")
-                .join("save"),
-        );
+    // 3. Windows APPDATA (Roaming) and LOCALAPPDATA (Local)
+    for env_var in &["APPDATA", "LOCALAPPDATA"] {
+        if let Ok(appdata) = std::env::var(env_var) {
+            let appdata_p = PathBuf::from(appdata);
+            for emu in &["eden", "Eden", "yuzu", "suyu", "sudachi"] {
+                roots.push(appdata_p.join(emu).join("nand").join("user").join("save"));
+            }
+            for emu in &["Ryujinx", "ryujinx"] {
+                roots.push(appdata_p.join(emu).join("bis").join("user").join("save"));
+            }
+        }
     }
 
-    roots.retain(|p| p.is_dir());
+    // Deduplicate and retain only directories that actually exist
+    let mut seen = std::collections::HashSet::new();
+    roots.retain(|p| p.is_dir() && seen.insert(p.clone()));
     roots
 }
 
@@ -123,8 +127,13 @@ pub fn candidate_save_roots() -> Vec<PathBuf> {
 /// and returns all valid save folders sorted by latest modification time.
 pub fn find_save_directories() -> Vec<PathBuf> {
     let mut found: Vec<(u64, PathBuf)> = Vec::new();
+    let roots = candidate_save_roots();
+    trace!(
+        candidates = roots.len(),
+        "scanning emulator save candidate roots"
+    );
 
-    for root in candidate_save_roots() {
+    for root in roots {
         if let Ok(entries) = fs::read_dir(root) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -136,38 +145,41 @@ pub fn find_save_directories() -> Vec<PathBuf> {
     }
 
     found.sort_by_key(|a| std::cmp::Reverse(a.0));
-    found.into_iter().map(|(_, p)| p).collect()
+    let dirs: Vec<PathBuf> = found.into_iter().map(|(_, p)| p).collect();
+    debug!(
+        discovered = dirs.len(),
+        "discovered Fortune's Weave title save directories"
+    );
+    dirs
+}
+
+fn check_and_record_dir(dir: &Path, found: &mut Vec<(u64, PathBuf)>) {
+    let direct_slots = scan_save_slots(dir);
+    if let Some(newest) = direct_slots.iter().max_by_key(|s| s.mtime) {
+        found.push((newest.mtime, dir.to_path_buf()));
+    }
 }
 
 fn scan_directory_for_title(dir: &Path, found: &mut Vec<(u64, PathBuf)>) {
+    let dir_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if dir_name.eq_ignore_ascii_case(TITLE_ID) {
+        check_and_record_dir(dir, found);
+        if let Ok(sub_entries) = fs::read_dir(dir) {
+            for sub in sub_entries.flatten() {
+                let sub_p = sub.path();
+                if sub_p.is_dir() {
+                    check_and_record_dir(&sub_p, found);
+                }
+            }
+        }
+        return;
+    }
+
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if name.eq_ignore_ascii_case(TITLE_ID) {
-                    // Look for save slots inside
-                    if let Ok(sub_entries) = fs::read_dir(&path) {
-                        for sub in sub_entries.flatten() {
-                            let sub_p = sub.path();
-                            let auto_p = sub_p.join("Auto");
-                            if auto_p.is_file() {
-                                let mtime = auto_p
-                                    .metadata()
-                                    .and_then(|m| m.modified())
-                                    .and_then(|t| {
-                                        t.duration_since(UNIX_EPOCH)
-                                            .map_err(|_| std::io::Error::other("time"))
-                                    })
-                                    .map(|d| d.as_secs())
-                                    .unwrap_or(0);
-                                found.push((mtime, sub_p));
-                            }
-                        }
-                    }
-                } else {
-                    scan_directory_for_title(&path, found);
-                }
+                scan_directory_for_title(&path, found);
             }
         }
     }
@@ -188,18 +200,22 @@ pub fn scan_save_slots(dir: impl AsRef<Path>) -> Vec<SlotInfo> {
                     .unwrap_or("")
                     .to_string();
 
-                if name.ends_with(".bak") || name.ends_with(".tmp") || name.starts_with('.') {
+                let name_lower = name.to_ascii_lowercase();
+                if name_lower.ends_with(".bak")
+                    || name_lower.ends_with(".tmp")
+                    || name_lower.starts_with('.')
+                {
                     continue;
                 }
 
-                // Check for slot naming patterns
-                let is_slot = name == "Auto"
-                    || name.starts_with("Chapter_")
-                    || name.starts_with("Route_")
-                    || name.starts_with("save");
+                // Check for slot naming patterns (case-insensitive across platforms)
+                let is_slot = name_lower == "auto"
+                    || name_lower.starts_with("chapter_")
+                    || name_lower.starts_with("route_")
+                    || name_lower.starts_with("save");
 
                 if is_slot {
-                    let is_auto = name == "Auto";
+                    let is_auto = name_lower == "auto";
                     let mut bak_os = path.clone().into_os_string();
                     bak_os.push(".bak");
                     let has_backup = PathBuf::from(bak_os).exists();
@@ -226,16 +242,24 @@ pub fn scan_save_slots(dir: impl AsRef<Path>) -> Vec<SlotInfo> {
         }
     }
 
-    // Sort Auto first, then alphabetically by name
+    // Auto (the live save) first, then the rest newest first (mtime descending)
     slots.sort_by(|a, b| {
-        if a.is_auto && !b.is_auto {
-            std::cmp::Ordering::Less
-        } else if !a.is_auto && b.is_auto {
-            std::cmp::Ordering::Greater
+        if a.is_auto != b.is_auto {
+            if a.is_auto {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Greater
+            }
         } else {
-            a.name.cmp(&b.name)
+            b.mtime.cmp(&a.mtime).then_with(|| a.name.cmp(&b.name))
         }
     });
+
+    trace!(
+        dir = %dir_p.display(),
+        slots_found = slots.len(),
+        "scanned save directory for valid slots"
+    );
 
     slots
 }
@@ -271,5 +295,24 @@ mod tests {
         assert!(slots[1].has_backup);
 
         let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn test_scan_directory_for_title_direct() {
+        let parent = std::env::temp_dir().join(format!("test_title_dir_{}", std::process::id()));
+        let temp = parent.join(TITLE_ID);
+        let _ = fs::remove_dir_all(&parent);
+        fs::create_dir_all(&temp).expect("create dir");
+        let auto_file = temp.join("Auto");
+        fs::write(&auto_file, b"test").expect("write");
+
+        let mut found = Vec::new();
+        scan_directory_for_title(&temp, &mut found);
+        assert!(
+            !found.is_empty(),
+            "direct title directory should be discovered"
+        );
+
+        let _ = fs::remove_dir_all(&parent);
     }
 }

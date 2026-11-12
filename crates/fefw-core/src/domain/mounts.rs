@@ -50,7 +50,12 @@ pub struct Ride {
 
 impl Ride {
     pub fn serialize(&self) -> Vec<u8> {
-        let mut b = Vec::new();
+        let mut b = Vec::with_capacity(32 + self.name.len() + self.allies.len());
+        self.write_to(&mut b);
+        b
+    }
+
+    pub fn write_to(&self, b: &mut Vec<u8>) {
         b.push(6); // tag 6
         let mut id_bytes = [0u8; 8];
         write_u64_le(&mut id_bytes, self.id);
@@ -80,8 +85,6 @@ impl Ride {
         let mut last_bytes = [0u8; 2];
         write_u16_le(&mut last_bytes, self.last);
         b.extend_from_slice(&last_bytes);
-
-        b
     }
 }
 
@@ -97,14 +100,19 @@ impl RidePool {
     }
 
     pub fn serialize_body(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(3 + RIDE_CAPACITY * 32);
         out.push(0); // tag 0
         let mut count_bytes = [0u8; 2];
         write_u16_le(&mut count_bytes, RIDE_CAPACITY as u16);
         out.extend_from_slice(&count_bytes);
 
         for ride in &self.rides {
-            out.extend_from_slice(&ride.serialize());
+            ride.write_to(&mut out);
+        }
+
+        // Pad unused slots with single-byte zeros (empty slot marker)
+        if self.rides.len() < RIDE_CAPACITY {
+            out.resize(out.len() + (RIDE_CAPACITY - self.rides.len()), 0);
         }
         out
     }
@@ -122,7 +130,7 @@ impl LegionPool {
     }
 
     pub fn serialize_body(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(3 + LEGION_CAPACITY * 17);
         out.push(0); // tag 0
         let mut count_bytes = [0u8; 2];
         write_u16_le(&mut count_bytes, LEGION_CAPACITY as u16);
@@ -130,6 +138,11 @@ impl LegionPool {
 
         for legion in &self.legions {
             out.extend_from_slice(&legion.serialize());
+        }
+
+        // Pad unused slots with single-byte zeros (empty slot marker)
+        if self.legions.len() < LEGION_CAPACITY {
+            out.resize(out.len() + (LEGION_CAPACITY - self.legions.len()), 0);
         }
         out
     }
@@ -159,5 +172,23 @@ mod tests {
         assert_eq!(pool_bytes[0], 0);
         assert_eq!(crate::infra::endian::read_u16_le(&pool_bytes[1..3]), 300);
         assert_eq!(&pool_bytes[3..20], &bytes[..]);
+        assert_eq!(pool_bytes.len(), 3 + 17 + 299);
+        assert_eq!(pool_bytes[20], 0);
+
+        let ride = Ride {
+            id: 0x9999,
+            owner: 1,
+            serial: 2,
+            flag: 0,
+            date: 20261112,
+            name: "SilverMount".to_string(),
+            allies: vec![],
+            last: 0,
+        };
+        let ride_pool = RidePool::new(vec![ride.clone()]);
+        let ride_bytes = ride_pool.serialize_body();
+        assert_eq!(ride_bytes[0], 0);
+        assert_eq!(crate::infra::endian::read_u16_le(&ride_bytes[1..3]), 200);
+        assert_eq!(ride_bytes.len(), 3 + ride.serialize().len() + 199);
     }
 }

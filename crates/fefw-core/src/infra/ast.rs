@@ -224,11 +224,18 @@ impl SaveTree {
     /// Check if `node` is ancestor or self of `of`.
     pub fn is_ancestor_or_self(&self, node: usize, of: usize) -> bool {
         let mut cur = of as isize;
-        while cur >= 0 {
-            if cur as usize == node {
+        let mut depth = 0;
+        let max_depth = self.nodes.len();
+        while cur >= 0 && depth < max_depth {
+            let idx = cur as usize;
+            if idx >= self.nodes.len() {
+                break;
+            }
+            if idx == node {
                 return true;
             }
-            cur = self.nodes[cur as usize].parent;
+            cur = self.nodes[idx].parent;
+            depth += 1;
         }
         false
     }
@@ -601,5 +608,33 @@ mod tests {
         assert!(!tree.nodes.is_empty());
         assert_eq!(tree.nodes[0].start, 0);
         assert_eq!(tree.nodes[0].end, 72); // table_offset + 8 * 1
+    }
+
+    #[test]
+    fn test_ancestor_cycle_safety() {
+        let tree = SaveTree {
+            nodes: vec![
+                Node {
+                    start: 0,
+                    end: 10,
+                    is_struct: false,
+                    parent: 1, // Cycle: 0 -> 1 -> 0
+                    leaf: false,
+                },
+                Node {
+                    start: 10,
+                    end: 20,
+                    is_struct: false,
+                    parent: 0, // Cycle: 1 -> 0
+                    leaf: false,
+                },
+            ],
+            refs: vec![],
+            u_starts: vec![],
+            u_ends: vec![],
+        };
+        // Must terminate safely and return false without hanging in infinite loop
+        assert!(!tree.is_ancestor_or_self(99, 0));
+        assert!(tree.is_ancestor_or_self(1, 0));
     }
 }

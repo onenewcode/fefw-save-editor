@@ -7,10 +7,10 @@ Hexagonal architecture, mapped to the actual workspace source tree:
 | :--- | :--- | :--- |
 | Presentation | `crates/fefw-ui/src/` | [presentation.md](presentation.md) |
 | CLI adapter | `crates/fefw-cli/src/` | [cli.md](cli.md) |
+| Assets & i18n | `crates/fefw-assets/` | [data.md](data.md) |
 | Application | `crates/fefw-core/src/app/` | [application.md](application.md) |
 | Domain | `crates/fefw-core/src/domain/` | [domain.md](domain.md) |
 | Infrastructure | `crates/fefw-core/src/infra/` | this document |
-| Data & i18n | `crates/fefw-core/data/`, `crates/fefw-core/src/locales/` | [data.md](data.md) |
 | Asset tool | `crates/fefw-extractor/src/` | this document |
 
 This is the top-level architecture document. It contains the layering, workspace tree,
@@ -39,6 +39,11 @@ flowchart TD
         CliBin["fefw-editor (clap)"]
     end
 
+    subgraph Assets["Assets & i18n (crates/fefw-assets)"]
+        UiI18n["UiI18n (locales/*.yml)"]
+        Catalog["CatalogResolver (on-demand data/<lang>/*.yml)"]
+    end
+
     subgraph Application["Application (fefw-core::app)"]
         Commands["Commands + Memento (undo/redo)"]
         Diff["SaveDiff"]
@@ -49,7 +54,6 @@ flowchart TD
     subgraph Domain["Domain (fefw-core::domain)"]
         SaveFile["SaveFile aggregate root"]
         Aggregates["Unit / Convoy / SupportMatrix / FlagRegistry / Economy / Mounts"]
-        Catalog["Catalog (static metadata)"]
         Preset["UnitPreset"]
     end
 
@@ -60,7 +64,6 @@ flowchart TD
         Hash["FNV-1 / FNV-1a / FNV-1 64"]
         IO["atomic write + .bak + _snapshots"]
         Sniffer["emulator save sniffer"]
-        I18n["i18n engine (YAML bundles)"]
     end
 
     subgraph Extractor["Asset tool (crates/fefw-extractor)"]
@@ -70,22 +73,25 @@ flowchart TD
     end
 
     Presentation --> Application
+    Presentation --> Assets
     Cli --> Application
+    Cli --> Assets
     Application --> Domain
     Domain --> Infrastructure
-    Extractor -.->|"generates data/ YAML"| Catalog
+    Extractor -.->|"generates data/ YAML"| Assets
 ```
 
 ### Dependency boundaries
 
-- `fefw-core` has no dependency on any GUI or CLI crate. It is a pure library; both
-  `fefw-ui` and `fefw-cli` consume it as adapters.
-- `fefw-ui` depends on `fefw-core` and NSH. Most edits go through domain aggregates and
-  application commands; `state.rs` also calls `SaveFile::replace_convoy` for convoy
-  rewrites rather than writing payload bytes itself.
-- `fefw-cli` depends on `fefw-core` and `clap`; it exposes `detect`, `inspect`, `verify`,
-  `repair-convoy`, and `locales` without any GUI dependency.
-- `fefw-extractor` depends on `fefw-core` and produces the YAML datasets the catalog embeds.
+- `fefw-core` has no dependency on any GUI, CLI, or YAML asset crate. It is a pure library
+  handling binary codecs, AST, domain aggregates, and application commands; adapters consume it.
+- `fefw-assets` provides UI localization (`locales/`) and on-demand game catalog resolution
+  (`data/`), consumed by `fefw-ui` and `fefw-cli`.
+- `fefw-ui` depends on `fefw-core`, `fefw-assets`, and NSH. Edits go through domain aggregates
+  and application commands, while display names and UI strings are resolved via `fefw-assets`.
+- `fefw-cli` depends on `fefw-core`, `fefw-assets`, and `clap`; it exposes `detect`, `inspect`,
+  `verify`, `repair-convoy`, and `locales`.
+- `fefw-extractor` depends on `fefw-core` and `fefw-assets`; it produces the human-readable YAML datasets and zero-copy `catalog.rkyv` archives under `crates/fefw-assets/data/`.
 
 ## 2. Workspace decomposition
 
@@ -93,28 +99,30 @@ flowchart TD
 fefw-save-editor/
 ├── Cargo.toml                      # workspace + shared dependency versions
 ├── crates/
-│   ├── fefw-core/                  # engine + domain library (no binaries)
+│   ├── fefw-core/                  # engine + domain library (pure, no UI, no YAML)
 │   │   ├── src/
 │   │   │   ├── app/                # batch, commands, diff, memento, search
 │   │   │   ├── domain/             # save_file, unit, convoy, support_matrix,
-│   │   │   │                       # flag_registry, economy, mounts, catalog, preset
-│   │   │   ├── infra/              # ast, container, endian, hash, i18n, pointer,
-│   │   │   │                       # snapshot, sniffer, splice
-│   │   │   └── locales/            # en-US.yml, ja-JP.yml, zh-CN.yml (UI strings)
-│   │   ├── data/                   # embedded YAML catalogs (common/, en/, ja/)
+│   │   │   │                       # flag_registry, economy, mounts, preset
+│   │   │   └── infra/              # ast, container, endian, hash, pointer,
+│   │   │                           # snapshot, sniffer, splice
 │   │   └── tests/acceptance_mutations.rs
+│   ├── fefw-assets/                # presentation assets & i18n crate
+│   │   ├── locales/                # en-US.yml, ja-JP.yml, zh-CN.yml (UI strings)
+│   │   ├── data/                   # zero-copy rkyv binary archives (common/, <lang>/)
+│   │   └── src/                    # i18n (No-Fallback), catalog resolver (rkyv zero-copy), locator, locale
 │   ├── fefw-cli/                   # headless CLI binary `fefw-editor` (clap)
 │   │   ├── README.md               # command usage & safety notes
 │   │   └── src/main.rs             # detect / inspect / verify / repair-convoy / locales
 │   ├── fefw-ui/                    # Longbridge NSH desktop application
 │   │   └── src/                    # app, state, theme, components/, views/, main
-│   └── fefw-extractor/             # RomFS unpacker + YAML generator
+│   └── fefw-extractor/             # RomFS unpacker + YAML & rkyv generator
 │       └── src/                    # main, romfs, msbt, export
 └── docs/
 ```
 
-Shared dependencies (workspace-level): `clap`, `nucleo-matcher`, `serde`, `serde_json`,
-`serde_yaml`, `thiserror`, `zstd`; UI adds `nsh-core`, `nsh-base`, `nsh-macros`,
+Shared dependencies (workspace-level): `clap`, `nucleo-matcher`, `rkyv`, `serde`, `serde_json`,
+`serde_yaml`, `thiserror`, `tracing`, `tracing-subscriber`, `zstd`; UI adds `nsh-core`, `nsh-base`, `nsh-macros`,
 `rfd`, and the per-OS `nsh-platform-{macos,windows,linux}` backend selected with
 `cfg(target_os)`. `clap` is used by `fefw-cli` and `fefw-extractor`, not by `fefw-core`.
 
@@ -205,7 +213,6 @@ pointer-rewrite path.
 | `endian.rs` | little-endian read/write helpers |
 | `snapshot.rs` | `_snapshots/` milestone manager |
 | `sniffer.rs` | emulator save discovery |
-| `i18n.rs` | locale registry (see [data.md](data.md)) |
 
 ## 4. Layer documents
 

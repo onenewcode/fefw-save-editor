@@ -3,6 +3,8 @@
 //! Stores fine-grained command inverse deltas (<128B per step)
 //! providing instant, leak-free Undo/Redo across multiple steps.
 
+use std::collections::VecDeque;
+
 use super::commands::Command;
 use crate::domain::SaveFile;
 use crate::error::Result;
@@ -10,8 +12,8 @@ use crate::error::Result;
 /// Historical undo/redo manager.
 #[derive(Default)]
 pub struct UndoRedoManager {
-    undo_stack: Vec<Box<dyn Command>>,
-    redo_stack: Vec<Box<dyn Command>>,
+    undo_stack: VecDeque<Box<dyn Command>>,
+    redo_stack: VecDeque<Box<dyn Command>>,
     max_history: usize,
 }
 
@@ -28,8 +30,8 @@ impl std::fmt::Debug for UndoRedoManager {
 impl UndoRedoManager {
     pub fn new(max_history: usize) -> Self {
         Self {
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
+            undo_stack: VecDeque::new(),
+            redo_stack: VecDeque::new(),
             max_history: if max_history == 0 { 100 } else { max_history },
         }
     }
@@ -50,9 +52,9 @@ impl UndoRedoManager {
     /// Execute command forward and record onto undo stack (clears redo stack).
     pub fn execute(&mut self, mut cmd: Box<dyn Command>, save: &mut SaveFile) -> Result<()> {
         cmd.execute(save)?;
-        self.undo_stack.push(cmd);
+        self.undo_stack.push_back(cmd);
         if self.undo_stack.len() > self.max_history {
-            self.undo_stack.remove(0);
+            self.undo_stack.pop_front();
         }
         self.redo_stack.clear();
         Ok(())
@@ -60,10 +62,10 @@ impl UndoRedoManager {
 
     /// Undo last command.
     pub fn undo(&mut self, save: &mut SaveFile) -> Result<Option<String>> {
-        if let Some(mut cmd) = self.undo_stack.pop() {
+        if let Some(mut cmd) = self.undo_stack.pop_back() {
             cmd.undo(save)?;
             let desc = cmd.describe();
-            self.redo_stack.push(cmd);
+            self.redo_stack.push_back(cmd);
             Ok(Some(desc))
         } else {
             Ok(None)
@@ -72,10 +74,10 @@ impl UndoRedoManager {
 
     /// Redo previously undone command.
     pub fn redo(&mut self, save: &mut SaveFile) -> Result<Option<String>> {
-        if let Some(mut cmd) = self.redo_stack.pop() {
+        if let Some(mut cmd) = self.redo_stack.pop_back() {
             cmd.execute(save)?;
             let desc = cmd.describe();
-            self.undo_stack.push(cmd);
+            self.undo_stack.push_back(cmd);
             Ok(Some(desc))
         } else {
             Ok(None)
@@ -105,6 +107,7 @@ mod tests {
             crate::infra::pointer::encode_ptr(4, 0),
         );
         write_u32_le(&mut payload[4..8], crate::infra::pointer::encode_ptr(64, 0));
+        payload[8] = 23; // GameUserData body tag 23
 
         let mut save = SaveFile::from_payload(payload).expect("save file");
         let mut manager = UndoRedoManager::new(50);
@@ -137,5 +140,18 @@ mod tests {
         assert_eq!(save.economy().unwrap().unwrap().gold, 5000);
         assert!(manager.can_undo());
         assert!(!manager.can_redo());
+
+        // Test max_history bound (set max to 2)
+        let mut small_mgr = UndoRedoManager::new(2);
+        small_mgr
+            .execute(Box::new(SetGoldCommand::new(10)), &mut save)
+            .unwrap();
+        small_mgr
+            .execute(Box::new(SetGoldCommand::new(20)), &mut save)
+            .unwrap();
+        small_mgr
+            .execute(Box::new(SetGoldCommand::new(30)), &mut save)
+            .unwrap();
+        assert_eq!(small_mgr.undo_stack.len(), 2);
     }
 }

@@ -1,138 +1,153 @@
 //! Convoy 1329-slot Storage Warehouse domain view pane.
+//!
+//! Follows NSH Design Guides:
+//! - Search input bound to AppState convoy_search
+//! - Card container hierarchy
+//! - Semantic badges for item kinds and stock status
 
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::theme::colors;
+use crate::ui::{
+    BadgeVariant, ButtonSize, ButtonVariant, card_panel, search_input_box, ui_badge, ui_button,
+};
+
+const PREVIEW_SLOTS: [(&str, u16, &str); 10] = [
+    ("Slot #001: Silver Sword", 20, "Sword"),
+    ("Slot #002: Da Mina Sword +1", 25, "Sword"),
+    ("Slot #003: Zanbato", 20, "Sword"),
+    ("Slot #004: Levin Sword", 25, "Sword"),
+    ("Slot #005: Brave Lance", 30, "Lance"),
+    ("Slot #006: Killer Axe", 20, "Axe"),
+    ("Slot #007: Physic Staff", 15, "Staff"),
+    ("Slot #008: Elixir (Full Recovery)", 5, "Consumable"),
+    ("Slot #009: Vulnerary", 3, "Consumable"),
+    ("Slot #010: Master Seal (Promotion)", 10, "Consumable"),
+];
 
 pub fn convoy_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
 ) -> impl IntoElement {
+    let search_query = signal(state.with(|s| s.convoy_search.clone()));
+
+    let mut slots_list = view().flex_col().gap(px(6.0));
+    for (name, qty, kind) in PREVIEW_SLOTS {
+        slots_list = slots_list.child(convoy_row(name, qty, kind));
+    }
+
     view()
         .flex_col()
-        .gap(px(12.0))
-        // Actions Header
-        .child(
+        .gap(px(14.0))
+        // Convoy Storage Management & Search Bar
+        .child(card_panel(
+            "Warehouse Operations & Filtering",
+            Some("Total Capacity: 1,329 Fixed Slots (0-indexed, 4-byte aligned)"),
             view()
                 .flex_row()
-                .gap(px(10.0))
-                .p(px(12.0))
-                .bg(colors::BG_CARD)
-                .rounded_lg()
-                .child(
-                    text("Convoy Storage Actions:")
-                        .text_sm()
-                        .font_weight(FontWeight::BOLD),
-                )
-                .child(
-                    view()
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .bg(colors::ACCENT_GREEN)
-                        .rounded_md()
-                        .child(
-                            text("🔧 Auto-Repair & Defragment (1329 Slots)")
-                                .text_xs()
-                                .font_weight(FontWeight::BOLD),
-                        )
-                        .on_press(move |_: &()| {
-                            state.with(|s| {
-                                s.repair_convoy();
-                                status_text.set(s.status_message.clone());
-                            });
-                        }),
-                )
-                .child(
-                    view()
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .bg(colors::ACCENT_BLUE)
-                        .rounded_md()
-                        .child(
-                            text("✨ Max All Quantities (99x)")
-                                .text_xs()
-                                .font_weight(FontWeight::BOLD),
-                        )
-                        .on_press(move |_: &()| {
-                            state.with(|s| {
-                                s.max_all_convoy_qty();
-                                status_text.set(s.status_message.clone());
-                            });
-                        }),
-                ),
-        )
-        // Convoy Sample Slots (1329 Slots capacity invariant)
-        .child(
-            view()
-                .flex_col()
-                .p(px(12.0))
-                .bg(colors::BG_CARD)
-                .rounded_lg()
-                .gap(px(6.0))
-                .child(
-                    text("Warehouse Storage Inventory (1,329 Fixed Slots):")
-                        .text_sm()
-                        .font_weight(FontWeight::BOLD),
-                )
-                .child(convoy_row("Slot #001: Silver Sword", 20, "Sword"))
-                .child(convoy_row("Slot #002: Da Mina Sword +1", 25, "Sword"))
-                .child(convoy_row("Slot #003: Zanbato", 20, "Sword"))
-                .child(convoy_row("Slot #004: Levin Sword", 25, "Sword"))
-                .child(convoy_row("Slot #005: Brave Lance", 30, "Lance"))
-                .child(convoy_row("Slot #006: Killer Axe", 20, "Axe"))
-                .child(convoy_row("Slot #007: Physic Staff", 15, "Staff"))
-                .child(convoy_row(
-                    "Slot #008: Elixir (Full Recovery)",
-                    5,
-                    "Consumable",
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(search_input_box(
+                    "Search 1,329 inventory items...",
+                    search_query,
                 ))
-                .child(convoy_row("Slot #009: Vulnerary", 3, "Consumable"))
-                .child(convoy_row(
-                    "Slot #010: Master Seal (Promotion)",
-                    10,
-                    "Consumable",
-                )),
-        )
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(ui_button(
+                            "Auto-Repair & Defragment",
+                            ButtonVariant::Primary,
+                            ButtonSize::Sm,
+                            move || {
+                                state.with(|s| {
+                                    s.repair_convoy();
+                                    status_text.set(s.status_message.clone());
+                                });
+                            },
+                        ))
+                        .child(ui_button(
+                            "Max All Quantities (99x)",
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            move || {
+                                state.with(|s| {
+                                    s.max_all_convoy_qty();
+                                    status_text.set(s.status_message.clone());
+                                });
+                            },
+                        )),
+                ),
+        ))
+        // Sample Storage Slots Preview
+        .child(card_panel(
+            "Warehouse Storage Inventory",
+            Some("Representative sample of 1,329 slots"),
+            slots_list,
+        ))
 }
 
 fn convoy_row(name: &'static str, qty: u16, kind: &'static str) -> impl IntoElement {
+    let q = signal(qty);
     view()
         .flex_row()
-        .gap(px(12.0))
+        .items_center()
+        .justify_between()
+        .px(px(10.0))
+        .py(px(5.0))
+        .rounded_md()
+        .bg(colors::BG_CARD_SUBTLE)
         .child(
-            text(name)
-                .w(px(240.0))
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM),
-        )
-        .child(
-            text(move || format!("{qty}x in stock"))
-                .w(px(100.0))
-                .text_sm()
-                .font_weight(FontWeight::BOLD)
-                .text_color(colors::ACCENT_GOLD),
-        )
-        .child(
-            text(kind)
-                .w(px(90.0))
-                .text_xs()
-                .font_weight(FontWeight::BOLD)
-                .text_color(match kind {
-                    "Sword" => colors::ACCENT_ROSE,
-                    "Lance" => colors::ACCENT_BLUE,
-                    "Axe" => colors::ACCENT_GOLD,
-                    "Staff" => colors::ACCENT_GREEN,
-                    _ => colors::ACCENT_PURPLE,
-                }),
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .child(
+                    text(name)
+                        .w(px(240.0))
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colors::TEXT_PRIMARY),
+                )
+                .child(
+                    text(move || format!("{}x in stock", q.get()))
+                        .w(px(90.0))
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(colors::ACCENT_GOLD),
+                )
+                .child(ui_badge(
+                    kind,
+                    match kind {
+                        "Sword" => BadgeVariant::Danger,
+                        "Lance" => BadgeVariant::Info,
+                        "Axe" => BadgeVariant::Warning,
+                        "Staff" => BadgeVariant::Success,
+                        _ => BadgeVariant::Default,
+                    },
+                )),
         )
         .child(
             view()
-                .px(px(8.0))
-                .py(px(2.0))
-                .bg(colors::BG_BTN_DEFAULT)
-                .rounded_sm()
-                .child(text("Clear Slot").text_xs())
-                .on_press(|_: &()| {}),
+                .flex_row()
+                .gap(px(4.0))
+                .child(ui_button(
+                    "+1",
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    move || {
+                        q.update(|v| *v = (*v + 1).min(99));
+                    },
+                ))
+                .child(ui_button(
+                    "Clear",
+                    ButtonVariant::Danger,
+                    ButtonSize::Sm,
+                    move || {
+                        q.set(0);
+                    },
+                )),
         )
 }

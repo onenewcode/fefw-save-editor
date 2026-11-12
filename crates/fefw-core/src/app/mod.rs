@@ -7,7 +7,9 @@ pub mod memento;
 pub mod search;
 
 pub use batch::{BatchPropagator, SlotMatrixRow};
-pub use commands::Command;
+pub use commands::{
+    Command, SetGameSettingsCommand, SetGoldCommand, SetUnitLevelExpCommand, SetUnitStatsCommand,
+};
 pub use diff::{DiffEntry, SaveDiff};
 pub use memento::UndoRedoManager;
 pub use search::{SearchEngine, SearchResult, SearchResultType};

@@ -1,7 +1,7 @@
 //! Domain entities and mutation operations for Units in FEFW.
 //!
 //! Handles:
-//! - 9 Gained stats from level-ups (s16): Str, Mag, Dex, Spd, Lck, Def, Res, Cha, HP gained
+//! - 9 Gained stats from level-ups (s16): HP gained, Str, Mag, Dex, Spd, Lck, Def, Res, Cha
 //! - Level, EXP, Max HP
 //! - Active Class and unlocked classes list
 //! - 13 Weapon Masteries (exp 0..2560 thresholds)
@@ -16,9 +16,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, SaveError};
 
-/// 9 stats gained from level-ups (stored at unit.start + 37 + i * 2 as s16 LE).
+/// 9 stats gained from level-ups (stored at unit.start + 37 + i * 2 as s16 LE: HP gained, Str, Mag, Dex, Spd, Lck, Def, Res, Cha).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct UnitStats {
+    pub hp_gained: i16,
     pub str: i16,
     pub mag: i16,
     pub dex: i16,
@@ -27,26 +28,40 @@ pub struct UnitStats {
     pub def: i16,
     pub res: i16,
     pub cha: i16,
-    pub hp_gained: i16,
 }
 
 impl UnitStats {
+    pub const fn all(val: i16) -> Self {
+        Self {
+            hp_gained: val,
+            str: val,
+            mag: val,
+            dex: val,
+            spd: val,
+            lck: val,
+            def: val,
+            res: val,
+            cha: val,
+        }
+    }
+
     pub fn from_slice(stats: &[i16]) -> Self {
         Self {
-            str: stats.first().copied().unwrap_or(0),
-            mag: stats.get(1).copied().unwrap_or(0),
-            dex: stats.get(2).copied().unwrap_or(0),
-            spd: stats.get(3).copied().unwrap_or(0),
-            lck: stats.get(4).copied().unwrap_or(0),
-            def: stats.get(5).copied().unwrap_or(0),
-            res: stats.get(6).copied().unwrap_or(0),
-            cha: stats.get(7).copied().unwrap_or(0),
-            hp_gained: stats.get(8).copied().unwrap_or(0),
+            hp_gained: stats.first().copied().unwrap_or(0),
+            str: stats.get(1).copied().unwrap_or(0),
+            mag: stats.get(2).copied().unwrap_or(0),
+            dex: stats.get(3).copied().unwrap_or(0),
+            spd: stats.get(4).copied().unwrap_or(0),
+            lck: stats.get(5).copied().unwrap_or(0),
+            def: stats.get(6).copied().unwrap_or(0),
+            res: stats.get(7).copied().unwrap_or(0),
+            cha: stats.get(8).copied().unwrap_or(0),
         }
     }
 
     pub fn to_array(&self) -> [i16; 9] {
         [
+            self.hp_gained,
             self.str,
             self.mag,
             self.dex,
@@ -55,7 +70,6 @@ impl UnitStats {
             self.def,
             self.res,
             self.cha,
-            self.hp_gained,
         ]
     }
 }
@@ -87,6 +101,12 @@ impl CarriedItem {
 
     pub fn serialize(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(if self.tag == 0x61 { 13 } else { 5 });
+        self.write_to(&mut out);
+        out
+    }
+
+    /// Write serialized item bytes into an existing buffer without separate heap allocation.
+    pub fn write_to(&self, out: &mut Vec<u8>) {
         out.push(self.tag);
         let mut id_bytes = [0u8; 4];
         write_u32_le(&mut id_bytes, self.id);
@@ -94,7 +114,24 @@ impl CarriedItem {
         if self.tag == 0x61 && self.extra.len() >= 8 {
             out.extend_from_slice(&self.extra[..8]);
         }
-        out
+    }
+
+    /// Try parsing a carried item from a byte slice, returning the item and the number of bytes consumed.
+    pub fn try_parse(slice: &[u8]) -> Option<(Self, usize)> {
+        if slice.len() < 5 {
+            return None;
+        }
+        let tag = slice[0];
+        let id = read_u32_le(&slice[1..5]);
+        match tag {
+            0x41 => Some((Self::normal(id), 5)),
+            0x61 if slice.len() >= 13 => {
+                let mut extra = [0u8; 8];
+                extra.copy_from_slice(&slice[5..13]);
+                Some((Self::forged(id, extra), 13))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -163,7 +200,17 @@ impl UnitAggregate {
         let stats = UnitStats::from_slice(&stats_arr);
 
         let level = payload.get(at + 59).copied().unwrap_or(1);
-        let exp = payload.get(at + 60).copied().unwrap_or(0);
+        let exp = if at + 62 <= payload.len() {
+            let raw_exp = read_u16_le(&payload[at + 60..at + 62]);
+            let into = (raw_exp as i32) - ((level.max(1) as i32 - 1) * 100);
+            if (0..=99).contains(&into) {
+                into as u8
+            } else {
+                (raw_exp % 100) as u8
+            }
+        } else {
+            payload.get(at + 60).copied().unwrap_or(0)
+        };
         let hp = if at + 66 <= payload.len() {
             read_u16_le(&payload[at + 64..at + 66]) as u32
         } else {
@@ -239,20 +286,10 @@ impl UnitAggregate {
             let mut j = cur + 4;
             if sec_idx == 0 {
                 // Carried items
-                while j + 5 <= nxt {
-                    let b = payload[j];
-                    if b == 0x41 {
-                        // Standard item (5B)
-                        let id = read_u32_le(&payload[j + 1..j + 5]);
-                        items.push(CarriedItem::normal(id));
-                        j += 5;
-                    } else if b == 0x61 && j + 13 <= nxt {
-                        // Forged item (13B)
-                        let id = read_u32_le(&payload[j + 1..j + 5]);
-                        let mut extra = [0u8; 8];
-                        extra.copy_from_slice(&payload[j + 5..j + 13]);
-                        items.push(CarriedItem::forged(id, extra));
-                        j += 13;
+                while j < nxt {
+                    if let Some((item, consumed)) = CarriedItem::try_parse(&payload[j..nxt]) {
+                        items.push(item);
+                        j += consumed;
                     } else {
                         j += 1;
                     }
@@ -312,10 +349,14 @@ impl UnitAggregate {
     }
 
     /// Mutate level and EXP in-place.
+    /// The save format stores level as u8 at +59 and cumulative total EXP
+    /// `(level - 1) * 100 + exp` as u16 LE at +60..+62.
     pub fn write_level_exp_in_place(&self, payload: &mut [u8], level: u8, exp: u8) {
-        if self.start + 61 <= payload.len() {
+        if self.start + 62 <= payload.len() {
             payload[self.start + 59] = level;
-            payload[self.start + 60] = exp;
+            let effective_lvl = level.max(1) as u16;
+            let total_exp = (effective_lvl - 1) * 100 + (exp as u16 % 100);
+            write_u16_le(&mut payload[self.start + 60..self.start + 62], total_exp);
         }
     }
 

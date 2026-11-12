@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/fefw-core",
+    "crates/fefw-assets",
     "crates/fefw-cli",
     "crates/fefw-ui",
     "crates/fefw-extractor",
@@ -10,6 +11,7 @@ members = [
 [workspace.dependencies]
 # Workspace member crates
 fefw-core = { path = "crates/fefw-core" }
+fefw-assets = { path = "crates/fefw-assets" }
 
 # Shared Core dependencies
 clap = { version = "4.6.7", features = ["derive"] }
@@ -18,7 +20,10 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 serde_yaml = "0.9.34"
 thiserror = "2.0.21"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter", "ansi"] }
 zstd = "0.14.3"
+rkyv = "0.8.18"
 
 # NSH (Native Shell) UI dependencies
 nsh-core = "0.5.0"
