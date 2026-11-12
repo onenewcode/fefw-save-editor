@@ -13,29 +13,11 @@ use crate::ui::{
     BadgeVariant, ButtonSize, ButtonVariant, card_panel, search_input_box, ui_badge, ui_button,
 };
 
-const PREVIEW_SLOTS: [(&str, u16, &str); 10] = [
-    ("Slot #001: Silver Sword", 20, "Sword"),
-    ("Slot #002: Da Mina Sword +1", 25, "Sword"),
-    ("Slot #003: Zanbato", 20, "Sword"),
-    ("Slot #004: Levin Sword", 25, "Sword"),
-    ("Slot #005: Brave Lance", 30, "Lance"),
-    ("Slot #006: Killer Axe", 20, "Axe"),
-    ("Slot #007: Physic Staff", 15, "Staff"),
-    ("Slot #008: Elixir (Full Recovery)", 5, "Consumable"),
-    ("Slot #009: Vulnerary", 3, "Consumable"),
-    ("Slot #010: Master Seal (Promotion)", 10, "Consumable"),
-];
-
 pub fn convoy_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
 ) -> impl IntoElement {
     let search_query = signal(state.with(|s| s.convoy_search.clone()));
-
-    let mut slots_list = view().flex_col().gap(px(6.0));
-    for (name, qty, kind) in PREVIEW_SLOTS {
-        slots_list = slots_list.child(convoy_row(name, qty, kind));
-    }
 
     view()
         .flex_col()
@@ -85,7 +67,27 @@ pub fn convoy_pane(
         .child(card_panel(
             "Warehouse Storage Inventory",
             Some("Representative sample of 1,329 slots"),
-            slots_list,
+            view()
+                .flex_col()
+                .gap(px(6.0))
+                .child(convoy_row("Slot #001: Silver Sword", 20, "Sword"))
+                .child(convoy_row("Slot #002: Da Mina Sword +1", 25, "Sword"))
+                .child(convoy_row("Slot #003: Zanbato", 20, "Sword"))
+                .child(convoy_row("Slot #004: Levin Sword", 25, "Sword"))
+                .child(convoy_row("Slot #005: Brave Lance", 30, "Lance"))
+                .child(convoy_row("Slot #006: Killer Axe", 20, "Axe"))
+                .child(convoy_row("Slot #007: Physic Staff", 15, "Staff"))
+                .child(convoy_row(
+                    "Slot #008: Elixir (Full Recovery)",
+                    5,
+                    "Consumable",
+                ))
+                .child(convoy_row("Slot #009: Vulnerary", 3, "Consumable"))
+                .child(convoy_row(
+                    "Slot #010: Master Seal (Promotion)",
+                    10,
+                    "Consumable",
+                )),
         ))
 }
 

@@ -109,7 +109,7 @@ fefw-save-editor/
 │   │   └── tests/acceptance_mutations.rs
 │   ├── fefw-assets/                # presentation assets & i18n crate
 │   │   ├── locales/                # en-US.yml, ja-JP.yml, zh-CN.yml (UI strings)
-│   │   ├── data/                   # zero-copy rkyv binary archives (common/, <lang>/)
+│   │   ├── data/                   # YAML catalogs & rkyv binary archives (common/, en/, ja/)
 │   │   └── src/                    # i18n (No-Fallback), catalog resolver (rkyv zero-copy), locator, locale
 │   ├── fefw-cli/                   # headless CLI binary `fefw-editor` (clap)
 │   │   ├── README.md               # command usage & safety notes

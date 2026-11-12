@@ -71,33 +71,6 @@ pub struct SupportPairInfo {
     pub flags: HashMap<String, u32>,
 }
 
-/// Support relationship pair entry for common binary archive.
-#[derive(
-    Archive, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, SerdeSerialize, SerdeDeserialize,
-)]
-#[rkyv(compare(PartialEq))]
-pub struct SupportPairArchiveEntry {
-    pub a: String,
-    pub b: String,
-    pub max: String,
-    pub flags: Vec<(String, u32)>,
-}
-
-/// Zero-copy common game topology archive (supports & support points).
-#[derive(Archive, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-pub struct CommonCatalogArchive {
-    pub support_pairs: Vec<SupportPairArchiveEntry>,
-    /// Sorted by hash ascending for instant binary search: (pair_hash, char_a, char_b)
-    pub support_point_characters: Vec<(u32, String, String)>,
-}
-
-impl CommonCatalogArchive {
-    /// Sort entries to guarantee binary search invariants.
-    pub fn sort_indices(&mut self) {
-        self.support_point_characters.sort_by_key(|entry| entry.0);
-    }
-}
-
 /// Full single-language binary archive for zero-copy runtime loading.
 #[derive(Archive, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct LanguageCatalogArchive {

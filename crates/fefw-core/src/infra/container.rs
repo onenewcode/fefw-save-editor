@@ -170,12 +170,18 @@ impl SaveContainer {
 
         // Sync cached difficulty and mode into container header (load-screen summary at 38..40)
         // Python fefw_save.py:259: if st and out[36] == 15: out[38] = st[1]; out[39] = st[2]
-        if out.len() > 39
-            && out[36] == 15
-            && let Some((diff, mode)) = extract_loadscreen_settings_summary(&payload_copy)
-        {
-            out[38] = diff;
-            out[39] = mode;
+        if out.len() > 39 && out[36] == 15 {
+            let st = if payload_copy.len() > 15 && payload_copy.get(12) == Some(&15) {
+                Some((payload_copy[14], payload_copy[15]))
+            } else if payload_copy.len() > 11 && payload_copy.get(8) == Some(&15) {
+                Some((payload_copy[10], payload_copy[11]))
+            } else {
+                None
+            };
+            if let Some((diff, mode)) = st {
+                out[38] = diff;
+                out[39] = mode;
+            }
         }
 
         // Update container length and magic fields
@@ -254,17 +260,6 @@ impl SaveContainer {
 
         info!(target = %target_path.display(), bytes = bytes.len(), "atomic save completed successfully");
         Ok(())
-    }
-}
-
-/// Extracts cached campaign difficulty and mode from payload header if available.
-pub fn extract_loadscreen_settings_summary(payload: &[u8]) -> Option<(u8, u8)> {
-    if payload.len() > 15 && payload.get(12) == Some(&15) {
-        Some((payload[14], payload[15]))
-    } else if payload.len() > 11 && payload.get(8) == Some(&15) {
-        Some((payload[10], payload[11]))
-    } else {
-        None
     }
 }
 

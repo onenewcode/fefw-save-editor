@@ -11,33 +11,12 @@ use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{ButtonSize, ButtonVariant, card_panel, search_input_box, ui_button};
 
-const FLAG_CATEGORIES: [&str; 5] = ["All", "Recruited", "Met", "Supports", "Unlocks"];
-
-const PREVIEW_FLAGS: [(&str, &str, bool); 6] = [
-    ("0x740DB2B8", "面識_イシュマール (Met: Eshmel)", true),
-    ("0x00BAEAAC", "加入_セオドラ (Recruited: Theodora)", true),
-    ("0xBF5D945E", "面識_アデバヨール (Met: Adebayor)", true),
-    ("0x6153AB88", "機能開放_鍛冶屋 (Unlock Smithy)", true),
-    ("0xE5F6A7B8", "支援会話_イシュマール_セオドラ_A", true),
-    ("0x8CC77116", "加入_竜化_イシエト (Recruited: Eishet)", true),
-];
-
 pub fn flags_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
 ) -> impl IntoElement {
     let search_query = signal(state.with(|s| s.flag_search.clone()));
     let active_cat = signal(0usize);
-
-    let mut cat_bar = view().flex_row().gap(px(6.0));
-    for (idx, &cat) in FLAG_CATEGORIES.iter().enumerate() {
-        cat_bar = cat_bar.child(filter_pill(cat, idx, active_cat));
-    }
-
-    let mut entries_list = view().flex_col().gap(px(6.0));
-    for (hash, name, val) in PREVIEW_FLAGS {
-        entries_list = entries_list.child(flag_row(hash, name, val, state, status_text));
-    }
 
     view()
         .flex_col()
@@ -55,14 +34,67 @@ pub fn flags_pane(
                         "Search flags by name or 0x hash...",
                         search_query,
                     ))
-                    .child(cat_bar),
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .child(filter_pill("All", 0, active_cat))
+                            .child(filter_pill("Recruited", 1, active_cat))
+                            .child(filter_pill("Met", 2, active_cat))
+                            .child(filter_pill("Supports", 3, active_cat))
+                            .child(filter_pill("Unlocks", 4, active_cat)),
+                    ),
             ),
         ))
         // 2. Flag Registry Table Preview
         .child(card_panel(
             "Flag Registry Entries",
             Some("Deterministic FNV-1 64 entity hash + state mapping"),
-            entries_list,
+            view()
+                .flex_col()
+                .gap(px(6.0))
+                .child(flag_row(
+                    "0x740DB2B8",
+                    "面識_イシュマール (Met: Eshmel)",
+                    true,
+                    state,
+                    status_text,
+                ))
+                .child(flag_row(
+                    "0x00BAEAAC",
+                    "加入_セオドラ (Recruited: Theodora)",
+                    true,
+                    state,
+                    status_text,
+                ))
+                .child(flag_row(
+                    "0xBF5D945E",
+                    "面識_アデバヨール (Met: Adebayor)",
+                    true,
+                    state,
+                    status_text,
+                ))
+                .child(flag_row(
+                    "0x6153AB88",
+                    "機能開放_鍛冶屋 (Unlock Smithy)",
+                    true,
+                    state,
+                    status_text,
+                ))
+                .child(flag_row(
+                    "0xE5F6A7B8",
+                    "支援会話_イシュマール_セオドラ_A",
+                    true,
+                    state,
+                    status_text,
+                ))
+                .child(flag_row(
+                    "0x8CC77116",
+                    "加入_竜化_イシエト (Recruited: Eishet)",
+                    true,
+                    state,
+                    status_text,
+                )),
         ))
 }
 

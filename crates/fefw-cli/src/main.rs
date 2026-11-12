@@ -60,7 +60,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     match cli.command {
         Commands::Detect => {
-            tracing::info!("detecting emulator NAND save directories");
             println!("=== Candidate Emulator NAND Save Roots ===");
             let roots = candidate_save_roots();
             if roots.is_empty() {
@@ -88,7 +87,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         Commands::Inspect { path } => {
-            tracing::info!(path = %path.display(), "inspecting save file");
             println!("Inspecting: {}", path.display());
             let save = SaveFile::from_file(&path)?;
 
@@ -163,23 +161,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         Commands::Verify { path } => {
-            tracing::info!(path = %path.display(), "verifying save file checksums");
             let save = SaveFile::from_file(&path)?;
             let issues = save.container.verify();
             if issues.is_empty() {
-                tracing::info!(path = %path.display(), "save file integrity verified successfully");
                 println!("✅ Save file integrity check passed: 100% Valid!");
             } else {
-                tracing::error!(
-                    path = %path.display(),
-                    issue_count = issues.len(),
-                    "save file integrity check failed"
-                );
-                for issue in &issues {
-                    tracing::error!(issue = %issue, "integrity violation");
-                }
                 eprintln!("❌ Integrity check issues detected:");
-                for issue in &issues {
+                for issue in issues {
                     eprintln!("  - {}", issue);
                 }
                 std::process::exit(1);
@@ -187,17 +175,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         Commands::RepairConvoy { path } => {
-            tracing::info!(path = %path.display(), "repairing convoy warehouse");
+            println!("Repairing convoy warehouse in: {}", path.display());
             let mut save = SaveFile::from_file(&path)?;
             let count = save.repair_convoy()?;
 
-            tracing::info!(salvaged_slots = count, "rebuilding transporter block");
+            println!("Successfully salvaged {count} slots. Rebuilding Transporter block...");
             save.save_atomic(&path, 19)?;
-            println!("✅ Convoy repaired and saved cleanly (salvaged {count} slots)!");
+            println!("✅ Convoy repaired and saved cleanly!");
         }
 
         Commands::Locales => {
-            tracing::info!("listing registered i18n locales");
             println!("=== Registered i18n Locales ===");
             let i18n = UiI18n::new();
             for meta in i18n.list_locales() {

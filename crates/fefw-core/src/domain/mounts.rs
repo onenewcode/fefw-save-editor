@@ -50,12 +50,7 @@ pub struct Ride {
 
 impl Ride {
     pub fn serialize(&self) -> Vec<u8> {
-        let mut b = Vec::with_capacity(32 + self.name.len() + self.allies.len());
-        self.write_to(&mut b);
-        b
-    }
-
-    pub fn write_to(&self, b: &mut Vec<u8>) {
+        let mut b = Vec::new();
         b.push(6); // tag 6
         let mut id_bytes = [0u8; 8];
         write_u64_le(&mut id_bytes, self.id);
@@ -85,6 +80,8 @@ impl Ride {
         let mut last_bytes = [0u8; 2];
         write_u16_le(&mut last_bytes, self.last);
         b.extend_from_slice(&last_bytes);
+
+        b
     }
 }
 
@@ -100,14 +97,14 @@ impl RidePool {
     }
 
     pub fn serialize_body(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(3 + RIDE_CAPACITY * 32);
+        let mut out = Vec::new();
         out.push(0); // tag 0
         let mut count_bytes = [0u8; 2];
         write_u16_le(&mut count_bytes, RIDE_CAPACITY as u16);
         out.extend_from_slice(&count_bytes);
 
         for ride in &self.rides {
-            ride.write_to(&mut out);
+            out.extend_from_slice(&ride.serialize());
         }
 
         // Pad unused slots with single-byte zeros (empty slot marker)
@@ -130,7 +127,7 @@ impl LegionPool {
     }
 
     pub fn serialize_body(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(3 + LEGION_CAPACITY * 17);
+        let mut out = Vec::new();
         out.push(0); // tag 0
         let mut count_bytes = [0u8; 2];
         write_u16_le(&mut count_bytes, LEGION_CAPACITY as u16);

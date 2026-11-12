@@ -65,9 +65,11 @@ impl BatchPropagator {
     /// Sync gold across multiple save files in-place.
     pub fn sync_gold(targets: &mut [&mut SaveFile], gold: u32) -> Result<()> {
         for save in targets.iter_mut() {
-            if let Some(mut eco) = save.economy()? {
-                eco.write_gold_in_place(&mut save.container.payload, gold);
-            }
+            let mut eco = match save.economy()? {
+                Some(e) => e,
+                None => continue,
+            };
+            eco.write_gold_in_place(&mut save.container.payload, gold);
         }
         Ok(())
     }
@@ -80,10 +82,12 @@ impl BatchPropagator {
         karma_shards: u32,
     ) -> Result<()> {
         for save in targets.iter_mut() {
-            if let Some(mut eco) = save.economy()? {
-                eco.write_gold_in_place(&mut save.container.payload, gold);
-                eco.write_currencies_in_place(&mut save.container.payload, renown, karma_shards);
-            }
+            let mut eco = match save.economy()? {
+                Some(e) => e,
+                None => continue,
+            };
+            eco.write_gold_in_place(&mut save.container.payload, gold);
+            eco.write_currencies_in_place(&mut save.container.payload, renown, karma_shards);
         }
         Ok(())
     }
@@ -91,9 +95,11 @@ impl BatchPropagator {
     /// Sync campaign difficulty and mode across multiple save files in-place.
     pub fn sync_settings(targets: &mut [&mut SaveFile], settings: GameSettings) -> Result<()> {
         for save in targets.iter_mut() {
-            if let Some(header) = save.block_table.get("Header") {
-                settings.write_to_header(&mut save.container.payload[header.start..header.end]);
-            }
+            let header = match save.block_table.get("Header") {
+                Some(h) => h,
+                None => continue,
+            };
+            settings.write_to_header(&mut save.container.payload[header.start..header.end]);
         }
         Ok(())
     }

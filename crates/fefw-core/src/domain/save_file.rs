@@ -246,15 +246,9 @@ impl SaveFile {
             &body,
         )?;
 
-        self.update_payload(new_payload)?;
-        Ok(())
-    }
-
-    /// Internal helper to update container payload and synchronize AST and block table.
-    fn update_payload(&mut self, new_payload: Vec<u8>) -> Result<()> {
-        self.block_table = BlockTable::parse(&new_payload)?;
-        self.tree = SaveTree::read(&new_payload)?;
         self.container.payload = new_payload;
+        self.tree = SaveTree::read(&self.container.payload)?;
+        self.block_table = BlockTable::parse(&self.container.payload)?;
         Ok(())
     }
 
@@ -369,7 +363,10 @@ impl SaveFile {
             write_u16_le(&mut new_payload[pool.start + 6..pool.start + 8], new_count);
         }
 
-        self.update_payload(new_payload)?;
+        // Re-parse tree and block table
+        self.block_table = BlockTable::parse(&new_payload)?;
+        self.tree = SaveTree::read(&new_payload)?;
+        self.container.payload = new_payload;
 
         info!(
             replace_idx = ?replace_idx,
@@ -389,9 +386,53 @@ impl SaveFile {
             return Err(SaveError::UnitNotFound(template_idx as u32));
         }
         let tmpl = units[template_idx].clone();
+        let src_node_idx = match self.tree.node_at(tmpl.start) {
+            Some(i) => i,
+            None => {
+                return Err(SaveError::Corrupted(
+                    "Source unit is not a top-level node".to_string(),
+                ));
+            }
+        };
 
-        let self_snapshot = self.clone();
-        self.copy_unit_from(&self_snapshot, &tmpl, None)?;
+        let pool = match self.block_table.get("UnitPool") {
+            Some(p) => p.clone(),
+            None => return Err(SaveError::BlockNotFound("UnitPool".to_string())),
+        };
+
+        let owner_idx = match self.tree.node_at(pool.start) {
+            Some(o) => o,
+            None => {
+                return Err(SaveError::Corrupted(
+                    "UnitPool node not found in tree".to_string(),
+                ));
+            }
+        };
+
+        let at = if let Some(last) = units.last() {
+            last.end
+        } else {
+            pool.start + 8
+        };
+
+        let unit_bytes = copy_object(&self.tree, &self.container.payload, src_node_idx, at)?;
+        let mut new_payload = splice(
+            &self.tree,
+            &self.container.payload,
+            owner_idx,
+            at,
+            0,
+            &unit_bytes,
+        )?;
+
+        // Update unit count in header
+        let new_count = (units.len() + 1) as u16;
+        write_u16_le(&mut new_payload[pool.start + 6..pool.start + 8], new_count);
+
+        // Re-parse tree and block table
+        self.block_table = BlockTable::parse(&new_payload)?;
+        self.tree = SaveTree::read(&new_payload)?;
+        self.container.payload = new_payload;
 
         let updated_units = self.units()?;
         if let Some(new_u) = updated_units.last() {
@@ -462,7 +503,10 @@ impl SaveFile {
         let new_count = (units.len() - 1) as u16;
         write_u16_le(&mut new_payload[pool.start + 6..pool.start + 8], new_count);
 
-        self.update_payload(new_payload)?;
+        // Re-parse tree and block table
+        self.block_table = BlockTable::parse(&new_payload)?;
+        self.tree = SaveTree::read(&new_payload)?;
+        self.container.payload = new_payload;
 
         info!(
             unit_idx,

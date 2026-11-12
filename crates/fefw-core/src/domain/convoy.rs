@@ -44,22 +44,18 @@ impl ConvoySlot {
         }
     }
 
-    pub fn write_to(&self, out: &mut Vec<u8>) {
+    pub fn serialize(&self) -> Vec<u8> {
         match &self.item {
-            None => out.extend_from_slice(&[0, 0]),
+            None => vec![0, 0],
             Some(it) => {
+                let mut out = Vec::with_capacity(if it.tag == 0x61 { 15 } else { 7 });
                 let mut qty_bytes = [0u8; 2];
                 write_u16_le(&mut qty_bytes, self.qty);
                 out.extend_from_slice(&qty_bytes);
-                it.write_to(out);
+                out.extend_from_slice(&it.serialize());
+                out
             }
         }
-    }
-
-    pub fn serialize(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.serialized_len());
-        self.write_to(&mut out);
-        out
     }
 }
 
@@ -118,9 +114,17 @@ impl ConvoyAggregate {
                 break;
             }
 
-            if let Some((item, consumed)) = CarriedItem::try_parse(&payload[i..end]) {
-                slots.push(ConvoySlot::new(qty, item));
-                i += consumed;
+            let item_tag = payload[i];
+            if item_tag == 0x41 && i + 5 <= end {
+                let id = read_u32_le(&payload[i + 1..i + 5]);
+                slots.push(ConvoySlot::new(qty, CarriedItem::normal(id)));
+                i += 5;
+            } else if item_tag == 0x61 && i + 13 <= end {
+                let id = read_u32_le(&payload[i + 1..i + 5]);
+                let mut extra = [0u8; 8];
+                extra.copy_from_slice(&payload[i + 5..i + 13]);
+                slots.push(ConvoySlot::new(qty, CarriedItem::forged(id, extra)));
+                i += 13;
             } else {
                 slots.push(ConvoySlot::empty());
                 i += 1;
@@ -136,7 +140,7 @@ impl ConvoyAggregate {
 
     /// Serializes the entire convoy block content into binary bytes.
     pub fn serialize_body(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(3 + CONVOY_CAPACITY * 7);
+        let mut out = Vec::new();
         // Tag 1 + u16 count
         out.push(1);
         let mut count_bytes = [0u8; 2];
@@ -145,12 +149,14 @@ impl ConvoyAggregate {
         out.extend_from_slice(&count_bytes);
 
         for slot in self.slots.iter().take(CONVOY_CAPACITY) {
-            slot.write_to(&mut out);
+            out.extend_from_slice(&slot.serialize());
         }
 
         // Pad with empty slots if below capacity
         if self.slots.len() < CONVOY_CAPACITY {
-            out.resize(out.len() + (CONVOY_CAPACITY - self.slots.len()) * 2, 0);
+            for _ in self.slots.len()..CONVOY_CAPACITY {
+                out.extend_from_slice(&[0, 0]);
+            }
         }
 
         out
@@ -252,18 +258,36 @@ impl ConvoyAggregate {
                 continue;
             }
 
-            if let Some((item, consumed)) = CarriedItem::try_parse(&payload[i + 2..end]) {
-                let is_known = match known_item_ids {
-                    Some(set) => set.contains(&item.id),
-                    None => true,
-                };
+            let tag = payload.get(i + 2).copied();
+            let iid = if i + 7 <= end {
+                Some(read_u32_le(&payload[i + 3..i + 7]))
+            } else {
+                None
+            };
+
+            let is_known = match (iid, known_item_ids) {
+                (Some(id), Some(set)) => set.contains(&id),
+                (Some(_), None) => true,
+                _ => false,
+            };
+
+            if let (Some(tag_val @ (0x41 | 0x61)), Some(item_id)) = (tag, iid) {
                 if is_known && q <= 999 {
-                    out.push(ConvoySlot::new(q, item));
-                    i += 2 + consumed;
+                    if tag_val == 0x61 && i + 15 <= end {
+                        let mut extra = [0u8; 8];
+                        extra.copy_from_slice(&payload[i + 7..i + 15]);
+                        out.push(ConvoySlot::new(q, CarriedItem::forged(item_id, extra)));
+                        i += 15;
+                    } else {
+                        out.push(ConvoySlot::new(q, CarriedItem::normal(item_id)));
+                        i += 7;
+                    }
                 } else {
+                    // Step 1 byte forward to resync alignment
                     i += 1;
                 }
             } else {
+                // Step 1 byte forward to resync alignment
                 i += 1;
             }
         }
@@ -276,23 +300,16 @@ impl ConvoyAggregate {
                 items_count, CONVOY_CAPACITY
             )));
         }
-        if out.len() > CONVOY_CAPACITY {
-            let mut excess = out.len() - CONVOY_CAPACITY;
-            let mut to_drop = vec![false; out.len()];
-            for (i, slot) in out.iter().enumerate().rev() {
-                if excess == 0 {
-                    break;
-                }
-                if slot.is_empty() {
-                    to_drop[i] = true;
-                    excess -= 1;
-                }
+        while out.len() > CONVOY_CAPACITY {
+            if let Some(pos) = out.iter().rposition(|s| s.is_empty()) {
+                out.remove(pos);
+            } else {
+                break;
             }
-            let mut iter = to_drop.into_iter();
-            out.retain(|_| !iter.next().unwrap_or(false));
-            out.truncate(CONVOY_CAPACITY);
         }
-        out.resize_with(CONVOY_CAPACITY, ConvoySlot::empty);
+        while out.len() < CONVOY_CAPACITY {
+            out.push(ConvoySlot::empty());
+        }
 
         Ok(out)
     }

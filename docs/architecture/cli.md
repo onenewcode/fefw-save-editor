@@ -33,7 +33,5 @@ fefw-editor (clap) → fefw-core (domain / application / infrastructure)
 ```
 
 The CLI is a thin adapter: it parses arguments, invokes public core APIs, and formats
-output. Operational telemetry and diagnostics are emitted via `tracing`, while user-facing
-inspection and verification reports are written to standard output. Binary mutation rules,
-checksums, and persistence stay in `fefw-core`.
+output. Binary mutation rules, checksums, and persistence stay in `fefw-core`.
 
