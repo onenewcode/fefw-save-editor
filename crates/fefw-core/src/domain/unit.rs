@@ -1,0 +1,392 @@
+//! Domain entities and mutation operations for Units in FEFW.
+//!
+//! Handles:
+//! - 9 Gained stats from level-ups (s16): Str, Mag, Dex, Spd, Lck, Def, Res, Cha, HP gained
+//! - Level, EXP, Max HP
+//! - Active Class and unlocked classes list
+//! - 13 Weapon Masteries (exp 0..2560 thresholds)
+//! - Section 0 carried items (normal 0x41 vs forged 0x61)
+//! - Sections 1..N combat arts & skill lists (tag 0x43)
+
+use crate::infra::endian::{
+    read_i16_le, read_u16_le, read_u32_le, write_i16_le, write_u16_le, write_u32_le,
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Result, SaveError};
+
+/// 9 stats gained from level-ups (stored at unit.start + 37 + i * 2 as s16 LE).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct UnitStats {
+    pub str: i16,
+    pub mag: i16,
+    pub dex: i16,
+    pub spd: i16,
+    pub lck: i16,
+    pub def: i16,
+    pub res: i16,
+    pub cha: i16,
+    pub hp_gained: i16,
+}
+
+impl UnitStats {
+    pub fn from_slice(stats: &[i16]) -> Self {
+        Self {
+            str: stats.first().copied().unwrap_or(0),
+            mag: stats.get(1).copied().unwrap_or(0),
+            dex: stats.get(2).copied().unwrap_or(0),
+            spd: stats.get(3).copied().unwrap_or(0),
+            lck: stats.get(4).copied().unwrap_or(0),
+            def: stats.get(5).copied().unwrap_or(0),
+            res: stats.get(6).copied().unwrap_or(0),
+            cha: stats.get(7).copied().unwrap_or(0),
+            hp_gained: stats.get(8).copied().unwrap_or(0),
+        }
+    }
+
+    pub fn to_array(&self) -> [i16; 9] {
+        [
+            self.str,
+            self.mag,
+            self.dex,
+            self.spd,
+            self.lck,
+            self.def,
+            self.res,
+            self.cha,
+            self.hp_gained,
+        ]
+    }
+}
+
+/// Carried inventory item entry (Section 0 of unit record).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarriedItem {
+    pub id: u32,
+    pub tag: u8,        // 0x41 ('A') for standard (5B), 0x61 ('a') for forged (13B)
+    pub extra: Vec<u8>, // 8 bytes of forge metadata if tag == 0x61
+}
+
+impl CarriedItem {
+    pub fn normal(id: u32) -> Self {
+        Self {
+            id,
+            tag: 0x41,
+            extra: Vec::new(),
+        }
+    }
+
+    pub fn forged(id: u32, extra: [u8; 8]) -> Self {
+        Self {
+            id,
+            tag: 0x61,
+            extra: extra.to_vec(),
+        }
+    }
+
+    pub fn serialize(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(if self.tag == 0x61 { 13 } else { 5 });
+        out.push(self.tag);
+        let mut id_bytes = [0u8; 4];
+        write_u32_le(&mut id_bytes, self.id);
+        out.extend_from_slice(&id_bytes);
+        if self.tag == 0x61 && self.extra.len() >= 8 {
+            out.extend_from_slice(&self.extra[..8]);
+        }
+        out
+    }
+}
+
+/// Weapon mastery entry (discipline index + EXP 0..2560).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WeaponMastery {
+    pub discipline: u8,
+    pub exp: u16,
+}
+
+/// Unlocked class list entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnitClassEntry {
+    pub class_id: u32,
+    pub value: u8,
+    pub flags: u8,
+}
+
+/// Rich domain aggregate for a single character unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitAggregate {
+    pub start: usize,
+    pub end: usize,
+    pub flags: u16,
+    pub person_id: u32,
+    pub active_class: u32,
+    pub progress: Vec<u8>, // 9 bytes at +26
+    pub stats: UnitStats,
+    pub level: u8,
+    pub exp: u8,
+    pub hp: u32,
+    pub max_hp: u32,
+    pub masteries: Vec<WeaponMastery>,
+    pub classes: Vec<UnitClassEntry>,
+    pub items: Vec<CarriedItem>,
+    pub skill_lists: Vec<Vec<u32>>,
+}
+
+impl UnitAggregate {
+    /// Parse unit record from decompressed payload at given byte offset.
+    pub fn parse(payload: &[u8], at: usize) -> Result<Self> {
+        if at + 76 > payload.len() {
+            return Err(SaveError::PayloadTooShort(payload.len(), at + 76));
+        }
+
+        let end_raw = read_u32_le(&payload[at..at + 4]);
+        let end = match crate::infra::pointer::decode_ptr_usize(end_raw) {
+            Some(e) if e > at && e <= payload.len() => e,
+            _ => {
+                return Err(SaveError::Corrupted(format!(
+                    "Invalid unit end pointer at 0x{:X}",
+                    at
+                )));
+            }
+        };
+
+        let flags = read_u16_le(&payload[at + 8..at + 10]);
+        let person_id = read_u32_le(&payload[at + 10..at + 14]);
+        let active_class = read_u32_le(&payload[at + 14..at + 18]);
+        let progress = payload[at + 26..at + 35].to_vec();
+
+        let mut stats_arr = [0i16; 9];
+        for i in 0..9 {
+            stats_arr[i] = read_i16_le(&payload[at + 37 + i * 2..at + 39 + i * 2]);
+        }
+        let stats = UnitStats::from_slice(&stats_arr);
+
+        let level = payload.get(at + 59).copied().unwrap_or(1);
+        let exp = payload.get(at + 60).copied().unwrap_or(0);
+        let hp = if at + 66 <= payload.len() {
+            read_u16_le(&payload[at + 64..at + 66]) as u32
+        } else {
+            0
+        };
+        let max_hp = if at + 68 <= payload.len() {
+            read_u16_le(&payload[at + 66..at + 68]) as u32
+        } else {
+            hp
+        };
+
+        // Parse section 0 pointer at at + 72
+        let sec_ptr_raw = read_u32_le(&payload[at + 72..at + 76]);
+        let sec = match crate::infra::pointer::decode_ptr_usize(sec_ptr_raw) {
+            Some(s) if s > at + 76 && s <= end => s,
+            _ => {
+                return Err(SaveError::Corrupted(format!(
+                    "Invalid unit section pointer at 0x{:X}",
+                    at + 72
+                )));
+            }
+        };
+
+        // Masteries & classes between at + 76 and sec
+        let mut i = at + 76;
+        let mut masteries = Vec::new();
+        if i < sec {
+            let nm = payload[i] as usize;
+            i += 1;
+            for _ in 0..nm {
+                if i + 3 > sec {
+                    break;
+                }
+                let discipline = payload[i];
+                let exp = read_u16_le(&payload[i + 1..i + 3]);
+                masteries.push(WeaponMastery { discipline, exp });
+                i += 3;
+            }
+        }
+
+        let mut classes = Vec::new();
+        if i < sec {
+            let nc = payload[i] as usize;
+            i += 1;
+            let max_possible = (sec - i) / 6;
+            let actual_nc = nc.min(max_possible);
+            for _ in 0..actual_nc {
+                let cid = read_u32_le(&payload[i..i + 4]);
+                let val = payload[i + 4];
+                let flg = payload[i + 5];
+                classes.push(UnitClassEntry {
+                    class_id: cid,
+                    value: val,
+                    flags: flg,
+                });
+                i += 6;
+            }
+        }
+
+        // Parse sections: Section 0 is items, Section 1..N are skill lists
+        let mut items = Vec::new();
+        let mut skill_lists = Vec::new();
+        let mut cur = sec + 8;
+        let mut sec_idx = 0;
+
+        while cur + 4 <= end && sec_idx < 16 {
+            let nxt_raw = read_u32_le(&payload[cur..cur + 4]);
+            let nxt = match crate::infra::pointer::decode_ptr_usize(nxt_raw) {
+                Some(p) if p > cur && p <= end => p,
+                _ => break,
+            };
+
+            let mut j = cur + 4;
+            if sec_idx == 0 {
+                // Carried items
+                while j + 5 <= nxt {
+                    let b = payload[j];
+                    if b == 0x41 {
+                        // Standard item (5B)
+                        let id = read_u32_le(&payload[j + 1..j + 5]);
+                        items.push(CarriedItem::normal(id));
+                        j += 5;
+                    } else if b == 0x61 && j + 13 <= nxt {
+                        // Forged item (13B)
+                        let id = read_u32_le(&payload[j + 1..j + 5]);
+                        let mut extra = [0u8; 8];
+                        extra.copy_from_slice(&payload[j + 5..j + 13]);
+                        items.push(CarriedItem::forged(id, extra));
+                        j += 13;
+                    } else {
+                        j += 1;
+                    }
+                }
+            } else {
+                // Skills / Arts
+                let mut skills = Vec::new();
+                while j + 5 <= nxt {
+                    let b = payload[j];
+                    if b == 0x43 || b == 0x41 {
+                        let id = read_u32_le(&payload[j + 1..j + 5]);
+                        skills.push(id);
+                        j += 5;
+                    } else if b == 0x61 && j + 13 <= nxt {
+                        let id = read_u32_le(&payload[j + 1..j + 5]);
+                        skills.push(id);
+                        j += 13;
+                    } else {
+                        j += 1;
+                    }
+                }
+                skill_lists.push(skills);
+            }
+
+            cur = nxt;
+            sec_idx += 1;
+        }
+
+        Ok(Self {
+            start: at,
+            end,
+            flags,
+            person_id,
+            active_class,
+            progress,
+            stats,
+            level,
+            exp,
+            hp,
+            max_hp,
+            masteries,
+            classes,
+            items,
+            skill_lists,
+        })
+    }
+
+    /// Mutate gained stats in-place inside the raw payload buffer.
+    pub fn write_stats_in_place(&self, payload: &mut [u8], stats: UnitStats) {
+        let arr = stats.to_array();
+        for (i, &val) in arr.iter().enumerate() {
+            let off = self.start + 37 + i * 2;
+            if off + 2 <= payload.len() {
+                write_i16_le(&mut payload[off..off + 2], val);
+            }
+        }
+    }
+
+    /// Mutate level and EXP in-place.
+    pub fn write_level_exp_in_place(&self, payload: &mut [u8], level: u8, exp: u8) {
+        if self.start + 61 <= payload.len() {
+            payload[self.start + 59] = level;
+            payload[self.start + 60] = exp;
+        }
+    }
+
+    /// Mutate Max HP in-place.
+    pub fn write_hp_in_place(&self, payload: &mut [u8], hp: u32, max_hp: u32) {
+        if self.start + 68 <= payload.len() {
+            write_u16_le(
+                &mut payload[self.start + 64..self.start + 66],
+                (hp & 0xFFFF) as u16,
+            );
+            write_u16_le(
+                &mut payload[self.start + 66..self.start + 68],
+                (max_hp & 0xFFFF) as u16,
+            );
+        }
+    }
+
+    /// Mutate person ID (PID) hash in-place.
+    pub fn write_person_id_in_place(&self, payload: &mut [u8], pid: u32) {
+        if self.start + 14 <= payload.len() {
+            write_u32_le(&mut payload[self.start + 10..self.start + 14], pid);
+        }
+    }
+
+    /// Mutate active class JID hash in-place.
+    pub fn write_active_class_in_place(&self, payload: &mut [u8], jid: u32) {
+        if self.start + 18 <= payload.len() {
+            write_u32_le(&mut payload[self.start + 14..self.start + 18], jid);
+        }
+    }
+
+    /// Mutate weapon mastery EXP in-place.
+    pub fn write_mastery_exp_in_place(&self, payload: &mut [u8], entry_idx: usize, exp: u16) {
+        let off = self.start + 77 + entry_idx * 3 + 1;
+        if off + 2 <= payload.len() {
+            write_u16_le(&mut payload[off..off + 2], exp);
+        }
+    }
+
+    /// Mutate unlocked class value in-place.
+    pub fn write_class_value_in_place(&self, payload: &mut [u8], entry_idx: usize, value: u8) {
+        let off = self.start + 77 + self.masteries.len() * 3 + 1 + entry_idx * 6 + 4;
+        if off < payload.len() {
+            payload[off] = value;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_unit_stats_and_items() {
+        let stats = UnitStats {
+            str: 10,
+            mag: 15,
+            dex: 20,
+            spd: 25,
+            lck: 30,
+            def: 35,
+            res: 40,
+            cha: 45,
+            hp_gained: 50,
+        };
+        let arr = stats.to_array();
+        assert_eq!(stats, UnitStats::from_slice(&arr));
+
+        let normal = CarriedItem::normal(0x1234);
+        let normal_bytes = normal.serialize();
+        assert_eq!(normal_bytes.len(), 5);
+        assert_eq!(read_u32_le(&normal_bytes[1..5]), 0x1234);
+    }
+}

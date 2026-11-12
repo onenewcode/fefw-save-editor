@@ -1,0 +1,53 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+Cargo.lock.backup
+*.pdb
+
+# NSH / Node / TSX / JavaScript
+node_modules/
+dist/
+build/
+.nsh/
+.turbo/
+.npm
+*.tsbuildinfo
+
+# OS Metadata & Filesystem
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# Editors & IDEs
+.idea/
+.vscode/
+*.sublime-project
+*.sublime-workspace
+*.swp
+*.swo
+*~
+
+# Local agent/tool configuration
+.agent/
+.agents/
+.claude/
+.codex/
+
+# Temporary Saves & Snapshot Test Artifacts
+*.tmp
+*.bak
+*.bak.*
+_snapshots/
+test_saves/
+logs/
+*.log
+
+
+# Added by cargo
+
+/target

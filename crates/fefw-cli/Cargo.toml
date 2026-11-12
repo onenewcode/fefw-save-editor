@@ -1,0 +1,12 @@
+[package]
+name = "fefw-cli"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "fefw-editor"
+path = "src/main.rs"
+
+[dependencies]
+fefw-core = { workspace = true }
+clap = { workspace = true }

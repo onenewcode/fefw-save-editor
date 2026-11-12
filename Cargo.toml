@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fefw-core",
+    "crates/fefw-cli",
+    "crates/fefw-ui",
+    "crates/fefw-extractor",
+]
+
+[workspace.dependencies]
+# Workspace member crates
+fefw-core = { path = "crates/fefw-core" }
+
+# Shared Core dependencies
+clap = { version = "4.6.7", features = ["derive"] }
+nucleo-matcher = "0.3.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+serde_yaml = "0.9.34"
+thiserror = "2.0.21"
+zstd = "0.14.3"
+
+# NSH (Native Shell) UI dependencies
+nsh-core = "0.5.0"
+nsh-base = "0.5.0"
+nsh-macros = "0.5.0"
+nsh-platform-macos = "0.5.0"
+nsh-platform-windows = "0.5.0"
+nsh-platform-linux = "0.5.0"
+rfd = "0.18.0"

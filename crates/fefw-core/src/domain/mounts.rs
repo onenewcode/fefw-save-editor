@@ -1,0 +1,163 @@
+//! Domain entities for RidePool (Mounts) and LegionPool (Battalions).
+
+use crate::infra::endian::{read_u64_le, write_u16_le, write_u32_le, write_u64_le};
+
+pub const RIDE_CAPACITY: usize = 200;
+pub const LEGION_CAPACITY: usize = 300;
+
+/// A battalion (Legion) entry (17 bytes, tag 0x01).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Legion {
+    pub row: u8,
+    pub owner: u8,
+    pub id: u64,
+}
+
+impl Legion {
+    pub fn serialize(&self) -> [u8; 17] {
+        let mut b = [0u8; 17];
+        b[0] = 1;
+        b[1] = self.row;
+        b[2] = self.owner;
+        write_u64_le(&mut b[9..17], self.id);
+        b
+    }
+
+    pub fn parse(p: &[u8]) -> Option<Self> {
+        if p.len() < 17 || p[0] != 1 {
+            return None;
+        }
+        Some(Self {
+            row: p[1],
+            owner: p[2],
+            id: read_u64_le(&p[9..17]),
+        })
+    }
+}
+
+/// A mount (Ride) entry (tag 0x06).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ride {
+    pub id: u64,
+    pub owner: u8,
+    pub serial: u8,
+    pub flag: u8,
+    pub date: u32,
+    pub name: String,
+    pub allies: Vec<u8>,
+    pub last: u16,
+}
+
+impl Ride {
+    pub fn serialize(&self) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.push(6); // tag 6
+        let mut id_bytes = [0u8; 8];
+        write_u64_le(&mut id_bytes, self.id);
+        b.extend_from_slice(&id_bytes);
+
+        b.extend_from_slice(&[self.owner, self.serial, 0, 0, self.flag]);
+
+        let mut date_bytes = [0u8; 4];
+        write_u32_le(&mut date_bytes, self.date);
+        b.extend_from_slice(&date_bytes);
+
+        let name_bytes = self.name.as_bytes();
+        if name_bytes.is_empty() {
+            b.extend_from_slice(&[0, 0]);
+        } else {
+            let mut len_bytes = [0u8; 2];
+            write_u16_le(&mut len_bytes, (name_bytes.len() + 2) as u16);
+            b.extend_from_slice(&len_bytes);
+            b.push(7); // tag 7
+            b.extend_from_slice(name_bytes);
+            b.push(0); // null terminator
+        }
+
+        b.push((self.allies.len() / 3) as u8);
+        b.extend_from_slice(&self.allies);
+
+        let mut last_bytes = [0u8; 2];
+        write_u16_le(&mut last_bytes, self.last);
+        b.extend_from_slice(&last_bytes);
+
+        b
+    }
+}
+
+/// Domain aggregate for RidePool (200 Mounts capacity, AC-MUT-25).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RidePool {
+    pub rides: Vec<Ride>,
+}
+
+impl RidePool {
+    pub fn new(rides: Vec<Ride>) -> Self {
+        Self { rides }
+    }
+
+    pub fn serialize_body(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.push(0); // tag 0
+        let mut count_bytes = [0u8; 2];
+        write_u16_le(&mut count_bytes, RIDE_CAPACITY as u16);
+        out.extend_from_slice(&count_bytes);
+
+        for ride in &self.rides {
+            out.extend_from_slice(&ride.serialize());
+        }
+        out
+    }
+}
+
+/// Domain aggregate for LegionPool (300 Battalions capacity, AC-MUT-26).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LegionPool {
+    pub legions: Vec<Legion>,
+}
+
+impl LegionPool {
+    pub fn new(legions: Vec<Legion>) -> Self {
+        Self { legions }
+    }
+
+    pub fn serialize_body(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.push(0); // tag 0
+        let mut count_bytes = [0u8; 2];
+        write_u16_le(&mut count_bytes, LEGION_CAPACITY as u16);
+        out.extend_from_slice(&count_bytes);
+
+        for legion in &self.legions {
+            out.extend_from_slice(&legion.serialize());
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_legion_roundtrip() {
+        let leg = Legion {
+            row: 5,
+            owner: 12,
+            id: 0x1234_5678_9ABC_DEF0,
+        };
+        let bytes = leg.serialize();
+        assert_eq!(bytes.len(), 17);
+        assert_eq!(bytes[0], 1);
+        assert_eq!(bytes[1], 5);
+        assert_eq!(bytes[2], 12);
+        let parsed = Legion::parse(&bytes).expect("parse legion");
+        assert_eq!(parsed, leg);
+
+        let pool = LegionPool::new(vec![leg]);
+        let pool_bytes = pool.serialize_body();
+        assert_eq!(pool_bytes[0], 0);
+        assert_eq!(crate::infra::endian::read_u16_le(&pool_bytes[1..3]), 300);
+        assert_eq!(&pool_bytes[3..20], &bytes[..]);
+    }
+}
