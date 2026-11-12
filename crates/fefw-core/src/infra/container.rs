@@ -1,0 +1,410 @@
+//! Save container parsing, header verification, zstd compression/decompression, and atomic persistence.
+//!
+//! FEFW Save Container binary layout:
+//! - 0x000: u32 Magic (0xCDEFBCDD)
+//! - 0x004: u32 FNV Window Length (typically 0xE0)
+//! - 0x008: u32 FNV-1a32 over raw[0x1F .. 0x1F + window]
+//! - 0x100: u32 len(file) - 0x104
+//! - 0x104: u32 Magic (0xCDEFBCDD)
+//! - 0x108: u32 Zstd Frame Length
+//! - 0x10C: u32 FNV-1 32 over decompressed payload
+//! - 0x110: u32 Format Version / Flag (3)
+//! - 0x124: Zstandard frame to EOF (0x28, 0xB5, 0x2F, 0xFD)
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use tracing::{debug, error, info, trace, warn};
+
+use super::endian::{read_u32_le, write_u32_le};
+
+use super::hash::{fnv1_32, fnv1a_32};
+use crate::error::{Result, SaveError};
+
+pub const MAGIC: u32 = 0xCDEF_BCDD;
+pub const HDR_FNV_START: usize = 0x1F;
+pub const HDR_FNV_LEN: usize = 0xE0;
+pub const MIN_CONTAINER_SIZE: usize = 0x124;
+pub const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+
+/// In-memory representation of a save container.
+#[derive(Debug, Clone)]
+pub struct SaveContainer {
+    /// Full original binary file bytes.
+    pub raw: Vec<u8>,
+    /// Byte offset where the zstd frame begins (usually 0x124).
+    pub zstd_offset: usize,
+    /// Decompressed payload byte buffer.
+    pub payload: Vec<u8>,
+    /// File path if loaded from disk.
+    pub path: Option<PathBuf>,
+}
+
+impl SaveContainer {
+    /// Parse and decompress a save container from memory.
+    pub fn from_bytes(raw: Vec<u8>, path: Option<PathBuf>) -> Result<Self> {
+        if raw.len() < MIN_CONTAINER_SIZE {
+            return Err(SaveError::PayloadTooShort(raw.len(), MIN_CONTAINER_SIZE));
+        }
+
+        let magic = read_u32_le(&raw[0..4]);
+        if magic != MAGIC {
+            return Err(SaveError::InvalidMagic {
+                expected: MAGIC,
+                found: magic,
+            });
+        }
+
+        let zstd_offset = match find_zstd_magic(&raw) {
+            Some(offset) => offset,
+            None => {
+                return Err(SaveError::DecompressionError(
+                    "No Zstandard magic frame header (0x28B52FFD) found".to_string(),
+                ));
+            }
+        };
+
+        // Decompress payload
+        let payload = zstd::decode_all(&raw[zstd_offset..])
+            .map_err(|e| SaveError::DecompressionError(e.to_string()))?;
+
+        debug!(
+            zstd_offset,
+            payload_len = payload.len(),
+            "successfully decompressed save container payload"
+        );
+
+        let container = Self {
+            raw,
+            zstd_offset,
+            payload,
+            path,
+        };
+
+        Ok(container)
+    }
+
+    /// Load and parse a save slot from a filesystem path.
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
+        let path_buf = path.as_ref().to_path_buf();
+        let bytes = fs::read(&path_buf)?;
+        Self::from_bytes(bytes, Some(path_buf))
+    }
+
+    /// Checks if the container header FNV-1a32 checksum matches.
+    pub fn header_ok(&self) -> bool {
+        if self.raw.len() < HDR_FNV_START + 4 {
+            return false;
+        }
+        let window_raw = read_u32_le(&self.raw[4..8]) as usize;
+        let window = if window_raw == 0 {
+            HDR_FNV_LEN
+        } else {
+            window_raw
+        };
+
+        let end = HDR_FNV_START + window;
+        if self.raw.len() < end {
+            return false;
+        }
+
+        let expected = read_u32_le(&self.raw[8..12]);
+        let computed = fnv1a_32(&self.raw[HDR_FNV_START..end]);
+        expected == computed
+    }
+
+    /// Checks if the decompressed payload FNV-1 32 checksum matches.
+    pub fn payload_ok(&self) -> bool {
+        if self.raw.len() < 0x110 {
+            return false;
+        }
+        let expected = read_u32_le(&self.raw[0x10C..0x110]);
+        let computed = fnv1_32(&self.payload);
+        expected == computed
+    }
+
+    /// Full checksum verification report.
+    pub fn verify(&self) -> Vec<String> {
+        let mut issues = Vec::new();
+        if !self.header_ok() {
+            issues.push("Header FNV-1a32 checksum mismatch".to_string());
+        }
+        if !self.payload_ok() {
+            issues.push("Payload FNV-1 32 checksum mismatch".to_string());
+        }
+        issues
+    }
+
+    /// Recomputes checksums for all nested sub-saves inside the decompressed payload.
+    pub fn fix_embedded_hashes(&mut self) {
+        fix_embedded_hashes(&mut self.payload);
+    }
+
+    /// Serializes and re-compresses the save container to raw binary bytes.
+    ///
+    /// Automatically performs:
+    /// 1. `fix_embedded_hashes` across any nested sub-saves.
+    /// 2. Zstandard compression with specified compression level (default 19).
+    /// 3. Updates header & container length fields.
+    /// 4. Recomputes payload FNV-1 32 checksum.
+    /// 5. Recomputes header FNV-1a32 window checksum.
+    pub fn to_bytes(&self, level: i32) -> Result<Vec<u8>> {
+        let mut payload_copy = self.payload.clone();
+
+        // 1. Recompute embedded sub-save hashes
+        fix_embedded_hashes(&mut payload_copy);
+
+        // 2. Compress payload with zstd
+        let compressed_frame = zstd::encode_all(payload_copy.as_slice(), level)
+            .map_err(|e| SaveError::CompressionError(e.to_string()))?;
+
+        // 3. Assemble container output buffer
+        let mut out = Vec::with_capacity(self.zstd_offset + compressed_frame.len());
+        out.extend_from_slice(&self.raw[..self.zstd_offset]);
+        out.extend_from_slice(&compressed_frame);
+
+        // Ensure container has at least header area
+        if out.len() < 0x124 {
+            out.resize(0x124, 0);
+        }
+
+        // Sync cached difficulty and mode into container header (load-screen summary at 38..40)
+        // Python fefw_save.py:259: if st and out[36] == 15: out[38] = st[1]; out[39] = st[2]
+        if out.len() > 39 && out[36] == 15 {
+            let st = if payload_copy.len() > 15 && payload_copy.get(12) == Some(&15) {
+                Some((payload_copy[14], payload_copy[15]))
+            } else if payload_copy.len() > 11 && payload_copy.get(8) == Some(&15) {
+                Some((payload_copy[10], payload_copy[11]))
+            } else {
+                None
+            };
+            if let Some((diff, mode)) = st {
+                out[38] = diff;
+                out[39] = mode;
+            }
+        }
+
+        // Update container length and magic fields
+        let total_minus_104 = (out.len() - 0x104) as u32;
+        write_u32_le(&mut out[0x100..0x104], total_minus_104);
+        write_u32_le(&mut out[0x104..0x108], MAGIC);
+
+        let frame_len = (out.len() - self.zstd_offset) as u32;
+        write_u32_le(&mut out[0x108..0x10C], frame_len);
+
+        // Recalculate decompressed payload FNV-1 32
+        let payload_hash = fnv1_32(&payload_copy);
+        write_u32_le(&mut out[0x10C..0x110], payload_hash);
+        write_u32_le(&mut out[0x110..0x114], 3);
+
+        // Recalculate header FNV-1a32 window
+        let window_raw = read_u32_le(&out[4..8]) as usize;
+        let window = if window_raw == 0 {
+            HDR_FNV_LEN
+        } else {
+            window_raw
+        };
+        let end = HDR_FNV_START + window;
+        if out.len() >= end {
+            let header_hash = fnv1a_32(&out[HDR_FNV_START..end]);
+            write_u32_le(&mut out[8..12], header_hash);
+        }
+
+        debug!(
+            raw_len = payload_copy.len(),
+            compressed_len = compressed_frame.len(),
+            payload_hash = format_args!("{payload_hash:#010x}"),
+            "serialized and compressed save container"
+        );
+
+        Ok(out)
+    }
+
+    /// Save to disk using an atomic swap strategy:
+    /// 1. Preserves untouched original as `<path>.bak` if `.bak` does not exist.
+    /// 2. Writes new content to `<path>.tmp`.
+    /// 3. Flushes and atomically renames `<path>.tmp` to `<path>`.
+    pub fn save_atomic(&self, path: impl AsRef<Path>, level: i32) -> Result<()> {
+        let target_path = path.as_ref();
+        info!(target = %target_path.display(), level, "initiating atomic save to disk");
+
+        // 1. Create virgin backup if not present
+        if target_path.exists() {
+            let mut bak_os = target_path.to_path_buf().into_os_string();
+            bak_os.push(".bak");
+            let bak_path = PathBuf::from(bak_os);
+            if !bak_path.exists() {
+                if let Err(e) = fs::copy(target_path, &bak_path) {
+                    warn!(error = %e, backup = %bak_path.display(), "failed to create virgin .bak backup");
+                } else {
+                    info!(backup = %bak_path.display(), "preserved virgin .bak backup");
+                }
+            }
+        }
+
+        // 2. Build bytes
+        let bytes = self.to_bytes(level)?;
+
+        // 3. Write to temporary file
+        let mut tmp_os = target_path.to_path_buf().into_os_string();
+        tmp_os.push(".tmp");
+        let tmp_path = PathBuf::from(tmp_os);
+
+        fs::write(&tmp_path, &bytes)?;
+
+        // 4. Atomic rename
+        if let Err(e) = fs::rename(&tmp_path, target_path) {
+            error!(error = %e, temp = %tmp_path.display(), target = %target_path.display(), "atomic rename failed");
+            return Err(SaveError::Io(e));
+        }
+
+        info!(target = %target_path.display(), bytes = bytes.len(), "atomic save completed successfully");
+        Ok(())
+    }
+}
+
+/// Locate Zstd magic frame header (0x28, 0xB5, 0x2F, 0xFD).
+pub fn find_zstd_magic(data: &[u8]) -> Option<usize> {
+    data.windows(4).position(|window| window == ZSTD_MAGIC)
+}
+
+/// Scans the decompressed payload for embedded sub-saves (which start with 0xCDEFBCDD),
+/// verifying their sub-headers (at + 12 == 1) and recalculating their FNV-1 32 checksums
+/// over `payload[at + 32 .. at + 32 + size]`.
+pub fn fix_embedded_hashes(payload: &mut [u8]) {
+    let magic_bytes = MAGIC.to_le_bytes();
+    let mut spots = Vec::new();
+
+    // Collect all magic positions
+    let mut offset = 0;
+    while offset + 4 <= payload.len() {
+        if let Some(pos) = payload[offset..].windows(4).position(|w| w == magic_bytes) {
+            let abs_pos = offset + pos;
+            spots.push(abs_pos);
+            offset = abs_pos + 4;
+        } else {
+            break;
+        }
+    }
+
+    // Process from deepest to outermost
+    spots.sort_unstable_by(|a, b| b.cmp(a));
+    trace!(
+        count = spots.len(),
+        "scanning embedded sub-saves for checksum healing"
+    );
+
+    for at in spots {
+        if at + 16 > payload.len() {
+            continue;
+        }
+        let size = read_u32_le(&payload[at + 4..at + 8]) as usize;
+        let version = read_u32_le(&payload[at + 12..at + 16]);
+
+        if version == 1 && at + 32 + size <= payload.len() {
+            let hash = fnv1_32(&payload[at + 32..at + 32 + size]);
+            trace!(
+                offset = at,
+                size,
+                hash = format_args!("{hash:#010x}"),
+                "healed embedded sub-save checksum"
+            );
+            write_u32_le(&mut payload[at + 8..at + 12], hash);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn create_synthetic_container(payload_data: &[u8]) -> Vec<u8> {
+        let mut raw = vec![0u8; 0x124];
+        write_u32_le(&mut raw[0x000..0x004], MAGIC);
+        write_u32_le(&mut raw[0x004..0x008], HDR_FNV_LEN as u32);
+
+        // Put some dummy data in header FNV window
+        for i in 0..HDR_FNV_LEN {
+            raw[HDR_FNV_START + i] = (i & 0xFF) as u8;
+        }
+        let hdr_hash = fnv1a_32(&raw[HDR_FNV_START..HDR_FNV_START + HDR_FNV_LEN]);
+        write_u32_le(&mut raw[0x008..0x00C], hdr_hash);
+
+        // Compress payload with zstd
+        let compressed = zstd::encode_all(payload_data, 3).expect("zstd compress");
+        raw.extend_from_slice(&compressed);
+
+        let total_minus_104 = (raw.len() - 0x104) as u32;
+        write_u32_le(&mut raw[0x100..0x104], total_minus_104);
+        write_u32_le(&mut raw[0x104..0x108], MAGIC);
+        write_u32_le(&mut raw[0x108..0x10C], compressed.len() as u32);
+        write_u32_le(&mut raw[0x10C..0x110], fnv1_32(payload_data));
+        write_u32_le(&mut raw[0x110..0x114], 3);
+
+        raw
+    }
+
+    #[test]
+    fn test_container_roundtrip_fidelity() {
+        let payload = b"Roundtrip Invariant Test String with multiple 1234567890 bytes!";
+        let raw = create_synthetic_container(payload);
+
+        let container = SaveContainer::from_bytes(raw, None).expect("parse");
+        let reencoded = container.to_bytes(3).expect("to_bytes");
+
+        let re_parsed = SaveContainer::from_bytes(reencoded, None).expect("re-parse");
+        assert_eq!(re_parsed.payload, payload);
+        assert!(re_parsed.header_ok());
+        assert!(re_parsed.payload_ok());
+        assert!(re_parsed.verify().is_empty());
+    }
+
+    #[test]
+    fn test_embedded_sub_save_checksum_healing() {
+        let mut payload = vec![0u8; 128];
+        let sub_at = 16;
+        let sub_size = 40;
+
+        // Construct embedded sub-save header
+        write_u32_le(&mut payload[sub_at..sub_at + 4], MAGIC);
+        write_u32_le(&mut payload[sub_at + 4..sub_at + 8], sub_size as u32);
+        write_u32_le(&mut payload[sub_at + 8..sub_at + 12], 0xDEADBEEF); // Outdated checksum
+        write_u32_le(&mut payload[sub_at + 12..sub_at + 16], 1); // Version = 1
+
+        // Put some data in sub-save body
+        for i in 0..sub_size {
+            payload[sub_at + 32 + i] = (i * 3) as u8;
+        }
+
+        let expected_hash = fnv1_32(&payload[sub_at + 32..sub_at + 32 + sub_size]);
+
+        // Heal embedded hashes
+        fix_embedded_hashes(&mut payload);
+
+        let written_hash = read_u32_le(&payload[sub_at + 8..sub_at + 12]);
+        assert_eq!(written_hash, expected_hash);
+    }
+
+    #[test]
+    fn test_container_syncs_cached_settings_into_header() {
+        let mut payload = vec![0u8; 64];
+        payload[12] = 15; // valid settings marker
+        payload[13] = 2; // playthrough
+        payload[14] = 3; // difficulty = Maddening
+        payload[15] = 1; // mode = Classic
+
+        let mut raw = create_synthetic_container(&payload);
+        raw[36] = 15; // load-screen summary marker in raw header
+        raw[38] = 0; // old difficulty
+        raw[39] = 0; // old mode
+
+        let container = SaveContainer::from_bytes(raw, None).expect("parse");
+        let reencoded = container.to_bytes(3).expect("to_bytes");
+
+        assert_eq!(reencoded[38], 3); // difficulty synced
+        assert_eq!(reencoded[39], 1); // mode synced
+
+        let reparsed = SaveContainer::from_bytes(reencoded, None).expect("reparse");
+        assert!(reparsed.header_ok()); // header checksum valid with updated 38, 39
+    }
+}

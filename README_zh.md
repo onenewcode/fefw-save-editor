@@ -1,0 +1,72 @@
+# FEFW Save Editor
+
+[ **English** ](README.md) | [ **简体中文** ](README_zh.md)
+
+> 专为《火焰纹章：命运之织》(Fire Emblem: Fortune's Weave) 打造的原生存档编辑器，
+> 基于 Rust 2024 与 [Longbridge NSH](https://github.com/longbridge/nsh) 构建。
+
+FEFW Save Editor 用于读取、分析和编辑 Switch 平台及 Eden、Ryujinx、Yuzu 模拟器的存档。
+项目以无头核心库为中心，提供桌面应用、命令行工具和 RomFS 资产提取器三个入口。
+
+## 核心功能
+
+- **存档完整性**：解析 `0xCDEFBCDD` 容器与 24 位偏置指针 AST，校验头部 FNV-1a32 与负载
+  FNV-1 32 双层哈希，写回时重建嵌套子存档校验和。
+- **角色编辑**：九维成长值、等级/经验、HP、职业、武器熟练度、职业列表、随身道具与技能
+  列表；支持单位复制/新建/删除及 JSON 配装预设。
+- **运输队仓库**：固定 1329 格，支持存取、数量调整、道具修改与错位插槽抢救修复。
+- **支援与 Flag**：12 字节支援点对、C/B/A/S 会话旗标，以及 5 字节窄 / 9 字节宽 Flag
+  映射与自动升级。
+- **经济与设定**：金币、名声、因果碎片、难度、模式与周目。
+- **批量与检索**：跨存档同步货币/设置/运输队/单位，Nucleo 模糊搜索约 5 万个 Flag 及
+  角色、道具字典。
+- **安全与事务**：有界撤销/重做、保存前差异复核、`.tmp` + 原子重命名、一次性 `.bak`
+  保护及 `_snapshots/` 快照。
+- **多语言数据**：内置 en-US、ja-JP、zh-CN 界面语言包，支持运行时注册外部语言包；
+  实体字典按语言分区。
+
+## 工程结构
+
+| Crate | 用途 |
+| :--- | :--- |
+| `crates/fefw-core` | 领域聚合、应用命令、二进制引擎与内嵌字典 |
+| `crates/fefw-ui` | Longbridge NSH 桌面应用 |
+| `crates/fefw-cli` | `fefw-editor` 命令行检查与修复工具 |
+| `crates/fefw-extractor` | RomFS/MSBT → YAML 资产提取器 |
+
+## 运行
+
+在仓库根目录执行：
+
+```bash
+cargo run -p fefw-ui
+cargo run -p fefw-cli -- detect
+cargo run -p fefw-cli -- verify /path/to/save/Auto
+cargo run -p fefw-extractor -- extract --rom /path/to/romfs --out crates/fefw-core/data
+cargo test --workspace
+```
+
+桌面应用支持 macOS、Windows 与 Linux。核心引擎已实现并通过 29 项测试；桌面视图面板
+仍为展示占位数据的脚手架。各功能状态见[功能目录](docs/features/FEATURES.md)。
+
+## 开发
+
+### AI 辅助与 Agent Skills
+
+本项目支持代码图谱与 Agent Skills 辅助开发与代码评审：
+
+- **代码图谱导航**：项目已配置 Codegraph（`.codegraph/` 知识库及 codegraph MCP 服务），支持在工作区多 crate 之间进行精准语义导航、调用链追踪与符号引用检索。
+
+
+## 文档
+
+- [架构文档](docs/architecture/ARCHITECTURE.md)
+- [存储格式规范](docs/save-format/SAVE_FORMAT.md)
+- [功能目录](docs/features/FEATURES.md)
+- [验收测试](docs/acceptance/ACCEPTANCE.md)
+- [CLI 使用文档](crates/fefw-cli/README.md)
+- [资产提取器指南](crates/fefw-extractor/README.md)
+
+## 许可证
+
+MIT，详见 [LICENSE](LICENSE)。

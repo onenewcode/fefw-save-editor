@@ -1,0 +1,25 @@
+[package]
+name = "fefw-ui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+fefw-core = { workspace = true }
+fefw-assets = { workspace = true }
+nsh-core = { workspace = true }
+nsh-base = { workspace = true }
+nsh-macros = { workspace = true }
+rfd = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { workspace = true }

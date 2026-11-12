@@ -1,0 +1,200 @@
+//! FEFW Save Editor CLI (`fefw-editor`).
+
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+use fefw_assets::{CatalogResolver, UiI18n};
+use fefw_core::SaveFile;
+use fefw_core::infra::sniffer::{candidate_save_roots, find_save_directories, scan_save_slots};
+
+#[derive(Parser, Debug)]
+#[command(name = "fefw-editor")]
+#[command(author = "FEFW Save Editor Team")]
+#[command(version = "2.0.0")]
+#[command(about = "Next-Generation Native Save Studio for Fire Emblem: Fortune's Weave", long_about = None)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Detect and list all Switch emulator save paths (Eden, Ryujinx, Yuzu).
+    Detect,
+
+    /// Inspect a save file slot (shows block table, settings, units count, currencies).
+    Inspect {
+        /// Path to the save slot file (e.g., Auto, Chapter_Ism_0_2)
+        #[arg(value_name = "FILE")]
+        path: PathBuf,
+    },
+
+    /// Verify container header FNV-1a32 and payload FNV-1 32 integrity checksums.
+    Verify {
+        /// Path to the save slot file
+        #[arg(value_name = "FILE")]
+        path: PathBuf,
+    },
+
+    /// Repair damaged or misaligned convoy warehouse slots.
+    RepairConvoy {
+        /// Path to the save slot file
+        #[arg(value_name = "FILE")]
+        path: PathBuf,
+    },
+
+    /// List all registered i18n language bundles.
+    Locales,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    tracing::debug!(command = ?cli.command, "executing CLI command");
+
+    match cli.command {
+        Commands::Detect => {
+            println!("=== Candidate Emulator NAND Save Roots ===");
+            let roots = candidate_save_roots();
+            if roots.is_empty() {
+                println!("No standard emulator save directories found on this system.");
+            } else {
+                for r in &roots {
+                    println!("  📁 {}", r.display());
+                }
+            }
+
+            println!("\n=== Detected Fortune's Weave Save Directories ===");
+            let dirs = find_save_directories();
+            if dirs.is_empty() {
+                println!("No Fortune's Weave playthrough folders found.");
+            } else {
+                for d in &dirs {
+                    println!("\n  📂 {}", d.display());
+                    let slots = scan_save_slots(d);
+                    for s in slots {
+                        let bak_status = if s.has_backup { "[.bak guarded]" } else { "" };
+                        println!("     - {:<18} {}", s.name, bak_status);
+                    }
+                }
+            }
+        }
+
+        Commands::Inspect { path } => {
+            println!("Inspecting: {}", path.display());
+            let save = SaveFile::from_file(&path)?;
+
+            println!("\n--- Container & Checksum Status ---");
+            println!(
+                "Header FNV-1a32: {}",
+                if save.container.header_ok() {
+                    "OK"
+                } else {
+                    "MISMATCH"
+                }
+            );
+            println!(
+                "Payload FNV-1 32: {}",
+                if save.container.payload_ok() {
+                    "OK"
+                } else {
+                    "MISMATCH"
+                }
+            );
+
+            if let Some(settings) = save.settings() {
+                println!("\n--- Game Settings ---");
+                println!("Playthrough : {}", settings.playthrough);
+                println!("Difficulty  : {}", settings.difficulty_name());
+                println!("Mode        : {}", settings.mode_name());
+            }
+
+            if let Some(eco) = save.economy()? {
+                println!("\n--- Currencies ---");
+                println!("Gold        : {}", eco.gold);
+                println!("Renown EXP  : {}", eco.renown);
+                println!("Karma Shards: {}", eco.karma_shards);
+            }
+
+            println!(
+                "\n--- Block Table ({} Blocks) ---",
+                save.block_table.blocks.len()
+            );
+            for b in &save.block_table.blocks {
+                println!(
+                    "  [{:<16}] 0x{:08X}..0x{:08X} ({} bytes)",
+                    b.name,
+                    b.start,
+                    b.end,
+                    b.end - b.start
+                );
+            }
+
+            let units = save.units()?;
+            let mut catalog = CatalogResolver::new();
+            let _ = catalog.load_active_language("en");
+
+            println!("\n--- Units ({} Total) ---", units.len());
+            for (i, u) in units.iter().take(15).enumerate() {
+                let unit_name = catalog.unit_name(u.person_id);
+                let class_name = catalog.job_name(u.active_class);
+                println!(
+                    "  #{:<2} {:<16} (0x{:08X}) | Lvl: {:<2} EXP: {:<2} | Class: {:<14} (0x{:08X})",
+                    i + 1,
+                    unit_name,
+                    u.person_id,
+                    u.level,
+                    u.exp,
+                    class_name,
+                    u.active_class
+                );
+            }
+            if units.len() > 15 {
+                println!("  ... and {} more units", units.len() - 15);
+            }
+        }
+
+        Commands::Verify { path } => {
+            let save = SaveFile::from_file(&path)?;
+            let issues = save.container.verify();
+            if issues.is_empty() {
+                println!("✅ Save file integrity check passed: 100% Valid!");
+            } else {
+                eprintln!("❌ Integrity check issues detected:");
+                for issue in issues {
+                    eprintln!("  - {}", issue);
+                }
+                std::process::exit(1);
+            }
+        }
+
+        Commands::RepairConvoy { path } => {
+            println!("Repairing convoy warehouse in: {}", path.display());
+            let mut save = SaveFile::from_file(&path)?;
+            let count = save.repair_convoy()?;
+
+            println!("Successfully salvaged {count} slots. Rebuilding Transporter block...");
+            save.save_atomic(&path, 19)?;
+            println!("✅ Convoy repaired and saved cleanly!");
+        }
+
+        Commands::Locales => {
+            println!("=== Registered i18n Locales ===");
+            let i18n = UiI18n::new();
+            for meta in i18n.list_locales() {
+                println!(
+                    "  🌐 [{:<6}] {} ({})",
+                    meta.code, meta.name, meta.english_name
+                );
+            }
+        }
+    }
+
+    Ok(())
+}

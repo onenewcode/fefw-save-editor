@@ -1,0 +1,18 @@
+[package]
+name = "fefw-extractor"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "fefw-extractor"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+fefw-assets = { workspace = true }
+fefw-core = { workspace = true }
+rkyv = { workspace = true }
+serde = { workspace = true }
+serde_yaml = { workspace = true }
+thiserror = { workspace = true }
+zstd = { workspace = true }
