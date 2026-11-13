@@ -34,7 +34,7 @@ flowchart TD
 ```
 
 Platform rendering is provided by the NSH backend crates: AppKit/Metal on macOS,
-Win32/Direct2D on Windows, and GTK4/Cairo/Pango on Linux. The GUI contains no WebView,
+Win32/Direct2D on Windows, and GTK4/Cairo/Pango/GStreamer on Linux. The GUI contains no WebView,
 Electron, or C-FFI bridge; it calls `fefw-core` in process.
 
 > Implementation note: the shell, navigation, theme, reactive state, undo/redo, welcome

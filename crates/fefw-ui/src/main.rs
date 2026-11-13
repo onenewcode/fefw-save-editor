@@ -1,8 +1,6 @@
 //! FEFW Save Editor: Longbridge NSH Pure-Rust Native Desktop Application Entry Point
 //! Fire Emblem: Fortune's Weave Save Studio (Cross-Platform: macOS, Windows, Linux)
 
-use std::process::ExitCode;
-
 #[cfg(target_os = "macos")]
 use nsh_platform_macos::{AppOptions, AppSource, Root, run_app};
 
@@ -22,7 +20,7 @@ mod views;
 
 use app::FefwSaveEditorApp;
 
-fn main() -> ExitCode {
+fn main() -> impl std::process::Termination {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

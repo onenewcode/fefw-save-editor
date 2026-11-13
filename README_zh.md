@@ -46,7 +46,7 @@ cargo run -p fefw-extractor -- extract --rom /path/to/romfs --out crates/fefw-co
 cargo test --workspace
 ```
 
-桌面应用支持 macOS、Windows 与 Linux。核心引擎已实现并通过 29 项测试；桌面视图面板
+桌面应用支持 macOS、Windows 与 Linux（Linux 下编译 `fefw-ui` 需安装 GTK 4 与 GStreamer：`sudo apt install libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`）。核心引擎已实现并通过 29 项测试；桌面视图面板
 仍为展示占位数据的脚手架。各功能状态见[功能目录](docs/features/FEATURES.md)。
 
 ## 开发
