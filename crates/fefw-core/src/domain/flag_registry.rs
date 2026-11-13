@@ -9,7 +9,7 @@ use crate::infra::endian::{
     read_i32_le, read_u16_le, read_u32_le, write_i32_le, write_u16_le, write_u32_le,
 };
 
-use crate::error::Result;
+use crate::error::{Result, SaveError};
 
 /// A single flag entry in the save's dynamic flag maps.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,12 +30,29 @@ pub struct FlagMap {
 }
 
 impl FlagMap {
-    pub fn serialize_body(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+    /// Serialize this flag map into its tag + count + entries body.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaveError::Corrupted`] when the map contains more than
+    /// `u16::MAX` entries.
+    pub fn serialize_body(&self) -> Result<Vec<u8>> {
+        let count = u16::try_from(self.flags.len()).map_err(|_| {
+            SaveError::Corrupted(format!(
+                "Flag map has {} entries, exceeding u16::MAX",
+                self.flags.len()
+            ))
+        })?;
+        let body_len = 3 + self
+            .flags
+            .iter()
+            .map(|fl| if fl.is_wide { 9 } else { 5 })
+            .sum::<usize>();
+        let mut out = Vec::with_capacity(body_len);
         // Tag 0 + u16 count
         out.push(0);
         let mut count_bytes = [0u8; 2];
-        write_u16_le(&mut count_bytes, self.flags.len() as u16);
+        write_u16_le(&mut count_bytes, count);
         out.extend_from_slice(&count_bytes);
 
         for fl in &self.flags {
@@ -53,7 +70,7 @@ impl FlagMap {
             }
         }
 
-        out
+        Ok(out)
     }
 
     /// Add a flag entry to this map.
@@ -226,7 +243,7 @@ mod tests {
             ],
         };
 
-        let body = map.serialize_body();
+        let body = map.serialize_body().expect("serialize flag map");
         assert_eq!(body[0], 0); // tag
         assert_eq!(read_u16_le(&body[1..3]), 2); // 2 flags
 

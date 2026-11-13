@@ -18,6 +18,7 @@ pub enum ButtonVariant {
 pub enum ButtonSize {
     Sm,
     Md,
+    Lg,
 }
 
 pub fn ui_button(
@@ -29,6 +30,7 @@ pub fn ui_button(
     let (px_val, py_val, is_sm) = match size {
         ButtonSize::Sm => (px(8.0), px(3.0), true),
         ButtonSize::Md => (px(12.0), px(6.0), false),
+        ButtonSize::Lg => (px(18.0), px(10.0), false),
     };
 
     let bg_normal = match variant {

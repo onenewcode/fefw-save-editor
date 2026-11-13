@@ -22,8 +22,8 @@ FEFW Save Editor 用于读取、分析和编辑 Switch 平台及 Eden、Ryujinx�
   角色、道具字典。
 - **安全与事务**：有界撤销/重做、保存前差异复核、`.tmp` + 原子重命名、一次性 `.bak`
   保护及 `_snapshots/` 快照。
-- **多语言数据**：内置 en-US、ja-JP、zh-CN 界面语言包，支持运行时注册外部语言包；
-  实体字典按语言分区。
+- **多语言数据**：运行时发现 `locales/` 语言包并按需加载；新增 YAML/JSON 语言包
+  并重启即可生效，无需重新编译；实体字典仍按语言分区。
 
 ## 工程结构
 
@@ -46,7 +46,7 @@ cargo run -p fefw-extractor -- extract --rom /path/to/romfs --out crates/fefw-co
 cargo test --workspace
 ```
 
-桌面应用支持 macOS、Windows 与 Linux。核心引擎已实现并通过 29 项测试；桌面视图面板
+桌面应用支持 macOS、Windows 与 Linux（Linux 下编译 `fefw-ui` 需安装 GTK 4 与 GStreamer：`sudo apt install libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`）。核心引擎已实现并通过 29 项测试；桌面视图面板
 仍为展示占位数据的脚手架。各功能状态见[功能目录](docs/features/FEATURES.md)。
 
 ## 开发

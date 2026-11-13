@@ -2,6 +2,8 @@
 
 ## Required
 
+- Before editing, follow [git workflow](docs/development/git-workflow.md):
+  use a task-owned branch/worktree; work on `main` only when explicitly declared.
 - Before reading or changing code under `crates/`, read
   `docs/architecture/ARCHITECTURE.md` and the relevant layer document it links to.
 - When adding or modifying code, update `docs/architecture/` in the same change: source
@@ -25,10 +27,12 @@
 ## Verification
 
 ```bash
+git diff --check
 cargo test --workspace
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
 
-Other docs: `docs/save-format/SAVE_FORMAT.md`, `docs/features/FEATURES.md`,
+Other docs: `docs/development/git-workflow.md`, `docs/save-format/SAVE_FORMAT.md`,
+`docs/features/FEATURES.md`,
 `docs/acceptance/ACCEPTANCE.md`.

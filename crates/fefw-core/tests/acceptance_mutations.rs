@@ -25,7 +25,7 @@ fn test_ac_mut_01_to_08_unit_attributes_and_masteries() {
         flags: 0,
         person_id: 0x1111,
         active_class: 0x2222,
-        progress: vec![0; 9],
+        progress: [0; 9],
         stats: UnitStats::default(),
         level: 1,
         exp: 0,
@@ -191,12 +191,16 @@ fn test_ac_mut_25_to_29_mounts_battalions_supports() {
         last: 0,
     };
     let ride_pool = RidePool::new(vec![ride]);
-    let ride_body = ride_pool.serialize_body();
+    let ride_body = ride_pool.serialize_body().expect("serialize ride pool");
     assert_eq!(ride_body[0], 0);
     assert_eq!(read_u16_le(&ride_body[1..3]), RIDE_CAPACITY as u16);
     assert_eq!(
         ride_body.len(),
-        3 + ride_pool.rides[0].serialize().len() + 199
+        3 + ride_pool.rides[0]
+            .serialize()
+            .expect("serialize ride")
+            .len()
+            + 199
     );
 
     // AC-MUT-26: with_legions (LegionPool 300 capacity)
@@ -206,7 +210,7 @@ fn test_ac_mut_25_to_29_mounts_battalions_supports() {
         id: 0x9999,
     };
     let legion_pool = LegionPool::new(vec![legion]);
-    let legion_body = legion_pool.serialize_body();
+    let legion_body = legion_pool.serialize_body().expect("serialize legion pool");
     assert_eq!(legion_body[0], 0);
     assert_eq!(read_u16_le(&legion_body[1..3]), LEGION_CAPACITY as u16);
     assert_eq!(legion_body.len(), 3 + 17 + 299);
@@ -252,7 +256,7 @@ fn test_ac_mut_30_to_35_flags_economy_and_settings() {
     assert!(!map.flags[0].is_wide);
     assert!(map.flags[1].is_wide);
 
-    let body = map.serialize_body();
+    let body = map.serialize_body().expect("serialize flag map");
     assert_eq!(body[0], 0);
     assert_eq!(read_u16_le(&body[1..3]), 2);
 

@@ -31,6 +31,20 @@ pub struct UnitStats {
 }
 
 impl UnitStats {
+    pub const fn all(val: i16) -> Self {
+        Self {
+            hp_gained: val,
+            str: val,
+            mag: val,
+            dex: val,
+            spd: val,
+            lck: val,
+            def: val,
+            res: val,
+            cha: val,
+        }
+    }
+
     pub fn from_slice(stats: &[i16]) -> Self {
         Self {
             hp_gained: stats.first().copied().unwrap_or(0),
@@ -65,7 +79,7 @@ impl UnitStats {
 pub struct CarriedItem {
     pub id: u32,
     pub tag: u8,        // 0x41 ('A') for standard (5B), 0x61 ('a') for forged (13B)
-    pub extra: Vec<u8>, // 8 bytes of forge metadata if tag == 0x61
+    pub extra: [u8; 8], // forge metadata, meaningful only when tag == 0x61
 }
 
 impl CarriedItem {
@@ -73,7 +87,7 @@ impl CarriedItem {
         Self {
             id,
             tag: 0x41,
-            extra: Vec::new(),
+            extra: [0; 8],
         }
     }
 
@@ -81,20 +95,43 @@ impl CarriedItem {
         Self {
             id,
             tag: 0x61,
-            extra: extra.to_vec(),
+            extra,
         }
     }
 
     pub fn serialize(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(if self.tag == 0x61 { 13 } else { 5 });
+        self.write_to(&mut out);
+        out
+    }
+
+    /// Write serialized item bytes into an existing buffer without separate heap allocation.
+    pub fn write_to(&self, out: &mut Vec<u8>) {
         out.push(self.tag);
         let mut id_bytes = [0u8; 4];
         write_u32_le(&mut id_bytes, self.id);
         out.extend_from_slice(&id_bytes);
-        if self.tag == 0x61 && self.extra.len() >= 8 {
-            out.extend_from_slice(&self.extra[..8]);
+        if self.tag == 0x61 {
+            out.extend_from_slice(&self.extra);
         }
-        out
+    }
+
+    /// Try parsing a carried item from a byte slice, returning the item and the number of bytes consumed.
+    pub fn try_parse(slice: &[u8]) -> Option<(Self, usize)> {
+        if slice.len() < 5 {
+            return None;
+        }
+        let tag = slice[0];
+        let id = read_u32_le(&slice[1..5]);
+        match tag {
+            0x41 => Some((Self::normal(id), 5)),
+            0x61 if slice.len() >= 13 => {
+                let mut extra = [0u8; 8];
+                extra.copy_from_slice(&slice[5..13]);
+                Some((Self::forged(id, extra), 13))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -121,7 +158,7 @@ pub struct UnitAggregate {
     pub flags: u16,
     pub person_id: u32,
     pub active_class: u32,
-    pub progress: Vec<u8>, // 9 bytes at +26
+    pub progress: [u8; 9], // 9 bytes at +26
     pub stats: UnitStats,
     pub level: u8,
     pub exp: u8,
@@ -154,7 +191,8 @@ impl UnitAggregate {
         let flags = read_u16_le(&payload[at + 8..at + 10]);
         let person_id = read_u32_le(&payload[at + 10..at + 14]);
         let active_class = read_u32_le(&payload[at + 14..at + 18]);
-        let progress = payload[at + 26..at + 35].to_vec();
+        let mut progress = [0u8; 9];
+        progress.copy_from_slice(&payload[at + 26..at + 35]);
 
         let mut stats_arr = [0i16; 9];
         for i in 0..9 {
@@ -249,20 +287,10 @@ impl UnitAggregate {
             let mut j = cur + 4;
             if sec_idx == 0 {
                 // Carried items
-                while j + 5 <= nxt {
-                    let b = payload[j];
-                    if b == 0x41 {
-                        // Standard item (5B)
-                        let id = read_u32_le(&payload[j + 1..j + 5]);
-                        items.push(CarriedItem::normal(id));
-                        j += 5;
-                    } else if b == 0x61 && j + 13 <= nxt {
-                        // Forged item (13B)
-                        let id = read_u32_le(&payload[j + 1..j + 5]);
-                        let mut extra = [0u8; 8];
-                        extra.copy_from_slice(&payload[j + 5..j + 13]);
-                        items.push(CarriedItem::forged(id, extra));
-                        j += 13;
+                while j < nxt {
+                    if let Some((item, consumed)) = CarriedItem::try_parse(&payload[j..nxt]) {
+                        items.push(item);
+                        j += consumed;
                     } else {
                         j += 1;
                     }

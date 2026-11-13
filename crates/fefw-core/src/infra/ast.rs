@@ -164,6 +164,10 @@ pub struct SaveTree {
 impl SaveTree {
     /// Walk and build the complete AST graph from the payload.
     pub fn read(payload: &[u8]) -> Result<Self> {
+        if payload.len() < 4 {
+            return Err(SaveError::PayloadTooShort(payload.len(), 4));
+        }
+
         let n = payload.len();
         let mut u_starts = Vec::new();
         let mut u_ends = Vec::new();
@@ -387,6 +391,13 @@ impl SaveTree {
         parent: isize,
         leaf_block: bool,
     ) -> Result<usize> {
+        if at.checked_add(4).is_none_or(|end| end > limit) {
+            return Err(SaveError::PayloadTooShort(
+                payload.len(),
+                at.saturating_add(4),
+            ));
+        }
+
         if (at & 3) != 0 {
             return Err(SaveError::Corrupted(format!(
                 "Unaligned object at 0x{:X}",
@@ -636,5 +647,32 @@ mod tests {
         // Must terminate safely and return false without hanging in infinite loop
         assert!(!tree.is_ancestor_or_self(99, 0));
         assert!(tree.is_ancestor_or_self(1, 0));
+    }
+
+    #[test]
+    fn test_save_tree_rejects_short_payload() {
+        for len in 0..4 {
+            let payload = vec![0u8; len];
+            assert!(
+                SaveTree::read(&payload).is_err(),
+                "expected an error for {len}-byte payload"
+            );
+        }
+    }
+
+    #[test]
+    fn test_save_tree_does_not_panic_on_arbitrary_bytes() {
+        let mut state = 0x1234_5678_9ABC_DEF0u64;
+        for _ in 0..1_000 {
+            let len = (state as usize % 512) + 12;
+            let mut payload = vec![0u8; len];
+            for byte in &mut payload {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                *byte = state as u8;
+            }
+            let _ = SaveTree::read(&payload);
+        }
     }
 }

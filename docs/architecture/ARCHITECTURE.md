@@ -7,7 +7,7 @@ Hexagonal architecture, mapped to the actual workspace source tree:
 | :--- | :--- | :--- |
 | Presentation | `crates/fefw-ui/src/` | [presentation.md](presentation.md) |
 | CLI adapter | `crates/fefw-cli/src/` | [cli.md](cli.md) |
-| Assets & i18n | `crates/fefw-assets/` | [data.md](data.md) |
+| Game catalog | `crates/fefw-assets/` | [data.md](data.md) |
 | Application | `crates/fefw-core/src/app/` | [application.md](application.md) |
 | Domain | `crates/fefw-core/src/domain/` | [domain.md](domain.md) |
 | Infrastructure | `crates/fefw-core/src/infra/` | this document |
@@ -32,16 +32,16 @@ flowchart TD
     subgraph Presentation["Presentation (crates/fefw-ui)"]
         Shell["NSH app shell + reactive state"]
         Views["Views: units / convoy / economy / supports / flags"]
-        Components["Components: toolbar / sidebar / status_bar / diff_drawer"]
+        Components["Components: toolbar / sidebar / status_bar / welcome"]
+        UiI18n["UiI18n (crates/fefw-ui/locales/*.yml)"]
     end
 
     subgraph Cli["CLI adapter (crates/fefw-cli)"]
         CliBin["fefw-editor (clap)"]
     end
 
-    subgraph Assets["Assets & i18n (crates/fefw-assets)"]
-        UiI18n["UiI18n (locales/*.yml)"]
-        Catalog["CatalogResolver (on-demand data/<lang>/*.yml)"]
+    subgraph Assets["Game Catalog Data (crates/fefw-assets)"]
+        Catalog["CatalogResolver (on-demand data/<lang>/catalog.rkyv)"]
     end
 
     subgraph Application["Application (fefw-core::app)"]
@@ -70,6 +70,7 @@ flowchart TD
         RomFS["RomFS reader"]
         MSBT["MSBT parser"]
         Export["decoupled YAML exporter"]
+        Diagnostics["structured field diagnostics"]
     end
 
     Presentation --> Application
@@ -85,13 +86,14 @@ flowchart TD
 
 - `fefw-core` has no dependency on any GUI, CLI, or YAML asset crate. It is a pure library
   handling binary codecs, AST, domain aggregates, and application commands; adapters consume it.
-- `fefw-assets` provides UI localization (`locales/`) and on-demand game catalog resolution
-  (`data/`), consumed by `fefw-ui` and `fefw-cli`.
-- `fefw-ui` depends on `fefw-core`, `fefw-assets`, and NSH. Edits go through domain aggregates
-  and application commands, while display names and UI strings are resolved via `fefw-assets`.
+- `fefw-assets` provides on-demand game catalog resolution (`data/`) extracted from game RomFS,
+  consumed by `fefw-ui` and `fefw-cli`. It does not store or manage UI-layer resources or strings.
+- `fefw-ui` owns UI localization (`crates/fefw-ui/locales/` and `src/i18n/`) and static presentation
+  assets (`assets/icons/`), and consumes `fefw-core` and `fefw-assets`. Edits go through domain aggregates
+  and application commands, while display names are resolved via `fefw-assets`'s `CatalogResolver`.
 - `fefw-cli` depends on `fefw-core`, `fefw-assets`, and `clap`; it exposes `detect`, `inspect`,
-  `verify`, `repair-convoy`, and `locales`.
-- `fefw-extractor` depends on `fefw-core` and `fefw-assets`; it produces the human-readable YAML datasets and zero-copy `catalog.rkyv` archives under `crates/fefw-assets/data/`.
+  `verify`, `repair-convoy`, and `locales` (catalog language discovery).
+- `fefw-extractor` depends on `fefw-core` and `fefw-assets`; it produces the human-readable YAML datasets and zero-copy `catalog.rkyv` archives under `crates/fefw-assets/data/`. Every skipped, failed, or fallback field is recorded through `diagnostics::ExtractionReport`; the CLI emits per-field examples and a final severity/count summary.
 
 ## 2. Workspace decomposition
 
@@ -107,17 +109,19 @@ fefw-save-editor/
 │   │   │   └── infra/              # ast, container, endian, hash, pointer,
 │   │   │                           # snapshot, sniffer, splice
 │   │   └── tests/acceptance_mutations.rs
-│   ├── fefw-assets/                # presentation assets & i18n crate
-│   │   ├── locales/                # en-US.yml, ja-JP.yml, zh-CN.yml (UI strings)
-│   │   ├── data/                   # YAML catalogs & rkyv binary archives (common/, en/, ja/)
-│   │   └── src/                    # i18n (No-Fallback), catalog resolver (rkyv zero-copy), locator, locale
+│   ├── fefw-assets/                # game catalog data crate (extracted from RomFS)
+│   │   ├── data/                   # zero-copy rkyv binary archives (common/, <lang>/)
+│   │   └── src/                    # catalog resolver, model, common enums, locator
 │   ├── fefw-cli/                   # headless CLI binary `fefw-editor` (clap)
 │   │   ├── README.md               # command usage & safety notes
 │   │   └── src/main.rs             # detect / inspect / verify / repair-convoy / locales
 │   ├── fefw-ui/                    # Longbridge NSH desktop application
-│   │   └── src/                    # app, state, theme, components/, views/, main
+│   │   ├── assets/                 # static UI assets (icons/github.svg, etc.)
+│   │   ├── locales/                # runtime UI locale packs (en-US, ja-JP, zh-CN, ...)
+│   │   └── src/                    # app, state, theme, i18n/, components/, views/, main
 │   └── fefw-extractor/             # RomFS unpacker + YAML & rkyv generator
-│       └── src/                    # main, romfs, msbt, export
+│       ├── src/                    # main, diagnostics, romfs, msbt, export
+│       └── tests/                  # CLI extraction logging regression
 └── docs/
 ```
 
@@ -191,10 +195,14 @@ pointer-rewrite path.
 
 - **Atomic swap.** `save_atomic` writes the new container to `<path>.tmp`, then renames
   it over the target, so a crash mid-write cannot leave a partial slot.
+- **Shared persistence helpers.** `save_atomic` and snapshot restore reuse the same
+  `.tmp` + rename and one-time `.bak` helpers in `snapshot.rs`, keeping both paths under
+  one durability contract.
 - **Virgin backup.** The original file is copied to `<path>.bak` once, before the first
   overwrite, and never clobbered afterward.
 - **Snapshot timeline.** Milestone snapshots are preserved under an adjacent
-  `_snapshots/` directory with metadata for multi-stage rollback.
+  `_snapshots/` directory with metadata for multi-stage rollback. Restoring a snapshot
+  uses the same `.tmp` + rename path and preserves a one-time `.bak` of the target slot.
 - **Embedded healing.** Nested sub-saves (inner `0xCDEFBCDD`, version word `1`) are
   scanned deepest-first and their FNV-1 32 checksums recomputed over
   `payload[at + 32 .. at + 32 + size]` on every serialization.
@@ -211,13 +219,13 @@ pointer-rewrite path.
 | `splice.rs` | `splice`, `copy_object` |
 | `hash.rs` | `fnv1_32`, `fnv1a_32`, `fnv1_64`, `id_hash` |
 | `endian.rs` | little-endian read/write helpers |
-| `snapshot.rs` | `_snapshots/` milestone manager |
+| `snapshot.rs` | `_snapshots/` milestone manager and shared atomic file helpers |
 | `sniffer.rs` | emulator save discovery |
 
 ## 4. Layer documents
 
 - [Domain model](domain.md) — `SaveFile` aggregate root and child aggregates
 - [Application layer](application.md) — commands, memento, diff, search, batch
-- [Data catalog & i18n](data.md) — embedded YAML pipeline, locale fallback
+- [Data catalog & i18n](data.md) — runtime locale packs, lazy loading, No-Fallback
 - [Presentation layer](presentation.md) — NSH shell, reactive state, views
 - [CLI adapter](cli.md) — `fefw-editor` commands and dependency boundary

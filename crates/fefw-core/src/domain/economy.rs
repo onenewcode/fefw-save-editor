@@ -73,10 +73,17 @@ pub struct GameSettings {
     pub mode: u8,        // 0=Casual, 1=Classic
 }
 
-impl GameSettings {
-    pub const DIFFICULTY_NAMES: [&'static str; 3] = ["Normal", "Hard", "Maddening"];
-    pub const MODE_NAMES: [&'static str; 2] = ["Casual", "Classic"];
+impl Default for GameSettings {
+    fn default() -> Self {
+        Self {
+            playthrough: 1,
+            difficulty: Difficulty::default().to_raw(),
+            mode: GameMode::default().to_raw(),
+        }
+    }
+}
 
+impl GameSettings {
     pub fn new(difficulty: Difficulty, mode: GameMode, playthrough: u8) -> Self {
         Self {
             difficulty: difficulty.to_raw(),
@@ -199,6 +206,28 @@ impl EconomyAggregate {
             );
         }
     }
+
+    /// Mutate renown in-place.
+    pub fn write_renown_in_place(&mut self, payload: &mut [u8], renown: u32) {
+        self.renown = renown;
+        if self.user_data_start + 14 <= payload.len() {
+            write_u32_le(
+                &mut payload[self.user_data_start + 10..self.user_data_start + 14],
+                renown,
+            );
+        }
+    }
+
+    /// Mutate karma shards in-place.
+    pub fn write_karma_in_place(&mut self, payload: &mut [u8], karma: u32) {
+        self.karma_shards = karma;
+        if self.user_data_start + 19 <= payload.len() {
+            write_u32_le(
+                &mut payload[self.user_data_start + 15..self.user_data_start + 19],
+                karma,
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -207,6 +236,15 @@ mod tests {
 
     #[test]
     fn test_game_settings_header_io() {
+        assert_eq!(
+            GameSettings::default(),
+            GameSettings {
+                playthrough: 1,
+                difficulty: 0,
+                mode: 0,
+            }
+        );
+
         let mut header = vec![0u8; 32];
         header[12] = 15;
         let settings = GameSettings {

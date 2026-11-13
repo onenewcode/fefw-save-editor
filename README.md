@@ -26,8 +26,9 @@ three adapters: a desktop app, a command-line tool, and a RomFS asset extractor.
   units; Nucleo fuzzy search across units, items, and ~50,098 catalogued flags.
 - **Safety**: bounded command/memento undo-redo, pre-save diff review, atomic
   `.tmp` + rename writes, a one-time `.bak` guard, and `_snapshots/` history.
-- **Localization**: `en-US`, `ja-JP`, and `zh-CN` UI bundles plus runtime registration
-  of external language packs; entity catalogs are partitioned by language.
+- **Localization**: runtime-discovered `locales/` packs with lazy per-language loading;
+  add a YAML or JSON pack and restart without recompiling, and keep entity catalogs
+  partitioned by language.
 
 ## Workspace
 
@@ -50,7 +51,7 @@ cargo run -p fefw-extractor -- extract --rom /path/to/romfs --out crates/fefw-co
 cargo test --workspace
 ```
 
-The desktop app supports macOS, Windows, and Linux. The core engine is implemented and
+The desktop app supports macOS, Windows, and Linux (on Linux, `fefw-ui` requires GTK 4 and GStreamer: `sudo apt install libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev` on Debian/Ubuntu). The core engine is implemented and
 tested (29 tests); the desktop view panes are still a scaffold rendering placeholder
 data. See the [feature catalog](docs/features/FEATURES.md) for status.
 

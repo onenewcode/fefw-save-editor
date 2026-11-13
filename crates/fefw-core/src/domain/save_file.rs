@@ -15,51 +15,70 @@ use super::unit::UnitAggregate;
 use crate::error::{Result, SaveError};
 use crate::infra::ast::{BlockTable, SaveTree};
 use crate::infra::container::SaveContainer;
-use crate::infra::splice::{copy_object, splice};
+use crate::infra::splice::{copy_object, splice_with_tree};
 
 /// Top-level Domain Aggregate representing an open save file slot.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SaveFile {
-    pub container: SaveContainer,
-    pub block_table: BlockTable,
-    pub tree: SaveTree,
+    pub(crate) container: SaveContainer,
+    pub(crate) block_table: BlockTable,
+    pub(crate) tree: SaveTree,
+}
+
+impl std::fmt::Debug for SaveFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SaveFile")
+            .field("container", &self.container)
+            .field("blocks", &self.block_table.blocks.len())
+            .field("nodes", &self.tree.nodes.len())
+            .field("refs", &self.tree.refs.len())
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct UnitSpliceTarget {
+    at: usize,
+    length: usize,
+    owner_idx: usize,
+    pool_start: usize,
+    new_count: Option<u16>,
 }
 
 impl SaveFile {
+    /// Borrow the underlying save container.
+    pub fn container(&self) -> &SaveContainer {
+        &self.container
+    }
+
+    /// Mutably borrow the underlying save container.
+    pub fn container_mut(&mut self) -> &mut SaveContainer {
+        &mut self.container
+    }
+
+    /// Borrow the parsed block table.
+    pub fn block_table(&self) -> &BlockTable {
+        &self.block_table
+    }
+
+    /// Borrow the parsed payload AST.
+    pub fn tree(&self) -> &SaveTree {
+        &self.tree
+    }
+
     /// Load and fully parse a save file from disk.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
         let p = path.as_ref();
         info!(path = %p.display(), "loading save file from disk");
         let container = SaveContainer::from_file(p)?;
-        let block_table = BlockTable::parse(&container.payload)?;
-        let tree = SaveTree::read(&container.payload)?;
-
-        debug!(
-            blocks = block_table.blocks.len(),
-            nodes = tree.nodes.len(),
-            refs = tree.refs.len(),
-            "save file loaded and parsed successfully"
-        );
-
-        Ok(Self {
-            container,
-            block_table,
-            tree,
-        })
+        Self::from_container(container)
     }
 
     /// Load from raw container bytes.
     pub fn from_bytes(raw: Vec<u8>, path: Option<PathBuf>) -> Result<Self> {
         debug!(bytes = raw.len(), "loading save file from in-memory bytes");
         let container = SaveContainer::from_bytes(raw, path)?;
-        let block_table = BlockTable::parse(&container.payload)?;
-        let tree = SaveTree::read(&container.payload)?;
-
-        Ok(Self {
-            container,
-            block_table,
-            tree,
-        })
+        Self::from_container(container)
     }
 
     /// Create from standalone decompressed payload (e.g. for testing).
@@ -67,13 +86,9 @@ impl SaveFile {
         // Construct a minimal dummy container around the payload
         let mut raw = vec![0u8; 0x124];
         write_u32_le(&mut raw[0x000..0x004], crate::infra::container::MAGIC);
-        write_u32_le(
-            &mut raw[0x004..0x008],
-            crate::infra::container::HDR_FNV_LEN as u32,
-        );
-        let compressed = zstd::encode_all(payload.as_slice(), 3)
-            .map_err(|e| SaveError::CompressionError(e.to_string()))?;
-        raw.extend_from_slice(&compressed);
+        let hdr_len = u32::try_from(crate::infra::container::HDR_FNV_LEN)
+            .map_err(|_| SaveError::Corrupted("header FNV length exceeds u32".to_string()))?;
+        write_u32_le(&mut raw[0x004..0x008], hdr_len);
 
         let container = SaveContainer {
             raw,
@@ -81,8 +96,19 @@ impl SaveFile {
             payload,
             path: None,
         };
+        Self::from_container(container)
+    }
+
+    fn from_container(container: SaveContainer) -> Result<Self> {
         let block_table = BlockTable::parse(&container.payload)?;
         let tree = SaveTree::read(&container.payload)?;
+
+        debug!(
+            blocks = block_table.blocks.len(),
+            nodes = tree.nodes.len(),
+            refs = tree.refs.len(),
+            "save file parsed successfully"
+        );
 
         Ok(Self {
             container,
@@ -112,6 +138,11 @@ impl SaveFile {
                 break;
             }
             let u = UnitAggregate::parse(p, at)?;
+            if u.end > pool.end {
+                return Err(SaveError::Corrupted(format!(
+                    "Unit at 0x{at:X} extends past the UnitPool block"
+                )));
+            }
             let next_at = u.end;
             out.push(u);
             if next_at <= at {
@@ -120,7 +151,69 @@ impl SaveFile {
             at = next_at;
         }
 
+        if out.len() < count {
+            return Err(SaveError::Corrupted(format!(
+                "UnitPool declares {count} units but only {} were parsed",
+                out.len()
+            )));
+        }
+
         Ok(out)
+    }
+
+    /// Parse a single unit by index without scanning the rest of the pool.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaveError::BlockNotFound`] when `UnitPool` is absent,
+    /// [`SaveError::UnitNotFound`] when `unit_idx` is out of range, or
+    /// [`SaveError::Corrupted`] when the pool/unit pointer structure is invalid.
+    pub fn unit_at(&self, unit_idx: usize) -> Result<UnitAggregate> {
+        let pool = self
+            .block_table
+            .get("UnitPool")
+            .ok_or_else(|| SaveError::BlockNotFound("UnitPool".to_string()))?;
+        let p = &self.container.payload;
+        if pool.start + 8 > pool.end || pool.end > p.len() {
+            return Err(SaveError::Corrupted(
+                "UnitPool bounds are invalid".to_string(),
+            ));
+        }
+
+        let count = read_u16_le(&p[pool.start + 6..pool.start + 8]) as usize;
+        if unit_idx >= count {
+            return Err(SaveError::UnitNotFound(
+                u32::try_from(unit_idx).unwrap_or(u32::MAX),
+            ));
+        }
+
+        let mut at = pool.start + 8;
+        for _ in 0..unit_idx {
+            if at >= pool.end {
+                return Err(SaveError::Corrupted(
+                    "UnitPool ended before the requested unit index".to_string(),
+                ));
+            }
+            let unit = UnitAggregate::parse(p, at)?;
+            if unit.end <= at || unit.end > pool.end {
+                return Err(SaveError::Corrupted(format!(
+                    "Unit at 0x{at:X} has an invalid end pointer"
+                )));
+            }
+            at = unit.end;
+        }
+        if at >= pool.end {
+            return Err(SaveError::Corrupted(
+                "UnitPool ended before the requested unit index".to_string(),
+            ));
+        }
+        let unit = UnitAggregate::parse(p, at)?;
+        if unit.end > pool.end {
+            return Err(SaveError::Corrupted(format!(
+                "Unit at 0x{at:X} extends past the UnitPool block"
+            )));
+        }
+        Ok(unit)
     }
 
     /// Parse and return the Convoy storage inventory if present in Transporter.
@@ -226,18 +319,13 @@ impl SaveFile {
             .find_convoy_node()
             .ok_or_else(|| SaveError::BlockNotFound("Transporter".to_string()))?;
 
-        let convoy = ConvoyAggregate {
-            start,
-            end,
-            slots: slots.to_vec(),
-        };
-        let mut body = convoy.serialize_body();
+        let mut body = ConvoyAggregate::serialize_slots(slots);
         while !body.len().is_multiple_of(4) {
             body.push(0);
         }
 
         let owner = self.tree.node_at(start).unwrap_or(0);
-        let new_payload = crate::infra::splice::splice(
+        let result = splice_with_tree(
             &self.tree,
             &self.container.payload,
             owner,
@@ -246,9 +334,15 @@ impl SaveFile {
             &body,
         )?;
 
+        self.update_payload_with_tree(result.payload, result.tree)?;
+        Ok(())
+    }
+
+    fn update_payload_with_tree(&mut self, new_payload: Vec<u8>, tree: SaveTree) -> Result<()> {
+        let block_table = BlockTable::parse(&new_payload)?;
         self.container.payload = new_payload;
-        self.tree = SaveTree::read(&self.container.payload)?;
-        self.block_table = BlockTable::parse(&self.container.payload)?;
+        self.block_table = block_table;
+        self.tree = tree;
         Ok(())
     }
 
@@ -261,6 +355,35 @@ impl SaveFile {
 
         let eco = EconomyAggregate::parse(&self.container.payload, user_data.start + 4)?;
         Ok(Some(eco))
+    }
+
+    /// Mutate gold in place and return its previous value.
+    pub fn set_gold(&mut self, gold: u32) -> Result<u32> {
+        let mut economy = self
+            .economy()?
+            .ok_or_else(|| SaveError::BlockNotFound("GameUserData".to_string()))?;
+        let old_gold = economy.gold;
+        economy.write_gold_in_place(&mut self.container.payload, gold);
+        Ok(old_gold)
+    }
+
+    /// Mutate renown and karma shards in place.
+    pub fn set_currencies(&mut self, renown: u32, karma_shards: u32) -> Result<()> {
+        let mut economy = self
+            .economy()?
+            .ok_or_else(|| SaveError::BlockNotFound("GameUserData".to_string()))?;
+        economy.write_currencies_in_place(&mut self.container.payload, renown, karma_shards);
+        Ok(())
+    }
+
+    /// Mutate campaign settings in place.
+    pub fn set_settings(&mut self, settings: GameSettings) -> Result<()> {
+        let header = self
+            .block_table
+            .get("Header")
+            .ok_or_else(|| SaveError::BlockNotFound("Header".to_string()))?;
+        settings.write_to_header(&mut self.container.payload[header.start..header.end]);
+        Ok(())
     }
 
     /// Parse game settings (playthrough, difficulty, mode) from Header.
@@ -291,6 +414,61 @@ impl SaveFile {
         FlagRegistryAggregate::scan(&self.container.payload, user_data.start, user_data.end)
     }
 
+    /// Retrieve the value of a flag by hash if present in dynamic flag maps.
+    pub fn get_flag_value(&self, hash: u32) -> Option<i32> {
+        let registry = self.flags();
+        for map in &registry.maps {
+            for entry in &map.flags {
+                if entry.hash == hash {
+                    return Some(entry.value);
+                }
+            }
+        }
+        None
+    }
+
+    /// Mutate or insert a flag value in the save file's GameUserData block.
+    pub fn set_flag(&mut self, hash: u32, value: i32) -> Result<()> {
+        let mut registry = self.flags();
+        if registry.set_value_in_place(&mut self.container.payload, hash, value)? {
+            return Ok(());
+        }
+
+        // If not found in-place, add to the first flag map using splice
+        if let Some(map) = registry.maps.first_mut() {
+            map.add_flag(hash, value);
+            let mut body = map.serialize_body()?;
+            while !body.len().is_multiple_of(4) {
+                body.push(0);
+            }
+
+            let end_raw = crate::infra::endian::read_u32_le(
+                &self.container.payload[map.start..map.start + 4],
+            );
+            let end = match crate::infra::pointer::decode_ptr_usize(end_raw) {
+                Some(e) => e,
+                None => return Err(SaveError::Corrupted("Invalid flag map pointer".to_string())),
+            };
+
+            let owner = self.tree.node_at(map.start).unwrap_or(0);
+            let result = crate::infra::splice::splice_with_tree(
+                &self.tree,
+                &self.container.payload,
+                owner,
+                map.start + 4,
+                end - map.start - 4,
+                &body,
+            )?;
+
+            self.update_payload_with_tree(result.payload, result.tree)?;
+            Ok(())
+        } else {
+            Err(SaveError::BlockNotFound(
+                "GameUserData flag maps".to_string(),
+            ))
+        }
+    }
+
     /// Clones a unit from another save file (or current save) into this save's UnitPool.
     ///
     /// If `replace_idx` is `Some(i)`, overwrites the unit at that index.
@@ -310,63 +488,16 @@ impl SaveFile {
             }
         };
 
-        let pool = match self.block_table.get("UnitPool") {
-            Some(p) => p.clone(),
-            None => return Err(SaveError::BlockNotFound("UnitPool".to_string())),
-        };
-
-        let owner_idx = match self.tree.node_at(pool.start) {
-            Some(o) => o,
-            None => {
-                return Err(SaveError::Corrupted(
-                    "UnitPool node not found in tree".to_string(),
-                ));
-            }
-        };
-
         let units = self.units()?;
-        let (at, length) = match replace_idx {
-            Some(rep) => {
-                if rep >= units.len() {
-                    return Err(SaveError::UnitNotFound(rep as u32));
-                }
-                (units[rep].start, units[rep].end - units[rep].start)
-            }
-            None => {
-                let at_pos = if let Some(last) = units.last() {
-                    last.end
-                } else {
-                    pool.start + 8
-                };
-                (at_pos, 0)
-            }
-        };
+        let target = self.unit_splice_target(&units, replace_idx)?;
 
         let unit_bytes = copy_object(
             &src_file.tree,
             &src_file.container.payload,
             src_node_idx,
-            at,
+            target.at,
         )?;
-        let mut new_payload = splice(
-            &self.tree,
-            &self.container.payload,
-            owner_idx,
-            at,
-            length,
-            &unit_bytes,
-        )?;
-
-        // Update unit count in header if appended
-        if replace_idx.is_none() {
-            let new_count = (units.len() + 1) as u16;
-            write_u16_le(&mut new_payload[pool.start + 6..pool.start + 8], new_count);
-        }
-
-        // Re-parse tree and block table
-        self.block_table = BlockTable::parse(&new_payload)?;
-        self.tree = SaveTree::read(&new_payload)?;
-        self.container.payload = new_payload;
+        self.apply_unit_splice(target, &unit_bytes)?;
 
         info!(
             replace_idx = ?replace_idx,
@@ -382,67 +513,30 @@ impl SaveFile {
     /// Clones the template, then zeroes gained stats, sets level 1, EXP 0, and updates PID and class.
     pub fn new_unit(&mut self, template_idx: usize, pid: u32, class_jid: u32) -> Result<()> {
         let units = self.units()?;
-        if template_idx >= units.len() {
-            return Err(SaveError::UnitNotFound(template_idx as u32));
-        }
-        let tmpl = units[template_idx].clone();
-        let src_node_idx = match self.tree.node_at(tmpl.start) {
-            Some(i) => i,
-            None => {
-                return Err(SaveError::Corrupted(
-                    "Source unit is not a top-level node".to_string(),
-                ));
-            }
-        };
+        let template = units.get(template_idx).ok_or_else(|| {
+            SaveError::UnitNotFound(u32::try_from(template_idx).unwrap_or(u32::MAX))
+        })?;
+        let src_node_idx = self.tree.node_at(template.start).ok_or_else(|| {
+            SaveError::Corrupted("Template unit is not a top-level node".to_string())
+        })?;
 
-        let pool = match self.block_table.get("UnitPool") {
-            Some(p) => p.clone(),
-            None => return Err(SaveError::BlockNotFound("UnitPool".to_string())),
-        };
-
-        let owner_idx = match self.tree.node_at(pool.start) {
-            Some(o) => o,
-            None => {
-                return Err(SaveError::Corrupted(
-                    "UnitPool node not found in tree".to_string(),
-                ));
-            }
-        };
-
-        let at = if let Some(last) = units.last() {
-            last.end
-        } else {
-            pool.start + 8
-        };
-
-        let unit_bytes = copy_object(&self.tree, &self.container.payload, src_node_idx, at)?;
-        let mut new_payload = splice(
+        let target = self.unit_splice_target(&units, None)?;
+        let new_unit_at = target.at;
+        let unit_bytes = copy_object(
             &self.tree,
             &self.container.payload,
-            owner_idx,
-            at,
-            0,
-            &unit_bytes,
+            src_node_idx,
+            new_unit_at,
         )?;
+        self.apply_unit_splice(target, &unit_bytes)?;
 
-        // Update unit count in header
-        let new_count = (units.len() + 1) as u16;
-        write_u16_le(&mut new_payload[pool.start + 6..pool.start + 8], new_count);
-
-        // Re-parse tree and block table
-        self.block_table = BlockTable::parse(&new_payload)?;
-        self.tree = SaveTree::read(&new_payload)?;
-        self.container.payload = new_payload;
-
-        let updated_units = self.units()?;
-        if let Some(new_u) = updated_units.last() {
-            let p = &mut self.container.payload;
-            new_u.write_person_id_in_place(p, pid);
-            new_u.write_active_class_in_place(p, class_jid);
-            new_u.write_stats_in_place(p, crate::domain::unit::UnitStats::default());
-            new_u.write_level_exp_in_place(p, 1, 0);
-            new_u.write_hp_in_place(p, 20, 20);
-        }
+        let new_unit = UnitAggregate::parse(&self.container.payload, new_unit_at)?;
+        let payload = &mut self.container.payload;
+        new_unit.write_person_id_in_place(payload, pid);
+        new_unit.write_active_class_in_place(payload, class_jid);
+        new_unit.write_stats_in_place(payload, crate::domain::unit::UnitStats::default());
+        new_unit.write_level_exp_in_place(payload, 1, 0);
+        new_unit.write_hp_in_place(payload, 20, 20);
 
         info!(
             pid = format_args!("{pid:#010x}"),
@@ -453,16 +547,86 @@ impl SaveFile {
         Ok(())
     }
 
+    fn unit_splice_target(
+        &self,
+        units: &[UnitAggregate],
+        replace_idx: Option<usize>,
+    ) -> Result<UnitSpliceTarget> {
+        let pool = self
+            .block_table
+            .get("UnitPool")
+            .ok_or_else(|| SaveError::BlockNotFound("UnitPool".to_string()))?;
+        let pool_start = pool.start;
+        let owner_idx = self
+            .tree
+            .node_at(pool_start)
+            .ok_or_else(|| SaveError::Corrupted("UnitPool node not found in tree".to_string()))?;
+
+        match replace_idx {
+            Some(idx) => {
+                let unit = units.get(idx).ok_or_else(|| {
+                    SaveError::UnitNotFound(u32::try_from(idx).unwrap_or(u32::MAX))
+                })?;
+                Ok(UnitSpliceTarget {
+                    at: unit.start,
+                    length: unit.end - unit.start,
+                    owner_idx,
+                    pool_start,
+                    new_count: None,
+                })
+            }
+            None => {
+                let at = units.last().map_or(pool_start + 8, |unit| unit.end);
+                let new_count = u16::try_from(units.len() + 1)
+                    .map_err(|_| SaveError::Corrupted("UnitPool count exceeds u16".to_string()))?;
+                Ok(UnitSpliceTarget {
+                    at,
+                    length: 0,
+                    owner_idx,
+                    pool_start,
+                    new_count: Some(new_count),
+                })
+            }
+        }
+    }
+
+    fn apply_unit_splice(&mut self, target: UnitSpliceTarget, unit_bytes: &[u8]) -> Result<()> {
+        let result = splice_with_tree(
+            &self.tree,
+            &self.container.payload,
+            target.owner_idx,
+            target.at,
+            target.length,
+            unit_bytes,
+        )?;
+        let mut new_payload = result.payload;
+
+        if let Some(new_count) = target.new_count {
+            let count_at = target.pool_start + 6;
+            if count_at + 2 > new_payload.len() {
+                return Err(SaveError::Corrupted(
+                    "UnitPool count field is outside the payload".to_string(),
+                ));
+            }
+            write_u16_le(&mut new_payload[count_at..count_at + 2], new_count);
+        }
+
+        self.update_payload_with_tree(new_payload, result.tree)
+    }
+
     /// Deletes a character unit from the save, checking that no external references point to it.
     pub fn remove_unit(&mut self, unit_idx: usize) -> Result<()> {
-        let pool = match self.block_table.get("UnitPool") {
-            Some(p) => p.clone(),
-            None => return Err(SaveError::BlockNotFound("UnitPool".to_string())),
-        };
+        let pool_start = self
+            .block_table
+            .get("UnitPool")
+            .ok_or_else(|| SaveError::BlockNotFound("UnitPool".to_string()))?
+            .start;
 
         let units = self.units()?;
         if unit_idx >= units.len() {
-            return Err(SaveError::UnitNotFound(unit_idx as u32));
+            return Err(SaveError::UnitNotFound(
+                u32::try_from(unit_idx).unwrap_or(u32::MAX),
+            ));
         }
 
         let u = &units[unit_idx];
@@ -481,7 +645,7 @@ impl SaveFile {
             }
         }
 
-        let owner_idx = match self.tree.node_at(pool.start) {
+        let owner_idx = match self.tree.node_at(pool_start) {
             Some(o) => o,
             None => {
                 return Err(SaveError::Corrupted(
@@ -490,7 +654,7 @@ impl SaveFile {
             }
         };
 
-        let mut new_payload = splice(
+        let result = splice_with_tree(
             &self.tree,
             &self.container.payload,
             owner_idx,
@@ -498,15 +662,14 @@ impl SaveFile {
             u.end - u.start,
             &[],
         )?;
+        let mut new_payload = result.payload;
 
         // Decrement unit count
-        let new_count = (units.len() - 1) as u16;
-        write_u16_le(&mut new_payload[pool.start + 6..pool.start + 8], new_count);
+        let new_count = u16::try_from(units.len() - 1)
+            .map_err(|_| SaveError::Corrupted("UnitPool count exceeds u16".to_string()))?;
+        write_u16_le(&mut new_payload[pool_start + 6..pool_start + 8], new_count);
 
-        // Re-parse tree and block table
-        self.block_table = BlockTable::parse(&new_payload)?;
-        self.tree = SaveTree::read(&new_payload)?;
-        self.container.payload = new_payload;
+        self.update_payload_with_tree(new_payload, result.tree)?;
 
         info!(
             unit_idx,
@@ -533,7 +696,52 @@ mod tests {
     use super::*;
     use crate::domain::convoy::CONVOY_CAPACITY;
     use crate::infra::endian::read_u32_le;
+    use crate::infra::hash::fnv1_32;
     use crate::infra::pointer::{decode_ptr_usize, encode_ptr};
+
+    fn minimal_unit_save() -> SaveFile {
+        let unit_start = 12;
+        let unit_end = 104;
+        let table_offset = 104;
+        let mut payload = vec![0u8; table_offset + 8];
+
+        write_u32_le(&mut payload[0..4], encode_ptr(table_offset, 1));
+        write_u32_le(&mut payload[4..8], encode_ptr(unit_end, 0));
+        write_u16_le(&mut payload[10..12], 1);
+
+        write_u32_le(
+            &mut payload[unit_start..unit_start + 4],
+            encode_ptr(unit_end, 0),
+        );
+        write_u16_le(&mut payload[unit_start + 4..unit_start + 6], 36);
+        write_u32_le(&mut payload[unit_start + 10..unit_start + 14], 0x1111_2222);
+        write_u32_le(&mut payload[unit_start + 14..unit_start + 18], 0x3333_4444);
+        payload[unit_start + 59] = 1;
+        write_u16_le(&mut payload[unit_start + 64..unit_start + 66], 20);
+        write_u16_le(&mut payload[unit_start + 66..unit_start + 68], 20);
+
+        let section = unit_start + 80;
+        write_u32_le(
+            &mut payload[unit_start + 72..unit_start + 76],
+            encode_ptr(section, 0),
+        );
+        write_u32_le(&mut payload[section..section + 4], 0xFFFF_FFFF);
+        write_u32_le(
+            &mut payload[section + 8..section + 12],
+            encode_ptr(unit_end, 0),
+        );
+
+        write_u32_le(
+            &mut payload[table_offset..table_offset + 4],
+            fnv1_32(b"UnitPool"),
+        );
+        write_u32_le(
+            &mut payload[table_offset + 4..table_offset + 8],
+            encode_ptr(4, 0),
+        );
+
+        SaveFile::from_payload(payload).expect("create minimal unit save")
+    }
 
     #[test]
     fn test_save_file_wrapper() {
@@ -558,6 +766,10 @@ mod tests {
         let save = SaveFile::from_payload(payload).expect("create save");
         assert_eq!(save.block_table.blocks.len(), 1);
         assert_eq!(save.block_table.blocks[0].name, "Header");
+
+        let bytes = save.to_bytes(3).expect("serialize payload-only save");
+        let reparsed = SaveFile::from_bytes(bytes, None).expect("reparse serialized save");
+        assert_eq!(reparsed.block_table().blocks.len(), 1);
     }
 
     #[test]
@@ -665,5 +877,38 @@ mod tests {
         assert_eq!(repaired.slots.len(), CONVOY_CAPACITY);
         assert_eq!(repaired.slots[0].qty, 12);
         assert_eq!(repaired.slots[0].item.as_ref().unwrap().id, 0xCAC4F645);
+    }
+
+    #[test]
+    fn test_new_unit_appends_without_cloning_the_save() {
+        let mut save = minimal_unit_save();
+        assert_eq!(save.units().expect("initial units").len(), 1);
+        assert_eq!(
+            save.unit_at(0).expect("unit at index").person_id,
+            0x1111_2222
+        );
+        assert!(save.unit_at(1).is_err());
+
+        save.new_unit(0, 0xAAAA_BBBB, 0xCCCC_DDDD)
+            .expect("create new unit");
+
+        let units = save.units().expect("units after append");
+        assert_eq!(units.len(), 2);
+        let new_unit = &units[1];
+        assert_eq!(new_unit.person_id, 0xAAAA_BBBB);
+        assert_eq!(new_unit.active_class, 0xCCCC_DDDD);
+        assert_eq!(new_unit.level, 1);
+        assert_eq!(new_unit.exp, 0);
+        assert_eq!(new_unit.stats, crate::domain::unit::UnitStats::default());
+        assert_eq!(new_unit.hp, 20);
+        assert_eq!(new_unit.max_hp, 20);
+    }
+
+    #[test]
+    fn test_unit_at_rejects_stale_pool_count() {
+        let mut save = minimal_unit_save();
+        write_u16_le(&mut save.container.payload[10..12], 2);
+        assert!(save.units().is_err());
+        assert!(save.unit_at(1).is_err());
     }
 }

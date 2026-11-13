@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use fefw_assets::{CatalogResolver, UiI18n};
+use fefw_assets::{AssetLocator, CatalogResolver};
 use fefw_core::SaveFile;
 use fefw_core::infra::sniffer::{candidate_save_roots, find_save_directories, scan_save_slots};
 
@@ -43,7 +43,7 @@ enum Commands {
         path: PathBuf,
     },
 
-    /// List all registered i18n language bundles.
+    /// List all discovered runtime i18n language bundles.
     Locales,
 }
 
@@ -60,6 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     match cli.command {
         Commands::Detect => {
+            tracing::info!("detecting emulator NAND save directories");
             println!("=== Candidate Emulator NAND Save Roots ===");
             let roots = candidate_save_roots();
             if roots.is_empty() {
@@ -87,13 +88,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         Commands::Inspect { path } => {
+            tracing::info!(path = %path.display(), "inspecting save file");
             println!("Inspecting: {}", path.display());
             let save = SaveFile::from_file(&path)?;
 
             println!("\n--- Container & Checksum Status ---");
             println!(
                 "Header FNV-1a32: {}",
-                if save.container.header_ok() {
+                if save.container().header_ok() {
                     "OK"
                 } else {
                     "MISMATCH"
@@ -101,7 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             println!(
                 "Payload FNV-1 32: {}",
-                if save.container.payload_ok() {
+                if save.container().payload_ok() {
                     "OK"
                 } else {
                     "MISMATCH"
@@ -124,9 +126,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             println!(
                 "\n--- Block Table ({} Blocks) ---",
-                save.block_table.blocks.len()
+                save.block_table().blocks.len()
             );
-            for b in &save.block_table.blocks {
+            for b in &save.block_table().blocks {
                 println!(
                     "  [{:<16}] 0x{:08X}..0x{:08X} ({} bytes)",
                     b.name,
@@ -161,13 +163,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         Commands::Verify { path } => {
+            tracing::info!(path = %path.display(), "verifying save file checksums");
             let save = SaveFile::from_file(&path)?;
-            let issues = save.container.verify();
+            let issues = save.container().verify();
             if issues.is_empty() {
+                tracing::info!(path = %path.display(), "save file integrity verified successfully");
                 println!("✅ Save file integrity check passed: 100% Valid!");
             } else {
+                tracing::error!(
+                    path = %path.display(),
+                    issue_count = issues.len(),
+                    "save file integrity check failed"
+                );
+                for issue in &issues {
+                    tracing::error!(issue = %issue, "integrity violation");
+                }
                 eprintln!("❌ Integrity check issues detected:");
-                for issue in issues {
+                for issue in &issues {
                     eprintln!("  - {}", issue);
                 }
                 std::process::exit(1);
@@ -175,23 +187,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         Commands::RepairConvoy { path } => {
-            println!("Repairing convoy warehouse in: {}", path.display());
+            tracing::info!(path = %path.display(), "repairing convoy warehouse");
             let mut save = SaveFile::from_file(&path)?;
             let count = save.repair_convoy()?;
 
-            println!("Successfully salvaged {count} slots. Rebuilding Transporter block...");
+            tracing::info!(salvaged_slots = count, "rebuilding transporter block");
             save.save_atomic(&path, 19)?;
-            println!("✅ Convoy repaired and saved cleanly!");
+            println!("✅ Convoy repaired and saved cleanly (salvaged {count} slots)!");
         }
 
         Commands::Locales => {
-            println!("=== Registered i18n Locales ===");
-            let i18n = UiI18n::new();
-            for meta in i18n.list_locales() {
-                println!(
-                    "  🌐 [{:<6}] {} ({})",
-                    meta.code, meta.name, meta.english_name
-                );
+            tracing::info!("listing available game catalog languages");
+            let data_dir = AssetLocator::resolve_data_dir()?;
+            let mut languages = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&data_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir()
+                        && path.join("catalog.rkyv").is_file()
+                        && let Some(name) = path.file_name().and_then(|n| n.to_str())
+                        && name != "common"
+                    {
+                        languages.push(name.to_string());
+                    }
+                }
+            }
+            languages.sort();
+            if languages.is_empty() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "no game catalog languages found; ensure data/ directory is populated",
+                )
+                .into());
+            }
+
+            println!("=== Available Game Catalog Languages ===");
+            for lang in languages {
+                println!("  🌐 data/{lang}/catalog.rkyv");
             }
         }
     }
