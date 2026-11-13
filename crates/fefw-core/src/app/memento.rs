@@ -40,6 +40,14 @@ impl UndoRedoManager {
         !self.undo_stack.is_empty()
     }
 
+    pub fn undo_depth(&self) -> usize {
+        self.undo_stack.len()
+    }
+
+    pub fn redo_depth(&self) -> usize {
+        self.redo_stack.len()
+    }
+
     pub fn clear(&mut self) {
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -126,6 +134,8 @@ mod tests {
             )
             .expect("execute");
         assert_eq!(save.economy().unwrap().unwrap().gold, 5000);
+        assert_eq!(manager.undo_depth(), 1);
+        assert_eq!(manager.redo_depth(), 0);
         assert!(manager.can_undo());
         assert!(!manager.can_redo());
 
@@ -138,6 +148,8 @@ mod tests {
         // Redo -> returns to 5000
         manager.redo(&mut save).expect("redo");
         assert_eq!(save.economy().unwrap().unwrap().gold, 5000);
+        assert_eq!(manager.undo_depth(), 1);
+        assert_eq!(manager.redo_depth(), 0);
         assert!(manager.can_undo());
         assert!(!manager.can_redo());
 

@@ -246,9 +246,15 @@ impl SaveFile {
             &body,
         )?;
 
+        self.update_payload(new_payload)?;
+        Ok(())
+    }
+
+    /// Internal helper to update container payload and synchronize AST and block table.
+    fn update_payload(&mut self, new_payload: Vec<u8>) -> Result<()> {
+        self.block_table = BlockTable::parse(&new_payload)?;
+        self.tree = SaveTree::read(&new_payload)?;
         self.container.payload = new_payload;
-        self.tree = SaveTree::read(&self.container.payload)?;
-        self.block_table = BlockTable::parse(&self.container.payload)?;
         Ok(())
     }
 
@@ -289,6 +295,61 @@ impl SaveFile {
         };
 
         FlagRegistryAggregate::scan(&self.container.payload, user_data.start, user_data.end)
+    }
+
+    /// Retrieve the value of a flag by hash if present in dynamic flag maps.
+    pub fn get_flag_value(&self, hash: u32) -> Option<i32> {
+        let registry = self.flags();
+        for map in &registry.maps {
+            for entry in &map.flags {
+                if entry.hash == hash {
+                    return Some(entry.value);
+                }
+            }
+        }
+        None
+    }
+
+    /// Mutate or insert a flag value in the save file's GameUserData block.
+    pub fn set_flag(&mut self, hash: u32, value: i32) -> Result<()> {
+        let mut registry = self.flags();
+        if registry.set_value_in_place(&mut self.container.payload, hash, value)? {
+            return Ok(());
+        }
+
+        // If not found in-place, add to the first flag map using splice
+        if let Some(map) = registry.maps.first_mut() {
+            map.add_flag(hash, value);
+            let mut body = map.serialize_body();
+            while !body.len().is_multiple_of(4) {
+                body.push(0);
+            }
+
+            let end_raw = crate::infra::endian::read_u32_le(
+                &self.container.payload[map.start..map.start + 4],
+            );
+            let end = match crate::infra::pointer::decode_ptr_usize(end_raw) {
+                Some(e) => e,
+                None => return Err(SaveError::Corrupted("Invalid flag map pointer".to_string())),
+            };
+
+            let owner = self.tree.node_at(map.start).unwrap_or(0);
+            let new_payload = crate::infra::splice::splice(
+                &self.tree,
+                &self.container.payload,
+                owner,
+                map.start + 4,
+                end - map.start - 4,
+                &body,
+            )?;
+
+            self.update_payload(new_payload)?;
+            Ok(())
+        } else {
+            Err(SaveError::BlockNotFound(
+                "GameUserData flag maps".to_string(),
+            ))
+        }
     }
 
     /// Clones a unit from another save file (or current save) into this save's UnitPool.
@@ -363,10 +424,7 @@ impl SaveFile {
             write_u16_le(&mut new_payload[pool.start + 6..pool.start + 8], new_count);
         }
 
-        // Re-parse tree and block table
-        self.block_table = BlockTable::parse(&new_payload)?;
-        self.tree = SaveTree::read(&new_payload)?;
-        self.container.payload = new_payload;
+        self.update_payload(new_payload)?;
 
         info!(
             replace_idx = ?replace_idx,
@@ -386,53 +444,9 @@ impl SaveFile {
             return Err(SaveError::UnitNotFound(template_idx as u32));
         }
         let tmpl = units[template_idx].clone();
-        let src_node_idx = match self.tree.node_at(tmpl.start) {
-            Some(i) => i,
-            None => {
-                return Err(SaveError::Corrupted(
-                    "Source unit is not a top-level node".to_string(),
-                ));
-            }
-        };
 
-        let pool = match self.block_table.get("UnitPool") {
-            Some(p) => p.clone(),
-            None => return Err(SaveError::BlockNotFound("UnitPool".to_string())),
-        };
-
-        let owner_idx = match self.tree.node_at(pool.start) {
-            Some(o) => o,
-            None => {
-                return Err(SaveError::Corrupted(
-                    "UnitPool node not found in tree".to_string(),
-                ));
-            }
-        };
-
-        let at = if let Some(last) = units.last() {
-            last.end
-        } else {
-            pool.start + 8
-        };
-
-        let unit_bytes = copy_object(&self.tree, &self.container.payload, src_node_idx, at)?;
-        let mut new_payload = splice(
-            &self.tree,
-            &self.container.payload,
-            owner_idx,
-            at,
-            0,
-            &unit_bytes,
-        )?;
-
-        // Update unit count in header
-        let new_count = (units.len() + 1) as u16;
-        write_u16_le(&mut new_payload[pool.start + 6..pool.start + 8], new_count);
-
-        // Re-parse tree and block table
-        self.block_table = BlockTable::parse(&new_payload)?;
-        self.tree = SaveTree::read(&new_payload)?;
-        self.container.payload = new_payload;
+        let self_snapshot = self.clone();
+        self.copy_unit_from(&self_snapshot, &tmpl, None)?;
 
         let updated_units = self.units()?;
         if let Some(new_u) = updated_units.last() {
@@ -503,10 +517,7 @@ impl SaveFile {
         let new_count = (units.len() - 1) as u16;
         write_u16_le(&mut new_payload[pool.start + 6..pool.start + 8], new_count);
 
-        // Re-parse tree and block table
-        self.block_table = BlockTable::parse(&new_payload)?;
-        self.tree = SaveTree::read(&new_payload)?;
-        self.container.payload = new_payload;
+        self.update_payload(new_payload)?;
 
         info!(
             unit_idx,

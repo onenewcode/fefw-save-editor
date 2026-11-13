@@ -3,7 +3,9 @@
 The application layer (`fefw-core::app`) orchestrates domain mutations and queries.
 
 - **Commands + Memento.** Edits are `Command` objects (`SetGoldCommand`,
-  `SetUnitLevelExpCommand`, `SetUnitStatsCommand`, `SetGameSettingsCommand`, …) executed
+  `SetUnitLevelExpCommand`, `SetUnitStatsCommand`, `SetUnitMasteryCommand`, `SetUnitClassCommand`,
+  `SetUnitHpCommand`, `SetConvoySlotQtyCommand`, `ReplaceConvoySlotCommand`, `RepairConvoyCommand`,
+  `MaxAllConvoyCommand`, `SetFlagCommand`, `SetGameSettingsCommand`, …) executed
   through `UndoRedoManager`, which keeps a bounded undo/redo stack of reversible
   snapshots with human-readable labels.
 - **Diff.** `SaveDiff::compute(old, new)` produces a field-level delta list consumed by
@@ -17,7 +19,7 @@ The application layer (`fefw-core::app`) orchestrates domain mutations and queri
 
 | File | Contents |
 | :--- | :--- |
-| `commands.rs` | `Command` trait; `SetGoldCommand`, `SetUnitLevelExpCommand`, `SetUnitStatsCommand`, `SetGameSettingsCommand` |
+| `commands.rs` | `Command` trait; `SetGoldCommand`, `SetUnitLevelExpCommand`, `SetUnitStatsCommand`, `SetUnitMasteryCommand`, `SetUnitClassCommand`, `SetUnitHpCommand`, `SetConvoySlotQtyCommand`, `ReplaceConvoySlotCommand`, `RepairConvoyCommand`, `MaxAllConvoyCommand`, `SetFlagCommand`, `SetGameSettingsCommand` |
 | `memento.rs` | `UndoRedoManager` (bounded undo/redo stack) |
 | `diff.rs` | `SaveDiff::compute` |
 | `search.rs` | `SearchEngine` (nucleo-matcher) |

@@ -50,6 +50,7 @@ pub mod colors {
     pub const TEXT_HEADING: Rgba = rgb(0xFFFFFF); // Pure white section headings
     pub const TEXT_ON_PRIMARY: Rgba = rgb(0xFFFFFF); // High contrast text on primary buttons
     pub const TEXT_ON_DANGER: Rgba = rgb(0xFFFFFF); // High contrast text on danger buttons
+    pub const TEXT_ACCENT: Rgba = rgb(0xFBBF24); // Gold accent label color
 
     // Semantic Status Tokens
     pub const STATUS_SUCCESS: Rgba = rgb(0x10B981); // Emerald-500 ok/success

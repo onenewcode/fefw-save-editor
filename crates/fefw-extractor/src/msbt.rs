@@ -40,15 +40,13 @@ impl MsbtFile {
 
     /// Parse raw MSBT binary buffer.
     pub fn parse(raw: &[u8]) -> Result<Self> {
-        if raw.len() < 32 || &raw[0..8] != b"MsgStrt2" {
+        if raw.len() < 32 || (&raw[0..8] != b"MsgStdBn" && &raw[0..8] != b"MsgStrt2") {
             return Err(SaveError::Corrupted(
-                "Not an MSBT file (expected MsgStrt2 header)".to_string(),
+                "Not an MSBT file (expected MsgStdBn or MsgStrt2 header)".to_string(),
             ));
         }
 
-        let is_utf16 = raw.get(0x08..0x0A) == Some(&[0xFF, 0xFE])
-            || raw.get(0x0C..0x0E) == Some(&[0xFF, 0xFE])
-            || raw.get(0x0C) == Some(&1);
+        let is_utf16 = raw.get(0x0C) == Some(&1) || raw.get(0x0A) == Some(&1);
 
         // Find LBL1 and TXT2 sections
         let lbl_pos = raw
@@ -141,8 +139,22 @@ impl MsbtFile {
                     .position(|&b| b == 0)
                     .map(|p| str_start + p)
                     .unwrap_or(raw.len());
-                let s = String::from_utf8_lossy(&raw[str_start..end]);
-                s.split('\x0E').next().unwrap_or("").trim().to_string()
+                let mut bytes = Vec::new();
+                let mut p = str_start;
+                while p < end {
+                    if raw[p] == 0x0E {
+                        if p + 7 <= end {
+                            let arg_len = read_u16_le(&raw[p + 5..p + 7]) as usize;
+                            p += 7 + arg_len;
+                        } else {
+                            break;
+                        }
+                    } else {
+                        bytes.push(raw[p]);
+                        p += 1;
+                    }
+                }
+                String::from_utf8_lossy(&bytes).trim().to_string()
             };
 
             texts.push(text);

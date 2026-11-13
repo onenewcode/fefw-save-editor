@@ -15,6 +15,8 @@ pub fn render_toolbar(
     status_text: Signal<Option<(String, bool)>>,
     diff_open: Signal<bool>,
     diff_count: Signal<usize>,
+    has_save: Signal<bool>,
+    is_dirty: Signal<bool>,
 ) -> impl IntoElement {
     let cur_lang = state.with(|s| s.current_language.clone());
     let lang_signal = signal(cur_lang);
@@ -36,10 +38,16 @@ pub fn render_toolbar(
                 .items_center()
                 .gap(px(10.0))
                 .child(
-                    text("FEFW Save Editor")
-                        .font_weight(FontWeight::BOLD)
-                        .text_base()
-                        .text_color(colors::TEXT_HEADING),
+                    text(move || {
+                        if is_dirty.get() {
+                            "* FEFW Save Editor"
+                        } else {
+                            "FEFW Save Editor"
+                        }
+                    })
+                    .font_weight(FontWeight::BOLD)
+                    .text_base()
+                    .text_color(colors::TEXT_HEADING),
                 )
                 .child(ui_badge("STUDIO", crate::ui::BadgeVariant::Accent))
                 .child(
@@ -96,6 +104,9 @@ pub fn render_toolbar(
                             state.with(|s| {
                                 s.load_file(path);
                                 status_text.set(s.status_message.clone());
+                                let loaded = s.save_file.is_some();
+                                has_save.set(loaded);
+                                is_dirty.set(false);
                             });
                         }
                     },
@@ -109,6 +120,9 @@ pub fn render_toolbar(
                         state.with(|s| {
                             s.detect_emulators();
                             status_text.set(s.status_message.clone());
+                            let loaded = s.save_file.is_some();
+                            has_save.set(loaded);
+                            is_dirty.set(false);
                         });
                     },
                 ))
@@ -118,19 +132,14 @@ pub fn render_toolbar(
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     move || {
+                        if !has_save.get() {
+                            status_text.set(Some(("No save file open.".to_string(), true)));
+                            return;
+                        }
                         state.with(|s| {
-                            if let Some(save) = &mut s.save_file {
-                                match s.undo_redo.undo(save) {
-                                    Ok(Some(desc)) => {
-                                        status_text.set(Some((format!("Undo: {desc}"), false)))
-                                    }
-                                    Ok(None) => status_text
-                                        .set(Some(("Nothing to undo.".to_string(), false))),
-                                    Err(e) => {
-                                        status_text.set(Some((format!("Undo error: {e}"), true)))
-                                    }
-                                }
-                            }
+                            let _ = s.undo();
+                            status_text.set(s.status_message.clone());
+                            is_dirty.set(s.is_dirty());
                         });
                     },
                 ))
@@ -139,19 +148,14 @@ pub fn render_toolbar(
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     move || {
+                        if !has_save.get() {
+                            status_text.set(Some(("No save file open.".to_string(), true)));
+                            return;
+                        }
                         state.with(|s| {
-                            if let Some(save) = &mut s.save_file {
-                                match s.undo_redo.redo(save) {
-                                    Ok(Some(desc)) => {
-                                        status_text.set(Some((format!("Redo: {desc}"), false)))
-                                    }
-                                    Ok(None) => status_text
-                                        .set(Some(("Nothing to redo.".to_string(), false))),
-                                    Err(e) => {
-                                        status_text.set(Some((format!("Redo error: {e}"), true)))
-                                    }
-                                }
-                            }
+                            let _ = s.redo();
+                            status_text.set(s.status_message.clone());
+                            is_dirty.set(s.is_dirty());
                         });
                     },
                 ))
@@ -161,6 +165,10 @@ pub fn render_toolbar(
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     move || {
+                        if !has_save.get() {
+                            status_text.set(Some(("No save file open.".to_string(), true)));
+                            return;
+                        }
                         let cur = diff_open.get();
                         diff_open.set(!cur);
                         state.with(|s| {
@@ -174,13 +182,24 @@ pub fn render_toolbar(
                 ))
                 // Save File (The Single Primary Action)
                 .child(ui_button(
-                    "Save Changes",
+                    move || {
+                        if is_dirty.get() {
+                            "Save Changes *"
+                        } else {
+                            "Save Changes"
+                        }
+                    },
                     ButtonVariant::Primary,
                     ButtonSize::Sm,
                     move || {
+                        if !has_save.get() {
+                            status_text.set(Some(("No save file open.".to_string(), true)));
+                            return;
+                        }
                         state.with(|s| {
                             s.save_current();
                             status_text.set(s.status_message.clone());
+                            is_dirty.set(s.is_dirty());
                         });
                     },
                 )),

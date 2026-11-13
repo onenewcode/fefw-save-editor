@@ -31,6 +31,20 @@ pub struct UnitStats {
 }
 
 impl UnitStats {
+    pub const fn all(val: i16) -> Self {
+        Self {
+            hp_gained: val,
+            str: val,
+            mag: val,
+            dex: val,
+            spd: val,
+            lck: val,
+            def: val,
+            res: val,
+            cha: val,
+        }
+    }
+
     pub fn from_slice(stats: &[i16]) -> Self {
         Self {
             hp_gained: stats.first().copied().unwrap_or(0),
@@ -87,6 +101,12 @@ impl CarriedItem {
 
     pub fn serialize(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(if self.tag == 0x61 { 13 } else { 5 });
+        self.write_to(&mut out);
+        out
+    }
+
+    /// Write serialized item bytes into an existing buffer without separate heap allocation.
+    pub fn write_to(&self, out: &mut Vec<u8>) {
         out.push(self.tag);
         let mut id_bytes = [0u8; 4];
         write_u32_le(&mut id_bytes, self.id);
@@ -94,7 +114,24 @@ impl CarriedItem {
         if self.tag == 0x61 && self.extra.len() >= 8 {
             out.extend_from_slice(&self.extra[..8]);
         }
-        out
+    }
+
+    /// Try parsing a carried item from a byte slice, returning the item and the number of bytes consumed.
+    pub fn try_parse(slice: &[u8]) -> Option<(Self, usize)> {
+        if slice.len() < 5 {
+            return None;
+        }
+        let tag = slice[0];
+        let id = read_u32_le(&slice[1..5]);
+        match tag {
+            0x41 => Some((Self::normal(id), 5)),
+            0x61 if slice.len() >= 13 => {
+                let mut extra = [0u8; 8];
+                extra.copy_from_slice(&slice[5..13]);
+                Some((Self::forged(id, extra), 13))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -249,20 +286,10 @@ impl UnitAggregate {
             let mut j = cur + 4;
             if sec_idx == 0 {
                 // Carried items
-                while j + 5 <= nxt {
-                    let b = payload[j];
-                    if b == 0x41 {
-                        // Standard item (5B)
-                        let id = read_u32_le(&payload[j + 1..j + 5]);
-                        items.push(CarriedItem::normal(id));
-                        j += 5;
-                    } else if b == 0x61 && j + 13 <= nxt {
-                        // Forged item (13B)
-                        let id = read_u32_le(&payload[j + 1..j + 5]);
-                        let mut extra = [0u8; 8];
-                        extra.copy_from_slice(&payload[j + 5..j + 13]);
-                        items.push(CarriedItem::forged(id, extra));
-                        j += 13;
+                while j < nxt {
+                    if let Some((item, consumed)) = CarriedItem::try_parse(&payload[j..nxt]) {
+                        items.push(item);
+                        j += consumed;
                     } else {
                         j += 1;
                     }

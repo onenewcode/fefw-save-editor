@@ -58,7 +58,7 @@ impl AssetLocator {
             }
         }
 
-        // 3. Workspace development paths
+        // 4. Workspace development paths
         let cur = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let mut probe = cur.as_path();
         loop {
@@ -75,6 +75,43 @@ impl AssetLocator {
             match probe.parent() {
                 Some(parent) => probe = parent,
                 None => break,
+            }
+        }
+
+        // 5. Standard platform paths (macOS Application Support, Linux XDG, Windows AppData)
+        if let Some(home) = env::var_os("HOME")
+            .or_else(|| env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+        {
+            let mac_path = home
+                .join("Library")
+                .join("Application Support")
+                .join("fefw")
+                .join("data");
+            if mac_path.is_dir() {
+                return Ok(mac_path);
+            }
+            let linux_path = env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".local").join("share"))
+                .join("fefw")
+                .join("data");
+            if linux_path.is_dir() {
+                return Ok(linux_path);
+            }
+        }
+
+        let sys_linux = PathBuf::from("/usr/share/fefw/data");
+        if sys_linux.is_dir() {
+            return Ok(sys_linux);
+        }
+
+        for var in &["APPDATA", "LOCALAPPDATA"] {
+            if let Ok(appdata) = env::var(var) {
+                let p = PathBuf::from(appdata).join("fefw").join("data");
+                if p.is_dir() {
+                    return Ok(p);
+                }
             }
         }
 

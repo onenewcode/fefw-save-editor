@@ -39,5 +39,5 @@ fn main() -> ExitCode {
         ..Default::default()
     };
 
-    run_app(AppSource::Rust(root), options).into()
+    run_app(AppSource::Rust(root), options)
 }

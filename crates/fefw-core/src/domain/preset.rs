@@ -48,17 +48,7 @@ impl UnitPreset {
             level: Some(20),
             exp: Some(0),
             max_hp: Some(99),
-            stats: UnitStats {
-                hp_gained: 50,
-                str: 50,
-                mag: 50,
-                dex: 50,
-                spd: 50,
-                lck: 50,
-                def: 50,
-                res: 50,
-                cha: 50,
-            },
+            stats: UnitStats::all(50),
             masteries: vec![1000; 13], // Rank S across all 13 weapon categories
             carried_items: Vec::new(),
         }
@@ -74,17 +64,7 @@ impl UnitPreset {
             level: None,
             exp: None,
             max_hp: None,
-            stats: UnitStats {
-                hp_gained: 0,
-                str: 0,
-                mag: 0,
-                dex: 0,
-                spd: 0,
-                lck: 0,
-                def: 0,
-                res: 0,
-                cha: 0,
-            },
+            stats: UnitStats::default(),
             masteries: Vec::new(),
             carried_items: Vec::new(),
         }

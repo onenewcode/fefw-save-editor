@@ -1,0 +1,8 @@
+#!/usr/bin/env sh
+set -eu
+
+printf '%s\n' 'Running cargo fmt --check...'
+cargo fmt --check
+
+printf '%s\n' 'Running cargo clippy --all-targets -- -D warnings...'
+cargo clippy --all-targets -- -D warnings

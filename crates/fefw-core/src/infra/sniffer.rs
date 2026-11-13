@@ -92,51 +92,16 @@ pub fn candidate_save_roots() -> Vec<PathBuf> {
 
         // Linux Flatpak packages (standard on Steam Deck / SteamOS / desktop Linux)
         let var_app = home_p.join(".var").join("app");
-        roots.push(
-            var_app
-                .join("org.ryujinx.Ryujinx")
-                .join("config")
-                .join("Ryujinx")
-                .join("bis")
-                .join("user")
-                .join("save"),
-        );
-        roots.push(
-            var_app
-                .join("org.yuzu_emu.yuzu")
-                .join("data")
-                .join("yuzu")
-                .join("nand")
-                .join("user")
-                .join("save"),
-        );
-        roots.push(
-            var_app
-                .join("org.suyu_emu.suyu")
-                .join("data")
-                .join("suyu")
-                .join("nand")
-                .join("user")
-                .join("save"),
-        );
-        roots.push(
-            var_app
-                .join("org.sudachi_emu.sudachi")
-                .join("data")
-                .join("sudachi")
-                .join("nand")
-                .join("user")
-                .join("save"),
-        );
-        roots.push(
-            var_app
-                .join("io.github.eden_emu.eden")
-                .join("data")
-                .join("eden")
-                .join("nand")
-                .join("user")
-                .join("save"),
-        );
+        let flatpak_paths = [
+            ("org.ryujinx.Ryujinx", "config/Ryujinx/bis/user/save"),
+            ("org.yuzu_emu.yuzu", "data/yuzu/nand/user/save"),
+            ("org.suyu_emu.suyu", "data/suyu/nand/user/save"),
+            ("org.sudachi_emu.sudachi", "data/sudachi/nand/user/save"),
+            ("io.github.eden_emu.eden", "data/eden/nand/user/save"),
+        ];
+        for (app_id, rel) in flatpak_paths {
+            roots.push(var_app.join(app_id).join(rel));
+        }
     }
 
     // 3. Windows APPDATA (Roaming) and LOCALAPPDATA (Local)
@@ -146,20 +111,9 @@ pub fn candidate_save_roots() -> Vec<PathBuf> {
             for emu in &["eden", "Eden", "yuzu", "suyu", "sudachi"] {
                 roots.push(appdata_p.join(emu).join("nand").join("user").join("save"));
             }
-            roots.push(
-                appdata_p
-                    .join("Ryujinx")
-                    .join("bis")
-                    .join("user")
-                    .join("save"),
-            );
-            roots.push(
-                appdata_p
-                    .join("ryujinx")
-                    .join("bis")
-                    .join("user")
-                    .join("save"),
-            );
+            for emu in &["Ryujinx", "ryujinx"] {
+                roots.push(appdata_p.join(emu).join("bis").join("user").join("save"));
+            }
         }
     }
 
@@ -199,41 +153,33 @@ pub fn find_save_directories() -> Vec<PathBuf> {
     dirs
 }
 
+fn check_and_record_dir(dir: &Path, found: &mut Vec<(u64, PathBuf)>) {
+    let direct_slots = scan_save_slots(dir);
+    if let Some(newest) = direct_slots.iter().max_by_key(|s| s.mtime) {
+        found.push((newest.mtime, dir.to_path_buf()));
+    }
+}
+
 fn scan_directory_for_title(dir: &Path, found: &mut Vec<(u64, PathBuf)>) {
     let dir_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
     if dir_name.eq_ignore_ascii_case(TITLE_ID) {
-        let direct_slots = scan_save_slots(dir);
-        if let Some(newest) = direct_slots.iter().max_by_key(|s| s.mtime) {
-            found.push((newest.mtime, dir.to_path_buf()));
+        check_and_record_dir(dir, found);
+        if let Ok(sub_entries) = fs::read_dir(dir) {
+            for sub in sub_entries.flatten() {
+                let sub_p = sub.path();
+                if sub_p.is_dir() {
+                    check_and_record_dir(&sub_p, found);
+                }
+            }
         }
+        return;
     }
 
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if name.eq_ignore_ascii_case(TITLE_ID) {
-                    // Check if TITLE_ID directly contains save slots
-                    let direct_slots = scan_save_slots(&path);
-                    if let Some(newest) = direct_slots.iter().max_by_key(|s| s.mtime) {
-                        found.push((newest.mtime, path.clone()));
-                    }
-                    // Look for save slots inside subdirectories
-                    if let Ok(sub_entries) = fs::read_dir(&path) {
-                        for sub in sub_entries.flatten() {
-                            let sub_p = sub.path();
-                            if sub_p.is_dir() {
-                                let sub_slots = scan_save_slots(&sub_p);
-                                if let Some(newest) = sub_slots.iter().max_by_key(|s| s.mtime) {
-                                    found.push((newest.mtime, sub_p));
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    scan_directory_for_title(&path, found);
-                }
+                scan_directory_for_title(&path, found);
             }
         }
     }

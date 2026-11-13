@@ -11,10 +11,24 @@ use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{BadgeVariant, ButtonSize, ButtonVariant, card_panel, ui_badge, ui_button};
 
+const PREVIEW_PAIRS: [(&str, u32, &str); 6] = [
+    ("Eshmel & Theodora", 3200, "S Rank (Max)"),
+    ("Eshmel & Cai", 3200, "S Rank (Max)"),
+    ("Theodora & Bonaventure", 3200, "S Rank (Max)"),
+    ("Adebayor & Altrus", 2800, "A Rank"),
+    ("Cai & Tialla", 2800, "A Rank"),
+    ("Peter & Ultand", 2400, "A Rank"),
+];
+
 pub fn supports_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
 ) -> impl IntoElement {
+    let mut pairs_list = view().flex_col().gap(px(6.0));
+    for (pair, pts, rank) in PREVIEW_PAIRS {
+        pairs_list = pairs_list.child(support_pair_row(pair, pts, rank));
+    }
+
     view()
         .flex_col()
         .gap(px(14.0))
@@ -72,19 +86,7 @@ pub fn supports_pane(
         .child(card_panel(
             "Curated Affinity Pairs & Milestones",
             Some("Affinity point ranges: 0..3200 (Rank C: 800, B: 1600, A: 2400, S: 3200)"),
-            view()
-                .flex_col()
-                .gap(px(6.0))
-                .child(support_pair_row("Eshmel & Theodora", 3200, "S Rank (Max)"))
-                .child(support_pair_row("Eshmel & Cai", 3200, "S Rank (Max)"))
-                .child(support_pair_row(
-                    "Theodora & Bonaventure",
-                    3200,
-                    "S Rank (Max)",
-                ))
-                .child(support_pair_row("Adebayor & Altrus", 2800, "A Rank"))
-                .child(support_pair_row("Cai & Tialla", 2800, "A Rank"))
-                .child(support_pair_row("Peter & Ultand", 2400, "A Rank")),
+            pairs_list,
         ))
 }
 
