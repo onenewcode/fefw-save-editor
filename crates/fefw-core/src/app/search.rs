@@ -2,6 +2,9 @@
 //!
 //! Powered by modern `nucleo-matcher` (used by Helix editor).
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use serde::{Deserialize, Serialize};
@@ -30,6 +33,14 @@ pub struct SearchEngine {
     items: Vec<(SearchResultType, String, String, u32)>,
 }
 
+impl std::fmt::Debug for SearchEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchEngine")
+            .field("items", &self.items.len())
+            .finish()
+    }
+}
+
 impl Default for SearchEngine {
     fn default() -> Self {
         Self::new()
@@ -49,6 +60,10 @@ impl SearchEngine {
 
     /// Perform a fuzzy query against all registered entries, returning top `limit` results sorted by score.
     pub fn query(&self, query_str: &str, limit: usize) -> Vec<SearchResult> {
+        if limit == 0 {
+            return Vec::new();
+        }
+
         if query_str.trim().is_empty() {
             return self
                 .items
@@ -67,9 +82,11 @@ impl SearchEngine {
         let mut matcher = Matcher::new(Config::DEFAULT);
         let pattern = Pattern::parse(query_str, CaseMatching::Ignore, Normalization::Smart);
         let mut buf = Vec::new();
-        let mut matched: Vec<SearchResult> = Vec::new();
+        let capacity = limit.min(self.items.len());
+        let mut best: BinaryHeap<Reverse<(u32, Reverse<usize>)>> =
+            BinaryHeap::with_capacity(capacity);
 
-        for (res_type, title, sub, id) in &self.items {
+        for (index, (_, title, sub, _)) in self.items.iter().enumerate() {
             let score_title = pattern
                 .score(Utf32Str::new(title, &mut buf), &mut matcher)
                 .unwrap_or(0);
@@ -79,19 +96,32 @@ impl SearchEngine {
             let best_score = score_title.max(score_sub);
 
             if best_score > 0 {
-                matched.push(SearchResult {
-                    result_type: *res_type,
-                    title: title.clone(),
-                    subtitle: sub.clone(),
-                    id: *id,
-                    score: best_score,
-                });
+                best.push(Reverse((best_score, Reverse(index))));
+                if best.len() > limit {
+                    best.pop();
+                }
             }
         }
 
-        matched.sort_by_key(|a| std::cmp::Reverse(a.score));
-        matched.truncate(limit);
-        matched
+        let mut selected: Vec<(u32, usize)> = best
+            .into_iter()
+            .map(|Reverse((score, Reverse(index)))| (score, index))
+            .collect();
+        selected.sort_unstable_by_key(|&(score, index)| (Reverse(score), index));
+
+        selected
+            .into_iter()
+            .map(|(score, index)| {
+                let (res_type, title, subtitle, id) = &self.items[index];
+                SearchResult {
+                    result_type: *res_type,
+                    title: title.clone(),
+                    subtitle: subtitle.clone(),
+                    id: *id,
+                    score,
+                }
+            })
+            .collect()
     }
 }
 
@@ -122,5 +152,7 @@ mod tests {
 
         let empty_res = engine.query("", 2);
         assert_eq!(empty_res.len(), 2);
+        assert!(engine.query("Ale", 0).is_empty());
+        assert_eq!(engine.query("a", 1).len(), 1);
     }
 }

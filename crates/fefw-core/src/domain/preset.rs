@@ -3,10 +3,13 @@
 use serde::{Deserialize, Serialize};
 
 use super::SaveFile;
-use super::unit::{CarriedItem, UnitAggregate, UnitStats};
+use super::unit::{UnitAggregate, UnitStats};
 use crate::error::{Result, SaveError};
 
 /// Standalone, portable unit build preset.
+///
+/// Covers identity, class, level/EXP, HP, gained stats, and mastery EXP.
+/// Inventory replacement is not part of presets yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnitPreset {
     pub name: String,
@@ -18,7 +21,6 @@ pub struct UnitPreset {
     pub max_hp: Option<u32>,
     pub stats: UnitStats,
     pub masteries: Vec<u16>,
-    pub carried_items: Vec<CarriedItem>,
 }
 
 impl UnitPreset {
@@ -33,7 +35,6 @@ impl UnitPreset {
             max_hp: Some(unit.max_hp),
             stats: unit.stats,
             masteries: unit.masteries.iter().map(|m| m.exp).collect(),
-            carried_items: unit.items.clone(),
         }
     }
 
@@ -50,7 +51,6 @@ impl UnitPreset {
             max_hp: Some(99),
             stats: UnitStats::all(50),
             masteries: vec![1000; 13], // Rank S across all 13 weapon categories
-            carried_items: Vec::new(),
         }
     }
 
@@ -66,43 +66,77 @@ impl UnitPreset {
             max_hp: None,
             stats: UnitStats::default(),
             masteries: Vec::new(),
-            carried_items: Vec::new(),
         }
     }
 
     /// Apply this preset to a target unit in SaveFile.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the unit index is invalid, the preset has more
+    /// masteries than the target unit, level/EXP are not provided together, or
+    /// the underlying payload write fails.
     pub fn apply(&self, save: &mut SaveFile, unit_idx: usize) -> Result<()> {
-        let units = save.units()?;
-        if unit_idx >= units.len() {
-            return Err(SaveError::UnitNotFound(unit_idx as u32));
-        }
-        let u = &units[unit_idx];
+        let u = save.unit_at(unit_idx)?;
 
-        // 1. Write stats
+        // Validate all inputs before mutating the payload.
+        if self.masteries.len() > u.masteries.len() {
+            return Err(SaveError::Corrupted(format!(
+                "Preset has {} masteries but unit #{} only has {}",
+                self.masteries.len(),
+                unit_idx,
+                u.masteries.len()
+            )));
+        }
+        if self.level.is_some() != self.exp.is_some() {
+            return Err(SaveError::Corrupted(
+                "Preset level and exp must be provided together".to_string(),
+            ));
+        }
+
+        // 1. Write identity and class
+        if let Some(pid) = self.person_id {
+            u.write_person_id_in_place(&mut save.container.payload, pid);
+        }
+        if let Some(jid) = self.active_class {
+            u.write_active_class_in_place(&mut save.container.payload, jid);
+        }
+
+        // 2. Write stats
         u.write_stats_in_place(&mut save.container.payload, self.stats);
 
-        // 2. Write level / exp
+        // 3. Write level / exp
         if let (Some(l), Some(e)) = (self.level, self.exp) {
             u.write_level_exp_in_place(&mut save.container.payload, l, e);
         }
 
-        // 3. Write max HP
+        // 4. Write max HP
         if let Some(hp) = self.max_hp {
             u.write_hp_in_place(&mut save.container.payload, hp, hp);
         }
 
-        // 4. Write masteries
-        for (i, &exp) in self.masteries.iter().enumerate().take(u.masteries.len()) {
+        // 5. Write masteries
+        for (i, &exp) in self.masteries.iter().enumerate() {
             u.write_mastery_exp_in_place(&mut save.container.payload, i, exp);
         }
 
         Ok(())
     }
 
+    /// Serialize this preset as pretty JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when serialization fails.
     pub fn to_json(&self) -> Result<String> {
         serde_json::to_string_pretty(self).map_err(|e| SaveError::Corrupted(e.to_string()))
     }
 
+    /// Parse a preset from JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the input is not a valid preset document.
     pub fn from_json(json: &str) -> Result<Self> {
         serde_json::from_str(json).map_err(|e| SaveError::Corrupted(e.to_string()))
     }
@@ -111,6 +145,7 @@ impl UnitPreset {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::unit::WeaponMastery;
 
     #[test]
     fn test_unit_preset_serialization_roundtrip() {
@@ -120,5 +155,34 @@ mod tests {
         assert_eq!(god, parsed);
         assert_eq!(parsed.stats.str, 50);
         assert_eq!(parsed.masteries.len(), 13);
+    }
+
+    #[test]
+    fn test_from_unit_captures_identity_and_class() {
+        let unit = UnitAggregate {
+            start: 0,
+            end: 100,
+            flags: 0,
+            person_id: 0x1234_5678,
+            active_class: 0x9ABC_DEF0,
+            progress: [0; 9],
+            stats: UnitStats::all(5),
+            level: 10,
+            exp: 20,
+            hp: 30,
+            max_hp: 40,
+            masteries: vec![WeaponMastery {
+                discipline: 0,
+                exp: 500,
+            }],
+            classes: Vec::new(),
+            items: Vec::new(),
+            skill_lists: Vec::new(),
+        };
+
+        let preset = UnitPreset::from_unit(&unit, "Build", "Identity");
+        assert_eq!(preset.person_id, Some(0x1234_5678));
+        assert_eq!(preset.active_class, Some(0x9ABC_DEF0));
+        assert_eq!(preset.masteries, vec![500]);
     }
 }

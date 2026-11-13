@@ -79,7 +79,7 @@ impl UnitStats {
 pub struct CarriedItem {
     pub id: u32,
     pub tag: u8,        // 0x41 ('A') for standard (5B), 0x61 ('a') for forged (13B)
-    pub extra: Vec<u8>, // 8 bytes of forge metadata if tag == 0x61
+    pub extra: [u8; 8], // forge metadata, meaningful only when tag == 0x61
 }
 
 impl CarriedItem {
@@ -87,7 +87,7 @@ impl CarriedItem {
         Self {
             id,
             tag: 0x41,
-            extra: Vec::new(),
+            extra: [0; 8],
         }
     }
 
@@ -95,7 +95,7 @@ impl CarriedItem {
         Self {
             id,
             tag: 0x61,
-            extra: extra.to_vec(),
+            extra,
         }
     }
 
@@ -111,8 +111,8 @@ impl CarriedItem {
         let mut id_bytes = [0u8; 4];
         write_u32_le(&mut id_bytes, self.id);
         out.extend_from_slice(&id_bytes);
-        if self.tag == 0x61 && self.extra.len() >= 8 {
-            out.extend_from_slice(&self.extra[..8]);
+        if self.tag == 0x61 {
+            out.extend_from_slice(&self.extra);
         }
     }
 
@@ -158,7 +158,7 @@ pub struct UnitAggregate {
     pub flags: u16,
     pub person_id: u32,
     pub active_class: u32,
-    pub progress: Vec<u8>, // 9 bytes at +26
+    pub progress: [u8; 9], // 9 bytes at +26
     pub stats: UnitStats,
     pub level: u8,
     pub exp: u8,
@@ -191,7 +191,8 @@ impl UnitAggregate {
         let flags = read_u16_le(&payload[at + 8..at + 10]);
         let person_id = read_u32_le(&payload[at + 10..at + 14]);
         let active_class = read_u32_le(&payload[at + 14..at + 18]);
-        let progress = payload[at + 26..at + 35].to_vec();
+        let mut progress = [0u8; 9];
+        progress.copy_from_slice(&payload[at + 26..at + 35]);
 
         let mut stats_arr = [0i16; 9];
         for i in 0..9 {

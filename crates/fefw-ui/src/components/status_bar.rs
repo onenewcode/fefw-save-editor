@@ -61,7 +61,7 @@ pub fn render_status_bar(
                     text(move || {
                         state.with(|s| {
                             if let Some(save) = &s.save_file {
-                                if let Some(path) = &save.container.path {
+                                if let Some(path) = &save.container().path {
                                     format!("File: {}", path.display())
                                 } else {
                                     "File: [In-Memory Save]".to_string()

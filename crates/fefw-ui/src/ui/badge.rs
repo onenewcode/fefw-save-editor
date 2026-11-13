@@ -14,8 +14,10 @@ pub enum BadgeVariant {
     Accent,
 }
 
-pub fn ui_badge(label: impl Into<String> + 'static, variant: BadgeVariant) -> impl IntoElement {
-    let lbl = label.into();
+pub fn ui_badge(
+    label: impl IntoReactive<SharedString> + 'static,
+    variant: BadgeVariant,
+) -> impl IntoElement {
     let (bg_col, text_col) = match variant {
         BadgeVariant::Default => (colors::BG_CARD_SUBTLE, colors::TEXT_SECONDARY),
         BadgeVariant::Success => (colors::BG_CARD_SUBTLE, colors::STATUS_SUCCESS),
@@ -33,7 +35,7 @@ pub fn ui_badge(label: impl Into<String> + 'static, variant: BadgeVariant) -> im
         .border(px(1.0))
         .border_color(colors::BORDER_DEFAULT)
         .child(
-            text(lbl)
+            text(label)
                 .text_xs()
                 .font_weight(FontWeight::BOLD)
                 .text_color(text_col),

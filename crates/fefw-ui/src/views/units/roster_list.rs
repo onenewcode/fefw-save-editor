@@ -22,47 +22,30 @@ pub fn render_roster_list(
     selected_unit: Signal<usize>,
     search_text: Signal<String>,
 ) -> impl IntoElement {
+    let roster_rev = signal(0usize);
     let confirm_delete_open = signal(false);
 
-    let units_meta = state.with(|s| {
-        let cat = s.catalog.read().ok();
-        s.save_file
-            .as_ref()
-            .and_then(|f| f.units().ok())
-            .map(|units| {
-                units
-                    .into_iter()
-                    .enumerate()
-                    .map(|(idx, u)| {
-                        let name = cat
-                            .as_ref()
-                            .map(|c| c.unit_name(u.person_id).to_string())
-                            .unwrap_or_else(|| format!("Unit #{}", idx + 1));
-                        let class_name = cat
-                            .as_ref()
-                            .map(|c| c.job_name(u.active_class).to_string())
-                            .unwrap_or_else(|| "Unknown".to_string());
-                        (idx, name, class_name, u.level, u.hp, u.max_hp)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
+    let (
+        roster_title,
+        filter_ph,
+        new_unit_lbl,
+        clone_unit_lbl,
+        del_unit_lbl,
+        del_dlg_title,
+        del_dlg_desc,
+        cancel_lbl,
+    ) = state.with(|s| {
+        (
+            s.t("units.roster_title"),
+            s.t("units.filter_placeholder"),
+            s.t("units.new_unit"),
+            s.t("units.clone_unit"),
+            s.t("units.delete_unit"),
+            s.t("units.delete_dialog_title"),
+            s.t("units.delete_dialog_desc"),
+            s.t("action.cancel"),
+        )
     });
-
-    let total_count = units_meta.len();
-
-    let query = search_text.get().to_lowercase();
-    let filtered = units_meta
-        .into_iter()
-        .filter(|(idx, name, class_name, _, _, _)| {
-            if query.is_empty() {
-                return true;
-            }
-            name.to_lowercase().contains(&query)
-                || class_name.to_lowercase().contains(&query)
-                || format!("#{}", idx + 1).contains(&query)
-        })
-        .collect::<Vec<_>>();
 
     view()
         .flex_col()
@@ -81,102 +64,171 @@ pub fn render_roster_list(
                 .items_center()
                 .justify_between()
                 .child(
-                    text("Character Roster")
+                    text(roster_title)
                         .text_sm()
                         .font_weight(FontWeight::BOLD)
                         .text_color(colors::TEXT_HEADING),
                 )
-                .child(ui_badge(format!("{total_count} Units"), BadgeVariant::Default)),
-        )
-        // 2. Search Input Box
-        .child(search_input_box("Filter name or class...", search_text))
-        // 3. Scrollable Roster Items List
-        .child(
-            scroll()
-                .flex_1()
-                .gap(px(6.0))
-                .children(filtered.into_iter().map(
-                    |(idx, name, class_name, level, hp, max_hp)| {
-                        button()
-                            .w_full()
-                            .p(px(8.0))
-                            .rounded_md()
-                            .border(px(1.0))
-                            .border_color(move || {
-                                if selected_unit.get() == idx {
-                                    colors::BORDER_FOCUS
-                                } else {
-                                    colors::BORDER_SUBTLE
-                                }
-                            })
-                            .bg(move || {
-                                if selected_unit.get() == idx {
-                                    colors::BG_CARD_SUBTLE
-                                } else {
-                                    colors::BG_CARD
-                                }
-                            })
-                            .active(move |s| s.bg(colors::BG_BTN_GHOST_HOVER))
-                            .on_press(move |_: &()| {
-                                selected_unit.set(idx);
-                                state.with(|s| s.selected_unit_idx = idx);
-                            })
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .w_full()
-                                    .child(
-                                        view()
-                                            .flex_col()
-                                            .gap(px(2.0))
-                                            .child(
-                                                view()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap(px(6.0))
-                                                    .child(
-                                                        text(format!("#{:02}", idx + 1))
-                                                            .text_xs()
-                                                            .font_weight(FontWeight::BOLD)
-                                                            .text_color(move || {
-                                                                if selected_unit.get() == idx {
-                                                                    colors::TEXT_ACCENT
-                                                                } else {
-                                                                    colors::TEXT_MUTED
-                                                                }
-                                                            }),
-                                                    )
-                                                    .child(
-                                                        text(name)
-                                                            .text_sm()
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(move || {
-                                                                if selected_unit.get() == idx {
-                                                                    colors::TEXT_HEADING
-                                                                } else {
-                                                                    colors::TEXT_PRIMARY
-                                                                }
-                                                            }),
-                                                    ),
-                                            )
-                                            .child(
-                                                text(format!("Lv.{level} {class_name}"))
-                                                    .text_xs()
-                                                    .text_color(colors::TEXT_MUTED),
-                                            ),
-                                    )
-                                    .child(
-                                        text(format!("HP {hp}/{max_hp}"))
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(colors::TEXT_SECONDARY),
-                                    ),
-                            )
+                .child(ui_badge(
+                    move || {
+                        let _ = roster_rev.get();
+                        state.with(|s| {
+                            let count = s
+                                .save_file
+                                .as_ref()
+                                .and_then(|f| f.units().ok())
+                                .map(|u| u.len())
+                                .unwrap_or(0);
+                            format!("{count} Units")
+                        })
                     },
+                    BadgeVariant::Default,
                 )),
         )
+        // 2. Search Input Box
+        .child(search_input_box(filter_ph, search_text))
+        // 3. Dynamic Scrollable Roster Items List
+        .child(scroll().flex_1().gap(px(6.0)).child(dynamic(move || {
+            let _ = roster_rev.get();
+            let query = search_text.get().to_lowercase();
+
+            let units_meta = state.with(|s| {
+                s.save_file
+                    .as_ref()
+                    .and_then(|f| f.units().ok())
+                    .map(|units| {
+                        units
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, u)| {
+                                let name = s.unit_name(u.person_id, Some(idx));
+                                let class_name = s.job_name(u.active_class);
+                                (idx, name, class_name, u.level, u.hp, u.max_hp)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            });
+
+            let filtered = units_meta
+                .into_iter()
+                .filter(|(idx, name, class_name, _, _, _)| {
+                    if query.is_empty() {
+                        return true;
+                    }
+                    name.to_lowercase().contains(&query)
+                        || class_name.to_lowercase().contains(&query)
+                        || format!("#{}", idx + 1).contains(&query)
+                })
+                .collect::<Vec<_>>();
+
+            let mut list = view().flex_col().gap(px(6.0));
+            for (idx, name, class_name, level, hp, max_hp) in filtered {
+                let is_fallen = hp == 0;
+                list = list.child(
+                    button()
+                        .w_full()
+                        .p(px(8.0))
+                        .rounded_md()
+                        .border(px(1.0))
+                        .border_color(move || {
+                            if selected_unit.get() == idx {
+                                colors::BORDER_DEFAULT
+                            } else {
+                                colors::BORDER_SUBTLE
+                            }
+                        })
+                        .bg(move || {
+                            if selected_unit.get() == idx {
+                                colors::BG_CARD_SUBTLE
+                            } else {
+                                colors::BG_CARD
+                            }
+                        })
+                        .active(move |s| s.bg(colors::BG_BTN_GHOST_HOVER))
+                        .on_press(move |_: &()| {
+                            selected_unit.set(idx);
+                            state.with(|s| s.selected_unit_idx = idx);
+                        })
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .w_full()
+                                .child(
+                                    view()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .child(
+                                                    text(format!("#{:02}", idx + 1))
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(move || {
+                                                            if selected_unit.get() == idx {
+                                                                colors::TEXT_ACCENT
+                                                            } else {
+                                                                colors::TEXT_MUTED
+                                                            }
+                                                        }),
+                                                )
+                                                .child(
+                                                    text(name)
+                                                        .text_sm()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(move || {
+                                                            if selected_unit.get() == idx {
+                                                                colors::TEXT_HEADING
+                                                            } else {
+                                                                colors::TEXT_PRIMARY
+                                                            }
+                                                        }),
+                                                ),
+                                        )
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .child(
+                                                    text(format!("Lv.{level} {class_name}"))
+                                                        .text_xs()
+                                                        .text_color(colors::TEXT_MUTED),
+                                                )
+                                                .child(when(
+                                                    move || is_fallen,
+                                                    move || {
+                                                        ui_badge("FALLEN", BadgeVariant::Danger)
+                                                    },
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    text(if is_fallen {
+                                        format!("HP 0/{max_hp}")
+                                    } else {
+                                        format!("HP {hp}/{max_hp}")
+                                    })
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(
+                                        if is_fallen {
+                                            colors::STATUS_ERROR
+                                        } else {
+                                            colors::TEXT_SECONDARY
+                                        },
+                                    ),
+                                ),
+                        ),
+                );
+            }
+            list
+        })))
         // 4. Action Cluster: New Unit / Clone Selected / Delete Unit
         .child(
             view()
@@ -188,7 +240,7 @@ pub fn render_roster_list(
                 .border_color(colors::BORDER_SUBTLE)
                 // New Unit
                 .child(ui_button(
-                    "+ New",
+                    new_unit_lbl,
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     move || {
@@ -216,11 +268,12 @@ pub fn render_roster_list(
                                 }
                             }
                         });
+                        roster_rev.set(roster_rev.get().wrapping_add(1));
                     },
                 ))
                 // Clone Selected Unit
                 .child(ui_button(
-                    "⎘ Clone",
+                    clone_unit_lbl.clone(),
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     move || {
@@ -228,7 +281,8 @@ pub fn render_roster_list(
                             if let Some(save) = &mut s.save_file {
                                 let idx = s.selected_unit_idx;
                                 let snapshot = save.clone();
-                                let tmpl = match save.units().ok().and_then(|u| u.get(idx).cloned()) {
+                                let tmpl = match save.units().ok().and_then(|u| u.get(idx).cloned())
+                                {
                                     Some(t) => t,
                                     None => return,
                                 };
@@ -253,11 +307,12 @@ pub fn render_roster_list(
                                 }
                             }
                         });
+                        roster_rev.set(roster_rev.get().wrapping_add(1));
                     },
                 ))
                 // Delete Selected Unit
                 .child(ui_button(
-                    "✕ Del",
+                    del_unit_lbl.clone(),
                     ButtonVariant::Danger,
                     ButtonSize::Sm,
                     move || {
@@ -269,11 +324,11 @@ pub fn render_roster_list(
         .child(confirm_dialog(
             confirm_delete_open,
             ConfirmDialogProps {
-                title: "Delete Character Unit?",
-                message: "Are you sure you want to delete the selected unit from this save? All stats, items, and flags for this character will be removed.",
+                title: del_dlg_title,
+                message: del_dlg_desc,
                 variant: DialogVariant::Danger,
-                confirm_text: "Delete Unit",
-                cancel_text: "Cancel",
+                confirm_text: del_unit_lbl,
+                cancel_text: cancel_lbl,
             },
             move || {
                 state.with(|s| {
@@ -285,20 +340,17 @@ pub fn render_roster_list(
                                 let new_idx = idx.saturating_sub(1);
                                 s.selected_unit_idx = new_idx;
                                 selected_unit.set(new_idx);
-                                status_text.set(Some((
-                                    format!("Deleted unit #{}", idx + 1),
-                                    false,
-                                )));
+                                status_text
+                                    .set(Some((format!("Deleted unit #{}", idx + 1), false)));
                             }
                             Err(e) => {
-                                status_text.set(Some((
-                                    format!("Failed to delete unit: {e}"),
-                                    true,
-                                )));
+                                status_text
+                                    .set(Some((format!("Failed to delete unit: {e}"), true)));
                             }
                         }
                     }
                 });
+                roster_rev.set(roster_rev.get().wrapping_add(1));
             },
             move || {},
         ))

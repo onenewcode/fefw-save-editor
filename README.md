@@ -26,8 +26,9 @@ three adapters: a desktop app, a command-line tool, and a RomFS asset extractor.
   units; Nucleo fuzzy search across units, items, and ~50,098 catalogued flags.
 - **Safety**: bounded command/memento undo-redo, pre-save diff review, atomic
   `.tmp` + rename writes, a one-time `.bak` guard, and `_snapshots/` history.
-- **Localization**: `en-US`, `ja-JP`, and `zh-CN` UI bundles plus runtime registration
-  of external language packs; entity catalogs are partitioned by language.
+- **Localization**: runtime-discovered `locales/` packs with lazy per-language loading;
+  add a YAML or JSON pack and restart without recompiling, and keep entity catalogs
+  partitioned by language.
 
 ## Workspace
 

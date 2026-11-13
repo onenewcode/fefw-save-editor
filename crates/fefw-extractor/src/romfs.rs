@@ -1,14 +1,15 @@
-#![allow(dead_code)]
-
 //! RomFS Message Extractor & FNV Hash Generator.
-//!
-//! Directly discovers and extracts multi-language message bundles from dumped Nintendo Switch
-//! game RomFS structures (`Msg/<lang>/*.msbt.zst` and `GameData/*.bin`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::msbt::MsbtFile;
+use tracing::{debug, info};
+
+use crate::diagnostics::{ExtractionReport, preview, sample_debug};
+use crate::msbt::{MsbtFile, MsbtReport};
+
+const STAGE: &str = "romfs";
 
 /// Extractor orchestrator for Nintendo Switch RomFS folders.
 pub struct RomFsExtractor {
@@ -16,73 +17,170 @@ pub struct RomFsExtractor {
 }
 
 impl RomFsExtractor {
-    pub fn new(rom_root: impl Into<PathBuf>) -> Self {
+    pub fn new(rom_root: impl Into<PathBuf>, report: &mut ExtractionReport) -> Self {
         let root = rom_root.into();
-        let resolved = if root.join("Msg").is_dir() {
+        let supplied_root = root.clone();
+        let msg_root = root.join("Msg");
+        let resolved = if msg_root.is_dir() {
             root
         } else if root.join("romfs").join("Msg").is_dir() {
             root.join("romfs")
-        } else if let Ok(entries) = std::fs::read_dir(&root) {
+        } else {
             let mut candidate = root.clone();
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    if p.join("Msg").is_dir() {
-                        candidate = p;
-                        break;
-                    } else if p.join("romfs").join("Msg").is_dir() {
-                        candidate = p.join("romfs");
-                        break;
+            match fs::read_dir(&root) {
+                Ok(entries) => {
+                    for entry in entries {
+                        let entry = match entry {
+                            Ok(entry) => entry,
+                            Err(error) => {
+                                report.failed(
+                                    STAGE,
+                                    "unreadable_directory_entry",
+                                    "continuing RomFS root scan",
+                                    format!("path={}, error={error}", root.display()),
+                                );
+                                continue;
+                            }
+                        };
+                        let path = entry.path();
+                        if !path.is_dir() {
+                            continue;
+                        }
+                        if path.join("Msg").is_dir() {
+                            candidate = path;
+                            break;
+                        }
+                        if path.join("romfs").join("Msg").is_dir() {
+                            candidate = path.join("romfs");
+                            break;
+                        }
                     }
+                    candidate
+                }
+                Err(error) => {
+                    report.failed(
+                        STAGE,
+                        "unreadable_rom_root",
+                        "continuing with the supplied path",
+                        format!("path={}, error={error}", root.display()),
+                    );
+                    root
                 }
             }
-            candidate
-        } else {
-            root
         };
+
+        debug!(
+            supplied_root = %supplied_root.display(),
+            resolved_root = %resolved.display(),
+            "resolved RomFS root"
+        );
         Self { rom_root: resolved }
     }
 
     /// Discovers all available language message directories under `Msg/`.
-    /// Returns a list of `(normalized_lang_code, dir_path)`.
-    ///
-    /// Recognizes standard Nintendo Switch region codes:
-    /// - `JPja` / `ja` -> "ja" (Japanese)
-    /// - `USen` / `EUen` / `en` -> "en" (English)
-    /// - `CNzh` / `zh-CN` / `zh` -> "zh" (Simplified Chinese)
-    /// - `TWzh` / `zh-TW` -> "zh-TW" (Traditional Chinese)
-    /// - `FRfr` / `EUfr` / `USfr` / `fr` -> "fr" (French)
-    /// - `GEde` / `EUde` / `de` -> "de" (German)
-    /// - `ITit` / `EUit` / `it` -> "it" (Italian)
-    /// - `SPes` / `EUes` / `USes` / `es` -> "es" (Spanish)
-    /// - `KRko` / `ko` -> "ko" (Korean)
-    pub fn discover_languages(&self) -> Vec<(String, PathBuf)> {
+    pub fn discover_languages(&mut self, report: &mut ExtractionReport) -> Vec<(String, PathBuf)> {
         let mut list = Vec::new();
+        let mut ignored_entries = Vec::new();
+        let mut read_errors = Vec::new();
         let msg_root = self.rom_root.join("Msg");
-        if let Ok(entries) = std::fs::read_dir(msg_root) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if !path.is_dir() {
-                    continue;
+
+        match fs::read_dir(&msg_root) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(error) => {
+                            read_errors.push(error.to_string());
+                            continue;
+                        }
+                    };
+                    let path = entry.path();
+                    if !path.is_dir() {
+                        ignored_entries.push(path.display().to_string());
+                        continue;
+                    }
+                    let Some(dirname) = path.file_name().and_then(|name| name.to_str()) else {
+                        report.failed(
+                            STAGE,
+                            "non_utf8_language_directory",
+                            "skipping language directory",
+                            format!("path={}", path.display()),
+                        );
+                        continue;
+                    };
+                    let code = normalize_language_code(dirname);
+                    if code != dirname {
+                        debug!(
+                            stage = STAGE,
+                            directory = dirname,
+                            language = code,
+                            "normalized language directory"
+                        );
+                    }
+                    list.push((code.to_string(), path));
                 }
-                let dirname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                let code = match dirname {
-                    "JPja" | "ja" => "ja",
-                    "USen" | "EUen" | "en" => "en",
-                    "CNzh" | "zh-CN" | "zh" => "zh",
-                    "TWzh" | "zh-TW" => "zh-TW",
-                    "FRfr" | "EUfr" | "USfr" | "fr" => "fr",
-                    "GEde" | "EUde" | "de" => "de",
-                    "ITit" | "EUit" | "it" => "it",
-                    "SPes" | "EUes" | "USes" | "es" => "es",
-                    "KRko" | "ko" => "ko",
-                    other => other,
-                };
-                list.push((code.to_string(), path));
+            }
+            Err(error) => {
+                report.failed(
+                    STAGE,
+                    "unreadable_msg_root",
+                    "continuing without language packs",
+                    format!("path={}, error={error}", msg_root.display()),
+                );
             }
         }
-        list.sort_by(|a, b| a.0.cmp(&b.0));
-        list.dedup_by(|a, b| a.0 == b.0);
+
+        if !ignored_entries.is_empty() {
+            report.ignored(
+                STAGE,
+                "non_directory_msg_entries",
+                "skipped during language discovery",
+                format!(
+                    "path={}, count={}, examples={}",
+                    msg_root.display(),
+                    ignored_entries.len(),
+                    sample_debug(&ignored_entries)
+                ),
+            );
+        }
+        if !read_errors.is_empty() {
+            report.failed(
+                STAGE,
+                "unreadable_directory_entries",
+                "skipped during language discovery",
+                format!(
+                    "path={}, count={}, examples={}",
+                    msg_root.display(),
+                    read_errors.len(),
+                    sample_debug(&read_errors)
+                ),
+            );
+        }
+
+        let before = list.len();
+        list.sort_by(|left, right| left.0.cmp(&right.0));
+        list.dedup_by(|left, right| {
+            let duplicate = left.0 == right.0;
+            if duplicate {
+                report.ignored(
+                    STAGE,
+                    "duplicate_language_code",
+                    "keeping first discovered directory",
+                    format!(
+                        "language={}, kept={}, ignored={}",
+                        left.0,
+                        left.1.display(),
+                        right.1.display()
+                    ),
+                );
+            }
+            duplicate
+        });
+        info!(
+            directories = before,
+            languages = list.len(),
+            "discovered language packs"
+        );
         list
     }
 
@@ -92,81 +190,342 @@ impl RomFsExtractor {
         if candidate.is_dir() {
             return Some(candidate);
         }
-        // Also check if discovered normalized codes match
-        self.discover_languages()
-            .into_iter()
-            .find(|(code, _)| code == lang)
-            .map(|(_, path)| path)
+        let msg_root = self.rom_root.join("Msg");
+        let Ok(entries) = fs::read_dir(&msg_root) else {
+            return None;
+        };
+        entries
+            .filter_map(Result::ok)
+            .find(|entry| {
+                entry.path().is_dir()
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| normalize_language_code(name) == lang)
+            })
+            .map(|entry| entry.path())
     }
 
     /// Read all MSBT files in a language folder into a label -> text dictionary.
-    pub fn load_language_messages(&self, lang_dir: &Path) -> HashMap<String, String> {
+    pub fn load_language_messages(
+        &self,
+        lang_dir: &Path,
+        report: &mut ExtractionReport,
+    ) -> HashMap<String, String> {
         let mut map = HashMap::new();
-        if let Ok(entries) = std::fs::read_dir(lang_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if !file_name.contains(".msbt") {
-                    continue;
-                }
-                let Ok(msbt) = MsbtFile::open(&path) else {
-                    continue;
-                };
-                for (lbl, txt) in msbt.messages {
-                    map.entry(lbl).or_insert(txt);
+        let mut paths = Vec::new();
+        let mut ignored_entries = Vec::new();
+        let mut read_errors = Vec::new();
+
+        match fs::read_dir(lang_dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(error) => {
+                            read_errors.push(error.to_string());
+                            continue;
+                        }
+                    };
+                    let path = entry.path();
+                    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+                        report.failed(
+                            STAGE,
+                            "non_utf8_message_filename",
+                            "skipping message file",
+                            format!("path={}", path.display()),
+                        );
+                        continue;
+                    };
+                    if !file_name.contains(".msbt") {
+                        ignored_entries.push(file_name.to_string());
+                        continue;
+                    }
+                    paths.push(path);
                 }
             }
+            Err(error) => {
+                report.failed(
+                    STAGE,
+                    "unreadable_language_directory",
+                    "continuing without MSBT messages",
+                    format!("path={}, error={error}", lang_dir.display()),
+                );
+            }
+        }
+
+        if !ignored_entries.is_empty() {
+            report.ignored(
+                STAGE,
+                "non_msbt_files",
+                "skipped during message loading",
+                format!(
+                    "path={}, count={}, examples={}",
+                    lang_dir.display(),
+                    ignored_entries.len(),
+                    sample_debug(&ignored_entries)
+                ),
+            );
+        }
+        if !read_errors.is_empty() {
+            report.failed(
+                STAGE,
+                "unreadable_directory_entries",
+                "skipped during message loading",
+                format!(
+                    "path={}, count={}, examples={}",
+                    lang_dir.display(),
+                    read_errors.len(),
+                    sample_debug(&read_errors)
+                ),
+            );
+        }
+
+        paths.sort();
+        info!(path = %lang_dir.display(), files = paths.len(), "loading MSBT message files");
+
+        for path in paths {
+            let mut msbt_report = MsbtReport::default();
+            match MsbtFile::open(&path, &mut msbt_report) {
+                Ok(msbt) => {
+                    msbt_report.copy_to(report);
+                    for (label, text) in msbt.messages {
+                        if text.is_empty() {
+                            report.ignored(
+                                STAGE,
+                                "empty_message_text",
+                                "inserting empty value",
+                                format!("path={}, label={}", path.display(), preview(&label)),
+                            );
+                        }
+                        match map.entry(label) {
+                            Entry::Vacant(entry) => {
+                                entry.insert(text);
+                            }
+                            Entry::Occupied(entry) => {
+                                report.ignored(
+                                    STAGE,
+                                    "duplicate_message_label",
+                                    "keeping first localized text",
+                                    format!(
+                                        "path={}, label={}, ignored_text={}",
+                                        path.display(),
+                                        preview(entry.key()),
+                                        preview(&text)
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    msbt_report.copy_to(report);
+                    report.failed(
+                        STAGE,
+                        "open_failed",
+                        "skipping MSBT message file",
+                        format!("path={}, error={error}", path.display()),
+                    );
+                }
+            }
+        }
+
+        if map.is_empty() {
+            report.failed(
+                STAGE,
+                "empty_message_catalog",
+                "falling back to raw identifiers",
+                format!("path={}", lang_dir.display()),
+            );
         }
         map
     }
 
     /// Extract strings from game binary data files (`GameData/*.bin`).
-    pub fn extract_gamedata_strings(&self) -> Vec<String> {
+    pub fn extract_gamedata_strings(&self, report: &mut ExtractionReport) -> Vec<String> {
         let mut strings = Vec::new();
+        let mut ignored_files = Vec::new();
+        let mut read_errors = Vec::new();
+        let mut skipped_chunks = 0u64;
+        let mut invalid_utf8_chunks = 0u64;
+        let mut rejected_characters = 0u64;
         let gamedata_dir = self.rom_root.join("GameData");
-        if let Ok(entries) = std::fs::read_dir(gamedata_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("bin") {
-                    continue;
-                }
-                let Ok(raw) = std::fs::read(path) else {
-                    continue;
-                };
-                for chunk in raw.split(|&b| b == 0) {
-                    if !(3..=80).contains(&chunk.len()) {
+
+        match fs::read_dir(&gamedata_dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(error) => {
+                            read_errors.push(error.to_string());
+                            continue;
+                        }
+                    };
+                    let path = entry.path();
+                    if path.extension().and_then(|extension| extension.to_str()) != Some("bin") {
+                        ignored_files.push(path.display().to_string());
                         continue;
                     }
-                    let Ok(s) = std::str::from_utf8(chunk) else {
-                        continue;
+                    let raw = match fs::read(&path) {
+                        Ok(raw) => raw,
+                        Err(error) => {
+                            report.failed(
+                                STAGE,
+                                "read_failed",
+                                "skipping GameData binary",
+                                format!("path={}, error={error}", path.display()),
+                            );
+                            continue;
+                        }
                     };
-                    if s.chars().all(|c| {
-                        c.is_alphanumeric()
-                            || matches!(
-                                c,
-                                '_' | '+'
-                                    | '＋'
-                                    | '|'
-                                    | '['
-                                    | ']'
-                                    | '-'
-                                    | '.'
-                                    | '・'
-                                    | ' '
-                                    | '/'
-                                    | '('
-                                    | ')'
-                                    | '（'
-                                    | '）'
-                            )
-                    }) {
-                        strings.push(s.to_string());
+                    for chunk in raw.split(|byte| *byte == 0) {
+                        if !(3..=80).contains(&chunk.len()) {
+                            skipped_chunks += 1;
+                            continue;
+                        }
+                        let Ok(value) = std::str::from_utf8(chunk) else {
+                            invalid_utf8_chunks += 1;
+                            continue;
+                        };
+                        if is_identifier_candidate(value) {
+                            strings.push(value.to_string());
+                        } else {
+                            rejected_characters += 1;
+                            report.ignored_verbose(
+                                STAGE,
+                                "invalid_identifier_characters",
+                                "skipped string with unsupported characters",
+                                format!("path={}, value={}", path.display(), preview(value)),
+                            );
+                        }
                     }
                 }
             }
+            Err(error) => {
+                report.failed(
+                    STAGE,
+                    "unreadable_gamedata_directory",
+                    "continuing without GameData identifiers",
+                    format!("path={}, error={error}", gamedata_dir.display()),
+                );
+            }
         }
+
+        if !ignored_files.is_empty() {
+            report.ignored(
+                STAGE,
+                "non_bin_gamedata_files",
+                "skipped during identifier scan",
+                format!(
+                    "path={}, count={}, examples={}",
+                    gamedata_dir.display(),
+                    ignored_files.len(),
+                    sample_debug(&ignored_files)
+                ),
+            );
+        }
+        if !read_errors.is_empty() {
+            report.failed(
+                STAGE,
+                "unreadable_directory_entries",
+                "skipped during identifier scan",
+                format!(
+                    "path={}, count={}, examples={}",
+                    gamedata_dir.display(),
+                    read_errors.len(),
+                    sample_debug(&read_errors)
+                ),
+            );
+        }
+        if skipped_chunks > 0 {
+            report.ignored_many(
+                STAGE,
+                "out_of_range_chunks",
+                "skipped chunks outside 3..=80 bytes",
+                skipped_chunks,
+                format!("path={}", gamedata_dir.display()),
+            );
+        }
+        if invalid_utf8_chunks > 0 {
+            report.failed_many(
+                STAGE,
+                "invalid_utf8_chunks",
+                "skipped non-UTF-8 identifier candidates",
+                invalid_utf8_chunks,
+                format!(
+                    "path={}, count={invalid_utf8_chunks}",
+                    gamedata_dir.display()
+                ),
+            );
+        }
+        if rejected_characters > 0 {
+            report.ignored_verbose_many(
+                STAGE,
+                "invalid_identifier_characters",
+                "skipped strings with unsupported characters; see trace-level examples",
+                rejected_characters,
+                format!("path={}", gamedata_dir.display()),
+            );
+        }
+
+        let before = strings.len();
         strings.sort();
         strings.dedup();
+        if before > strings.len() {
+            report.ignored_many(
+                STAGE,
+                "duplicate_identifiers",
+                "deduplicated GameData identifier candidates",
+                (before - strings.len()) as u64,
+                format!("path={}", gamedata_dir.display()),
+            );
+        }
+        if strings.is_empty() {
+            report.failed(
+                STAGE,
+                "no_gamedata_identifiers",
+                "exporting empty catalogs",
+                format!("path={}", gamedata_dir.display()),
+            );
+        }
         strings
     }
+}
+
+fn normalize_language_code(dirname: &str) -> &str {
+    match dirname {
+        "JPja" | "ja" => "ja",
+        "USen" | "EUen" | "en" => "en",
+        "CNzh" | "zh-CN" | "zh" => "zh",
+        "TWzh" | "zh-TW" => "zh-TW",
+        "FRfr" | "EUfr" | "USfr" | "fr" => "fr",
+        "GEde" | "EUde" | "de" => "de",
+        "ITit" | "EUit" | "it" => "it",
+        "SPes" | "EUes" | "USes" | "es" => "es",
+        "KRko" | "ko" => "ko",
+        other => other,
+    }
+}
+
+fn is_identifier_candidate(value: &str) -> bool {
+    value.chars().all(|character| {
+        character.is_alphanumeric()
+            || matches!(
+                character,
+                '_' | '+'
+                    | '＋'
+                    | '|'
+                    | '['
+                    | ']'
+                    | '-'
+                    | '.'
+                    | '・'
+                    | ' '
+                    | '/'
+                    | '('
+                    | ')'
+                    | '（'
+                    | '）'
+            )
+    })
 }

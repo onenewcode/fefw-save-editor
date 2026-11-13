@@ -11,34 +11,30 @@ use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{BadgeVariant, card_panel, ui_badge};
 
-/// Renders the 6-slot carried items panel for the active character.
+/// Renders the 6-slot carried items panel for `unit_idx`.
 pub fn render_unit_inventory(
     state: Stored<AppState>,
     _status_text: Signal<Option<(String, bool)>>,
-    selected_unit: Signal<usize>,
+    unit_idx: usize,
 ) -> impl IntoElement {
-    let idx = selected_unit.get();
+    let empty_slot_lbl = state.with(|s| s.t("units.empty_slot"));
+    let empty_lbl_clone = empty_slot_lbl.clone();
+
     let items_data = state.with(|s| {
-        let cat = s.catalog.read().ok();
         s.save_file
             .as_ref()
             .and_then(|f| f.units().ok())
-            .and_then(|u| u.get(idx).map(|unit| unit.items.clone()))
+            .and_then(|u| u.get(unit_idx).map(|unit| unit.items.clone()))
             .map(|items| {
                 items
                     .into_iter()
                     .enumerate()
                     .map(|(slot_idx, item)| {
-                        let name = cat
-                            .as_ref()
-                            .map(|c| c.item_name(item.id).to_string())
-                            .unwrap_or_else(|| {
-                                if item.id == 0 {
-                                    "Empty Slot".to_string()
-                                } else {
-                                    format!("Item {:#010x}", item.id)
-                                }
-                            });
+                        let name = if item.id == 0 {
+                            empty_slot_lbl.clone()
+                        } else {
+                            s.item_name(item.id)
+                        };
                         let is_forged = item.tag == 0x61;
                         (slot_idx, item.id, name, is_forged)
                     })
@@ -47,9 +43,12 @@ pub fn render_unit_inventory(
             .unwrap_or_default()
     });
 
+    let (title_text, desc_text) =
+        state.with(|s| (s.t("units.inventory_title"), s.t("units.inventory_desc")));
+
     card_panel(
-        "Carried Equipment & Items",
-        Some("6 inventory slots carried directly by the unit on the battlefield."),
+        title_text,
+        Some(desc_text),
         view()
             .flex_row()
             .flex_wrap()
@@ -63,7 +62,7 @@ pub fn render_unit_inventory(
                 };
 
                 let display_name = if is_empty {
-                    "Empty Slot".to_string()
+                    empty_lbl_clone.clone()
                 } else {
                     item_opt.map(|(_, _, n, _)| n.clone()).unwrap_or_default()
                 };

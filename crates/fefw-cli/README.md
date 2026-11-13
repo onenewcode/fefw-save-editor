@@ -24,7 +24,10 @@ usage.
 | `inspect <FILE>` | Print checksum status, game settings, currencies, the block table, and up to 15 units |
 | `verify <FILE>` | Check the header FNV-1a32 and payload FNV-1 32 checksums; exits `1` on a mismatch |
 | `repair-convoy <FILE>` | Salvage a misaligned `Transporter` grid and write the slot atomically with the one-time `.bak` guard |
-| `locales` | List registered UI locales (`en-US`, `ja-JP`, `zh-CN`) |
+| `locales` | List runtime-discovered UI locale packs and their `data/<lang>` mapping |
+
+`locales` discovers packs from `locales/` next to the binary, the workspace
+`crates/fefw-assets/locales/`, or `FEFW_LOCALES_DIR`.
 
 `<FILE>` is a save slot path such as `Auto` or `Chapter_Ism_0_2`.
 

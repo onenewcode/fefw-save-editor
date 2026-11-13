@@ -1,9 +1,12 @@
 //! Domain entities for RidePool (Mounts) and LegionPool (Battalions).
 
+use crate::error::{Result, SaveError};
 use crate::infra::endian::{read_u64_le, write_u16_le, write_u32_le, write_u64_le};
 
 pub const RIDE_CAPACITY: usize = 200;
 pub const LEGION_CAPACITY: usize = 300;
+const RIDE_CAPACITY_U16: u16 = 200;
+const LEGION_CAPACITY_U16: u16 = 300;
 
 /// A battalion (Legion) entry (17 bytes, tag 0x01).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,13 +52,25 @@ pub struct Ride {
 }
 
 impl Ride {
-    pub fn serialize(&self) -> Vec<u8> {
+    /// Serialize this ride into its wire representation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaveError::Corrupted`] when the name or ally list exceeds its
+    /// wire-format length field.
+    pub fn serialize(&self) -> Result<Vec<u8>> {
         let mut b = Vec::with_capacity(32 + self.name.len() + self.allies.len());
-        self.write_to(&mut b);
-        b
+        self.write_to(&mut b)?;
+        Ok(b)
     }
 
-    pub fn write_to(&self, b: &mut Vec<u8>) {
+    /// Append this ride to `b`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaveError::Corrupted`] when the name or ally list exceeds its
+    /// wire-format length field.
+    pub fn write_to(&self, b: &mut Vec<u8>) -> Result<()> {
         b.push(6); // tag 6
         let mut id_bytes = [0u8; 8];
         write_u64_le(&mut id_bytes, self.id);
@@ -72,19 +87,29 @@ impl Ride {
             b.extend_from_slice(&[0, 0]);
         } else {
             let mut len_bytes = [0u8; 2];
-            write_u16_le(&mut len_bytes, (name_bytes.len() + 2) as u16);
+            let name_len = u16::try_from(name_bytes.len() + 2)
+                .map_err(|_| SaveError::Corrupted("Ride name exceeds u16 length".to_string()))?;
+            write_u16_le(&mut len_bytes, name_len);
             b.extend_from_slice(&len_bytes);
             b.push(7); // tag 7
             b.extend_from_slice(name_bytes);
             b.push(0); // null terminator
         }
 
-        b.push((self.allies.len() / 3) as u8);
+        if !self.allies.len().is_multiple_of(3) {
+            return Err(SaveError::Corrupted(
+                "Ride ally list length must be a multiple of 3".to_string(),
+            ));
+        }
+        let ally_count = u8::try_from(self.allies.len() / 3)
+            .map_err(|_| SaveError::Corrupted("Ride ally list exceeds u8 count".to_string()))?;
+        b.push(ally_count);
         b.extend_from_slice(&self.allies);
 
         let mut last_bytes = [0u8; 2];
         write_u16_le(&mut last_bytes, self.last);
         b.extend_from_slice(&last_bytes);
+        Ok(())
     }
 }
 
@@ -99,22 +124,35 @@ impl RidePool {
         Self { rides }
     }
 
-    pub fn serialize_body(&self) -> Vec<u8> {
+    /// Serialize the ride pool with fixed-capacity padding.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaveError::Corrupted`] if any ride cannot be represented in
+    /// the wire format.
+    pub fn serialize_body(&self) -> Result<Vec<u8>> {
+        if self.rides.len() > RIDE_CAPACITY {
+            return Err(SaveError::Corrupted(format!(
+                "RidePool has {} entries, capacity is {}",
+                self.rides.len(),
+                RIDE_CAPACITY
+            )));
+        }
         let mut out = Vec::with_capacity(3 + RIDE_CAPACITY * 32);
         out.push(0); // tag 0
         let mut count_bytes = [0u8; 2];
-        write_u16_le(&mut count_bytes, RIDE_CAPACITY as u16);
+        write_u16_le(&mut count_bytes, RIDE_CAPACITY_U16);
         out.extend_from_slice(&count_bytes);
 
         for ride in &self.rides {
-            ride.write_to(&mut out);
+            ride.write_to(&mut out)?;
         }
 
         // Pad unused slots with single-byte zeros (empty slot marker)
         if self.rides.len() < RIDE_CAPACITY {
             out.resize(out.len() + (RIDE_CAPACITY - self.rides.len()), 0);
         }
-        out
+        Ok(out)
     }
 }
 
@@ -129,11 +167,23 @@ impl LegionPool {
         Self { legions }
     }
 
-    pub fn serialize_body(&self) -> Vec<u8> {
+    /// Serialize the legion pool with fixed-capacity padding.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaveError::Corrupted`] when the pool exceeds its fixed capacity.
+    pub fn serialize_body(&self) -> Result<Vec<u8>> {
+        if self.legions.len() > LEGION_CAPACITY {
+            return Err(SaveError::Corrupted(format!(
+                "LegionPool has {} entries, capacity is {}",
+                self.legions.len(),
+                LEGION_CAPACITY
+            )));
+        }
         let mut out = Vec::with_capacity(3 + LEGION_CAPACITY * 17);
         out.push(0); // tag 0
         let mut count_bytes = [0u8; 2];
-        write_u16_le(&mut count_bytes, LEGION_CAPACITY as u16);
+        write_u16_le(&mut count_bytes, LEGION_CAPACITY_U16);
         out.extend_from_slice(&count_bytes);
 
         for legion in &self.legions {
@@ -144,7 +194,7 @@ impl LegionPool {
         if self.legions.len() < LEGION_CAPACITY {
             out.resize(out.len() + (LEGION_CAPACITY - self.legions.len()), 0);
         }
-        out
+        Ok(out)
     }
 }
 
@@ -168,7 +218,7 @@ mod tests {
         assert_eq!(parsed, leg);
 
         let pool = LegionPool::new(vec![leg]);
-        let pool_bytes = pool.serialize_body();
+        let pool_bytes = pool.serialize_body().expect("serialize legion pool");
         assert_eq!(pool_bytes[0], 0);
         assert_eq!(crate::infra::endian::read_u16_le(&pool_bytes[1..3]), 300);
         assert_eq!(&pool_bytes[3..20], &bytes[..]);
@@ -186,9 +236,12 @@ mod tests {
             last: 0,
         };
         let ride_pool = RidePool::new(vec![ride.clone()]);
-        let ride_bytes = ride_pool.serialize_body();
+        let ride_bytes = ride_pool.serialize_body().expect("serialize ride pool");
         assert_eq!(ride_bytes[0], 0);
         assert_eq!(crate::infra::endian::read_u16_le(&ride_bytes[1..3]), 200);
-        assert_eq!(ride_bytes.len(), 3 + ride.serialize().len() + 199);
+        assert_eq!(
+            ride_bytes.len(),
+            3 + ride.serialize().expect("serialize ride").len() + 199
+        );
     }
 }

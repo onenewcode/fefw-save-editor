@@ -20,7 +20,7 @@ owns no domain logic; `fefw-core` has no dependency back on this crate.
 | `inspect <FILE>` | `SaveFile::from_file`, `SaveContainer::header_ok/payload_ok`, `settings`, `economy`, `block_table`, `units` | read-only slot report |
 | `verify <FILE>` | `SaveFile::from_file`, `SaveContainer::verify` | read-only; exits `1` on checksum mismatch |
 | `repair-convoy <FILE>` | `SaveFile::repair_convoy`, `SaveFile::save_atomic` | splices the rebuilt convoy body, re-parses the AST, then writes the slot atomically with a one-time `.bak` guard |
-| `locales` | `fefw_assets::UiI18n::list_locales` | read-only locale listing |
+| `locales` | `fefw_assets::UiI18n::list_locales` | read-only listing of runtime-discovered locale packs and their `data/<lang>` mapping |
 
 `<FILE>` is a save slot path (for example `Auto` or `Chapter_Ism_0_2`).
 

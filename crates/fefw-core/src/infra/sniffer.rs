@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, trace};
 
 pub const TITLE_ID: &str = "04007EF01F8AE000";
+const MAX_SCAN_DEPTH: usize = 8;
 
 /// Information about a detected save slot in a save folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,9 +137,8 @@ pub fn find_save_directories() -> Vec<PathBuf> {
     for root in roots {
         if let Ok(entries) = fs::read_dir(root) {
             for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    scan_directory_for_title(&path, &mut found);
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    scan_directory_for_title(&entry.path(), &mut found, 0);
                 }
             }
         }
@@ -160,15 +160,18 @@ fn check_and_record_dir(dir: &Path, found: &mut Vec<(u64, PathBuf)>) {
     }
 }
 
-fn scan_directory_for_title(dir: &Path, found: &mut Vec<(u64, PathBuf)>) {
+fn scan_directory_for_title(dir: &Path, found: &mut Vec<(u64, PathBuf)>, depth: usize) {
+    if depth > MAX_SCAN_DEPTH {
+        return;
+    }
+
     let dir_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
     if dir_name.eq_ignore_ascii_case(TITLE_ID) {
         check_and_record_dir(dir, found);
         if let Ok(sub_entries) = fs::read_dir(dir) {
             for sub in sub_entries.flatten() {
-                let sub_p = sub.path();
-                if sub_p.is_dir() {
-                    check_and_record_dir(&sub_p, found);
+                if sub.file_type().is_ok_and(|t| t.is_dir()) {
+                    check_and_record_dir(&sub.path(), found);
                 }
             }
         }
@@ -177,9 +180,8 @@ fn scan_directory_for_title(dir: &Path, found: &mut Vec<(u64, PathBuf)>) {
 
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                scan_directory_for_title(&path, found);
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                scan_directory_for_title(&entry.path(), found, depth + 1);
             }
         }
     }
@@ -307,7 +309,7 @@ mod tests {
         fs::write(&auto_file, b"test").expect("write");
 
         let mut found = Vec::new();
-        scan_directory_for_title(&temp, &mut found);
+        scan_directory_for_title(&temp, &mut found, 0);
         assert!(
             !found.is_empty(),
             "direct title directory should be discovered"

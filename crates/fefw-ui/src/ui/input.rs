@@ -6,9 +6,10 @@ use nsh_core::prelude::*;
 use crate::theme::colors;
 
 pub fn search_input_box(
-    placeholder_text: &'static str,
+    placeholder_text: impl Into<String>,
     val_signal: Signal<String>,
 ) -> impl IntoElement {
+    let ph: String = placeholder_text.into();
     view()
         .flex_row()
         .items_center()
@@ -29,7 +30,7 @@ pub fn search_input_box(
         .child(
             input()
                 .flex_1()
-                .placeholder(placeholder_text)
+                .placeholder(ph)
                 .text_sm()
                 .text_color(colors::TEXT_PRIMARY)
                 .value(move || val_signal.get())

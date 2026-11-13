@@ -26,7 +26,63 @@ pub struct SnapshotMeta {
 /// Directory name used to store snapshot timeline archives.
 pub const SNAPSHOTS_DIR_NAME: &str = "_snapshots";
 
+pub(crate) fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp_path = path_with_suffix(target, ".tmp");
+    if let Err(e) = fs::write(&tmp_path, bytes) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(SaveError::Io(e));
+    }
+    if let Err(e) = fs::rename(&tmp_path, target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(SaveError::Io(e));
+    }
+    Ok(())
+}
+
+pub(crate) fn atomic_copy(source: &Path, target: &Path) -> Result<()> {
+    let tmp_path = path_with_suffix(target, ".tmp");
+    if let Err(e) = fs::copy(source, &tmp_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(SaveError::Io(e));
+    }
+    if let Err(e) = fs::rename(&tmp_path, target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(SaveError::Io(e));
+    }
+    Ok(())
+}
+
+pub(crate) fn backup_once(target: &Path) -> Result<()> {
+    if !target.exists() {
+        return Ok(());
+    }
+    let bak_path = path_with_suffix(target, ".bak");
+    if !bak_path.exists() {
+        let tmp_path = path_with_suffix(&bak_path, ".tmp");
+        if let Err(e) = fs::copy(target, &tmp_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(SaveError::Io(e));
+        }
+        if let Err(e) = fs::rename(&tmp_path, &bak_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(SaveError::Io(e));
+        }
+    }
+    Ok(())
+}
+
 /// Create a new milestone snapshot of a save slot file.
+///
+/// # Errors
+///
+/// Returns an error when the source save is missing or the snapshot/metadata
+/// files cannot be written.
 pub fn create_snapshot(save_path: impl AsRef<Path>, label: &str) -> Result<SnapshotMeta> {
     let save_path = save_path.as_ref();
     if !save_path.exists() {
@@ -55,7 +111,7 @@ pub fn create_snapshot(save_path: impl AsRef<Path>, label: &str) -> Result<Snaps
     let snapshot_file_name = format!("{}.snap", id);
     let target_path = snapshots_dir.join(&snapshot_file_name);
 
-    fs::copy(save_path, &target_path)?;
+    atomic_copy(save_path, &target_path)?;
     let metadata = fs::metadata(&target_path)?;
 
     // Write a small companion metadata json (.meta.json)
@@ -64,13 +120,18 @@ pub fn create_snapshot(save_path: impl AsRef<Path>, label: &str) -> Result<Snaps
         timestamp_secs: now_secs,
         label: label.to_string(),
         slot_name,
-        file_path: target_path,
+        file_path: target_path.clone(),
         file_size: metadata.len(),
     };
 
     let meta_path = snapshots_dir.join(format!("{}.meta.json", id));
-    let meta_json = serde_json::to_string_pretty(&meta).unwrap_or_default();
-    fs::write(meta_path, meta_json)?;
+    let meta_json = serde_json::to_string_pretty(&meta).map_err(|e| {
+        SaveError::Corrupted(format!("snapshot metadata serialization failed: {e}"))
+    })?;
+    if let Err(e) = atomic_write(&meta_path, meta_json.as_bytes()) {
+        let _ = fs::remove_file(&target_path);
+        return Err(e);
+    }
 
     info!(
         id = %meta.id,
@@ -83,6 +144,10 @@ pub fn create_snapshot(save_path: impl AsRef<Path>, label: &str) -> Result<Snaps
 }
 
 /// List all snapshots available for the given save file.
+///
+/// # Errors
+///
+/// Returns an error when the snapshots directory cannot be read.
 pub fn list_snapshots(save_path: impl AsRef<Path>) -> Result<Vec<SnapshotMeta>> {
     let save_path = save_path.as_ref();
     let parent_dir = save_path.parent().unwrap_or_else(|| Path::new("."));
@@ -126,6 +191,10 @@ pub fn list_snapshots(save_path: impl AsRef<Path>) -> Result<Vec<SnapshotMeta>> 
 }
 
 /// Restore a milestone snapshot over a target save slot.
+///
+/// # Errors
+///
+/// Returns an error when the snapshot or target cannot be read or written.
 pub fn restore_snapshot(snapshot: &SnapshotMeta, target_save_path: impl AsRef<Path>) -> Result<()> {
     if !snapshot.file_path.exists() {
         error!(
@@ -139,7 +208,8 @@ pub fn restore_snapshot(snapshot: &SnapshotMeta, target_save_path: impl AsRef<Pa
     }
 
     let target = target_save_path.as_ref();
-    fs::copy(&snapshot.file_path, target)?;
+    backup_once(target)?;
+    atomic_copy(&snapshot.file_path, target)?;
     info!(
         id = %snapshot.id,
         target = %target.display(),
@@ -154,7 +224,8 @@ mod tests {
 
     #[test]
     fn test_snapshot_lifecycle() {
-        let temp_dir = std::env::temp_dir().join("fl_test_snapshots");
+        let temp_dir =
+            std::env::temp_dir().join(format!("fefw_snapshot_test_{}", std::process::id()));
         fs::create_dir_all(&temp_dir).unwrap();
         let save_path = temp_dir.join("Chapter_01");
         fs::write(&save_path, b"ORIGINAL_SAVE_PAYLOAD").unwrap();
@@ -173,6 +244,10 @@ mod tests {
         fs::write(&save_path, b"CORRUPTED_OVERWRITTEN_SAVE").unwrap();
         restore_snapshot(&meta, &save_path).expect("restore");
         assert_eq!(fs::read(&save_path).unwrap(), b"ORIGINAL_SAVE_PAYLOAD");
+        assert_eq!(
+            fs::read(path_with_suffix(&save_path, ".bak")).unwrap(),
+            b"CORRUPTED_OVERWRITTEN_SAVE"
+        );
 
         let _ = fs::remove_dir_all(temp_dir);
     }

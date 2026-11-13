@@ -25,6 +25,22 @@ pub fn splice(
     length: usize,
     insert: &[u8],
 ) -> Result<Vec<u8>> {
+    Ok(splice_with_tree(tree, payload, owner, at, length, insert)?.payload)
+}
+
+pub(crate) struct SpliceResult {
+    pub(crate) payload: Vec<u8>,
+    pub(crate) tree: SaveTree,
+}
+
+pub(crate) fn splice_with_tree(
+    tree: &SaveTree,
+    payload: &[u8],
+    owner: usize,
+    at: usize,
+    length: usize,
+    insert: &[u8],
+) -> Result<SpliceResult> {
     if owner >= tree.nodes.len() {
         return Err(SaveError::Corrupted(format!(
             "Splice owner index {} out of range ({})",
@@ -184,7 +200,10 @@ pub fn splice(
         "splice succeeded with verified AST read-back"
     );
 
-    Ok(new_payload)
+    Ok(SpliceResult {
+        payload: new_payload,
+        tree: check_tree,
+    })
 }
 
 /// Clones an object node from the payload and relocates all its internal relative pointers.

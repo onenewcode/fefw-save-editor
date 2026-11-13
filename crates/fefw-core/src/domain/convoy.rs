@@ -12,6 +12,7 @@ use super::unit::CarriedItem;
 use crate::error::{Result, SaveError};
 
 pub const CONVOY_CAPACITY: usize = 1329;
+const CONVOY_CAPACITY_U16: u16 = 1329;
 
 /// A single storage slot in the convoy warehouse.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,21 +137,33 @@ impl ConvoyAggregate {
 
     /// Serializes the entire convoy block content into binary bytes.
     pub fn serialize_body(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(3 + CONVOY_CAPACITY * 7);
+        Self::serialize_slots(&self.slots)
+    }
+
+    /// Serialize an arbitrary slot slice using the convoy block layout.
+    pub fn serialize_slots(slots: &[ConvoySlot]) -> Vec<u8> {
+        let slot_count = slots.len().min(CONVOY_CAPACITY);
+        let serialized_len: usize = slots
+            .iter()
+            .take(slot_count)
+            .map(ConvoySlot::serialized_len)
+            .sum();
+        let padding_len = (CONVOY_CAPACITY - slot_count) * 2;
+        let mut out = Vec::with_capacity(3 + serialized_len + padding_len);
         // Tag 1 + u16 count
         out.push(1);
         let mut count_bytes = [0u8; 2];
-        let count = CONVOY_CAPACITY as u16;
+        let count = CONVOY_CAPACITY_U16;
         write_u16_le(&mut count_bytes, count);
         out.extend_from_slice(&count_bytes);
 
-        for slot in self.slots.iter().take(CONVOY_CAPACITY) {
+        for slot in slots.iter().take(slot_count) {
             slot.write_to(&mut out);
         }
 
         // Pad with empty slots if below capacity
-        if self.slots.len() < CONVOY_CAPACITY {
-            out.resize(out.len() + (CONVOY_CAPACITY - self.slots.len()) * 2, 0);
+        if padding_len > 0 {
+            out.resize(out.len() + padding_len, 0);
         }
 
         out

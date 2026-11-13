@@ -14,22 +14,6 @@ use crate::ui::{
     BadgeVariant, ButtonSize, ButtonVariant, card_panel, ui_badge, ui_button, ui_number_input,
 };
 
-const MASTERY_NAMES: [&str; 13] = [
-    "Swords (剑)",
-    "Lances (枪)",
-    "Axes (斧)",
-    "Bows (弓)",
-    "Brawling (拳)",
-    "Reason (黑魔法)",
-    "Faith (白魔法)",
-    "Authority (指挥)",
-    "Heavy Armor (重装)",
-    "Riding (马术)",
-    "Flying (飞行)",
-    "Infantry (步兵)",
-    "Tactics (战术)",
-];
-
 /// Computes the rank letter and badge variant for a given EXP amount (0..=2560).
 fn mastery_rank(exp: u16) -> (&'static str, BadgeVariant) {
     match exp {
@@ -47,19 +31,57 @@ fn mastery_rank(exp: u16) -> (&'static str, BadgeVariant) {
     }
 }
 
-/// Renders the 13 weapon and movement masteries panel.
+/// Renders the 13 weapon and movement masteries panel for `unit_idx`.
 pub fn render_unit_masteries(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
-    selected_unit: Signal<usize>,
+    unit_idx: usize,
 ) -> impl IntoElement {
-    let exp_signals: Vec<Signal<u16>> = (0..13).map(|_| signal(0u16)).collect();
+    let initial_masteries: Vec<u16> = state.with(|s| {
+        let masteries = s
+            .save_file
+            .as_ref()
+            .and_then(|f| f.units().ok())
+            .and_then(|u| u.get(unit_idx).map(|unit| unit.masteries.clone()))
+            .unwrap_or_default();
+        (0..13)
+            .map(|i| masteries.get(i).map(|m| m.exp).unwrap_or(0))
+            .collect()
+    });
+
+    let exp_signals: Vec<Signal<u16>> = initial_masteries.into_iter().map(signal).collect();
+
+    let mastery_names = state.with(|s| {
+        [
+            s.t("masteries.swords"),
+            s.t("masteries.lances"),
+            s.t("masteries.axes"),
+            s.t("masteries.bows"),
+            s.t("masteries.brawling"),
+            s.t("masteries.reason"),
+            s.t("masteries.faith"),
+            s.t("masteries.authority"),
+            s.t("masteries.armor"),
+            s.t("masteries.riding"),
+            s.t("masteries.flying"),
+            s.t("masteries.infantry"),
+            s.t("masteries.tactics"),
+        ]
+    });
+
+    let (title_text, desc_text, max_all_text) = state.with(|s| {
+        (
+            s.t("units.masteries_title"),
+            s.t("units.masteries_desc"),
+            s.t("units.masteries_max_all"),
+        )
+    });
+
+    let all_exp_sigs = exp_signals.clone();
 
     card_panel(
-        "13 Weapon & Tactical Masteries",
-        Some(
-            "EXP ranges 0..2560. Thresholds: E (0) -> D (80) -> C (320) -> B (960) -> A (1600) -> S+ (2560).",
-        ),
+        title_text,
+        Some(desc_text),
         view()
             .flex_col()
             .gap(px(10.0))
@@ -67,9 +89,8 @@ pub fn render_unit_masteries(
                 view()
                     .flex_col()
                     .gap(px(6.0))
-                    .children(MASTERY_NAMES.iter().enumerate().map(|(entry_idx, name)| {
+                    .children(mastery_names.iter().enumerate().map(|(entry_idx, name)| {
                         let exp_sig = exp_signals[entry_idx];
-                        let rank = mastery_rank(exp_sig.get());
 
                         view()
                             .flex_row()
@@ -87,13 +108,16 @@ pub fn render_unit_masteries(
                                     .items_center()
                                     .gap(px(8.0))
                                     .child(
-                                        text(*name)
+                                        text(name.clone())
                                             .w(px(120.0))
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(colors::TEXT_PRIMARY),
                                     )
-                                    .child(ui_badge(rank.0, rank.1)),
+                                    .child(ui_badge(
+                                        move || mastery_rank(exp_sig.get()).0,
+                                        mastery_rank(exp_sig.get()).1,
+                                    )),
                             )
                             // Right Input & MAX Button
                             .child(
@@ -109,10 +133,10 @@ pub fn render_unit_masteries(
                                         None,
                                         Some("EXP"),
                                         move |new_exp: u16| {
-                                            let unit_i = selected_unit.get();
+                                            exp_sig.set(new_exp);
                                             state.with(|s| {
                                                 let cmd = SetUnitMasteryCommand::new(
-                                                    unit_i, entry_idx, new_exp,
+                                                    unit_idx, entry_idx, new_exp,
                                                 );
                                                 let _ = s.dispatch_command(Box::new(cmd));
                                                 status_text.set(s.status_message.clone());
@@ -124,11 +148,10 @@ pub fn render_unit_masteries(
                                         ButtonVariant::Secondary,
                                         ButtonSize::Sm,
                                         move || {
-                                            let unit_i = selected_unit.get();
                                             exp_sig.set(2560);
                                             state.with(|s| {
                                                 let cmd = SetUnitMasteryCommand::new(
-                                                    unit_i, entry_idx, 2560,
+                                                    unit_idx, entry_idx, 2560,
                                                 );
                                                 let _ = s.dispatch_command(Box::new(cmd));
                                                 status_text.set(s.status_message.clone());
@@ -138,35 +161,23 @@ pub fn render_unit_masteries(
                             )
                     })),
             )
-            // Footer batch max
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .pt(px(4.0))
-                    .child(ui_button(
-                        "Max All Masteries (2560 S+)",
-                        ButtonVariant::Primary,
-                        ButtonSize::Sm,
-                        move || {
-                            let unit_i = selected_unit.get();
-                            for sig in &exp_signals {
-                                sig.set(2560);
-                            }
-                            state.with(|s| {
-                                for i in 0..13 {
-                                    let cmd = SetUnitMasteryCommand::new(unit_i, i, 2560);
-                                    let _ = s.dispatch_command(Box::new(cmd));
-                                }
-                                status_text.set(Some((
-                                    "Maxed all 13 weapon masteries to 2560 S+.".to_string(),
-                                    false,
-                                )));
-                            });
-                        },
-                    )),
-            ),
+            // Footer: Max All Masteries
+            .child(view().flex_row().justify_end().pt(px(6.0)).child(ui_button(
+                max_all_text,
+                ButtonVariant::Primary,
+                ButtonSize::Sm,
+                move || {
+                    for sig in &all_exp_sigs {
+                        sig.set(2560);
+                    }
+                    state.with(|s| {
+                        for entry_idx in 0..13 {
+                            let cmd = SetUnitMasteryCommand::new(unit_idx, entry_idx, 2560);
+                            let _ = s.dispatch_command(Box::new(cmd));
+                        }
+                        status_text.set(s.status_message.clone());
+                    });
+                },
+            ))),
     )
 }

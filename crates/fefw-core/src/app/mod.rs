@@ -8,10 +8,11 @@ pub mod search;
 
 pub use batch::{BatchPropagator, SlotMatrixRow};
 pub use commands::{
-    Command, MaxAllConvoyCommand, RepairConvoyCommand, ReplaceConvoySlotCommand,
-    SetConvoySlotQtyCommand, SetFlagCommand, SetGameSettingsCommand, SetGoldCommand,
-    SetUnitClassCommand, SetUnitHpCommand, SetUnitLevelExpCommand, SetUnitMasteryCommand,
-    SetUnitStatsCommand,
+    BatchSetSupportPointsCommand, BatchUnlockSupportConversationsCommand, Command,
+    MaxAllConvoyCommand, RepairConvoyCommand, ReplaceConvoySlotCommand, SetConvoySlotQtyCommand,
+    SetFlagCommand, SetGameSettingsCommand, SetGoldCommand, SetKarmaCommand, SetRenownCommand,
+    SetSupportPairPointsCommand, SetUnitClassCommand, SetUnitHpCommand, SetUnitLevelExpCommand,
+    SetUnitMasteryCommand, SetUnitStatsCommand,
 };
 pub use diff::{DiffEntry, SaveDiff};
 pub use memento::UndoRedoManager;

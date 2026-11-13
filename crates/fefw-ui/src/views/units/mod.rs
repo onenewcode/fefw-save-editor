@@ -40,31 +40,41 @@ pub fn units_pane(
             selected_unit,
             search_text,
         ))
-        // 2. Right Detail: Inspector Scroll Area (flex-1)
+        // 2. Right Detail: Dynamic Inspector Scroll Area (flex-1)
+        .child(scroll().flex_1().gap(px(12.0)).child(dynamic(move || {
+            let idx = selected_unit.get();
+            render_unit_inspector(state, status_text, idx)
+        })))
+}
+
+fn render_unit_inspector(
+    state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    unit_idx: usize,
+) -> impl IntoElement {
+    view()
+        .flex_col()
+        .gap(px(12.0))
+        .w_full()
+        // A. Top Overview Strip
+        .child(render_unit_overview(state, status_text, unit_idx))
+        // B. Core Data Split: Left 9 Stats, Right 13 Masteries
         .child(
-            scroll()
-                .flex_1()
+            view()
+                .flex_row()
+                .w_full()
                 .gap(px(12.0))
-                // A. Top Overview Strip
-                .child(render_unit_overview(state, status_text, selected_unit))
-                // B. Core Data Split: Left 9 Stats, Right 13 Masteries
                 .child(
                     view()
-                        .flex_row()
-                        .w_full()
-                        .gap(px(12.0))
-                        .child(view().flex_1().child(render_unit_stats(
-                            state,
-                            status_text,
-                            selected_unit,
-                        )))
-                        .child(view().flex_1().child(render_unit_masteries(
-                            state,
-                            status_text,
-                            selected_unit,
-                        ))),
+                        .flex_1()
+                        .child(render_unit_stats(state, status_text, unit_idx)),
                 )
-                // C. Bottom Equipment & Inventory
-                .child(render_unit_inventory(state, status_text, selected_unit)),
+                .child(
+                    view()
+                        .flex_1()
+                        .child(render_unit_masteries(state, status_text, unit_idx)),
+                ),
         )
+        // C. Bottom Equipment & Inventory
+        .child(render_unit_inventory(state, status_text, unit_idx))
 }

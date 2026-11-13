@@ -15,21 +15,24 @@ use crate::ui::{ButtonSize, ButtonVariant, ui_button};
 /// Column specification for DataTable.
 #[derive(Debug, Clone)]
 pub struct TableColumnDef {
-    pub title: &'static str,
+    pub title: String,
     /// Explicit width in pixels. If None, column expands via `flex_1()`.
     pub width: Option<f32>,
 }
 
 impl TableColumnDef {
-    pub const fn fixed(title: &'static str, width: f32) -> Self {
+    pub fn fixed(title: impl Into<String>, width: f32) -> Self {
         Self {
-            title,
+            title: title.into(),
             width: Some(width),
         }
     }
 
-    pub const fn flex(title: &'static str) -> Self {
-        Self { title, width: None }
+    pub fn flex(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            width: None,
+        }
     }
 }
 
@@ -71,7 +74,7 @@ pub fn ui_data_table<T: 'static>(props: DataTableProps<T>) -> impl IntoElement {
         .gap(px(8.0));
 
     for col in &props.columns {
-        let label = text(col.title)
+        let label = text(col.title.clone())
             .text_xs()
             .font_weight(FontWeight::BOLD)
             .text_color(colors::TEXT_MUTED);
@@ -152,7 +155,7 @@ pub fn ui_data_table<T: 'static>(props: DataTableProps<T>) -> impl IntoElement {
             .rounded_sm()
             .border(px(1.0))
             .border_color(if is_selected {
-                colors::BORDER_FOCUS
+                colors::BG_BTN_PRIMARY_HOVER
             } else {
                 colors::BORDER_DEFAULT
             })

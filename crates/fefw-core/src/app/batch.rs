@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::domain::SaveFile;
-use crate::domain::economy::{EconomyAggregate, GameSettings};
+use crate::domain::economy::GameSettings;
 use crate::domain::unit::UnitAggregate;
 use crate::error::{Result, SaveError};
 
@@ -26,23 +26,14 @@ pub struct SlotMatrixRow {
 
 impl SlotMatrixRow {
     pub fn from_save(slot_name: &str, save: &SaveFile) -> Self {
-        let eco = save.economy().ok().flatten().unwrap_or(EconomyAggregate {
-            user_data_start: 0,
-            gold: 0,
-            renown: 0,
-            karma_shards: 0,
-        });
-        let st = save.settings().unwrap_or(GameSettings {
-            playthrough: 1,
-            difficulty: 0,
-            mode: 0,
-        });
+        let eco = save.economy().ok().flatten().unwrap_or_default();
+        let st = save.settings().unwrap_or_default();
         let units = save.units().unwrap_or_default();
 
         Self {
             slot_name: slot_name.to_string(),
             path: save
-                .container
+                .container()
                 .path
                 .as_ref()
                 .map(|p| p.display().to_string())
@@ -64,10 +55,8 @@ pub struct BatchPropagator;
 impl BatchPropagator {
     /// Sync gold across multiple save files in-place.
     pub fn sync_gold(targets: &mut [&mut SaveFile], gold: u32) -> Result<()> {
-        for save in targets.iter_mut() {
-            if let Some(mut eco) = save.economy()? {
-                eco.write_gold_in_place(&mut save.container.payload, gold);
-            }
+        for save in targets {
+            save.set_gold(gold)?;
         }
         Ok(())
     }
@@ -79,21 +68,17 @@ impl BatchPropagator {
         renown: u32,
         karma_shards: u32,
     ) -> Result<()> {
-        for save in targets.iter_mut() {
-            if let Some(mut eco) = save.economy()? {
-                eco.write_gold_in_place(&mut save.container.payload, gold);
-                eco.write_currencies_in_place(&mut save.container.payload, renown, karma_shards);
-            }
+        for save in targets {
+            save.set_gold(gold)?;
+            save.set_currencies(renown, karma_shards)?;
         }
         Ok(())
     }
 
     /// Sync campaign difficulty and mode across multiple save files in-place.
     pub fn sync_settings(targets: &mut [&mut SaveFile], settings: GameSettings) -> Result<()> {
-        for save in targets.iter_mut() {
-            if let Some(header) = save.block_table.get("Header") {
-                settings.write_to_header(&mut save.container.payload[header.start..header.end]);
-            }
+        for save in targets {
+            save.set_settings(settings)?;
         }
         Ok(())
     }
@@ -113,7 +98,8 @@ impl BatchPropagator {
         Ok(updated)
     }
 
-    /// Copy a unit build from a source unit into target saves at given index.
+    /// Copy a unit build (identity, class, stats, level/EXP, HP, and masteries)
+    /// from a source unit into target saves at the given index.
     pub fn sync_unit(
         source_unit: &UnitAggregate,
         targets: &mut [&mut SaveFile],
@@ -121,7 +107,7 @@ impl BatchPropagator {
     ) -> Result<()> {
         let preset = crate::domain::preset::UnitPreset::from_unit(source_unit, "BatchSync", "Sync");
         for target in targets.iter_mut() {
-            let _ = preset.apply(target, target_unit_idx);
+            preset.apply(target, target_unit_idx)?;
         }
         Ok(())
     }
@@ -159,5 +145,11 @@ mod tests {
 
         assert_eq!(targets[0].economy().unwrap().unwrap().gold, 777_777);
         assert_eq!(targets[1].economy().unwrap().unwrap().gold, 777_777);
+
+        assert_eq!(save1.set_gold(500).expect("set gold"), 777_777);
+        let mut settings_target = [&mut save1];
+        assert!(
+            BatchPropagator::sync_settings(&mut settings_target, GameSettings::default()).is_err()
+        );
     }
 }

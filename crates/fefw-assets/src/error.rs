@@ -7,14 +7,8 @@ pub enum AssetError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("YAML serialization error: {0}")]
-    Yaml(#[from] serde_yaml::Error),
-
-    #[error("JSON serialization error: {0}")]
-    Json(#[from] serde_json::Error),
-
-    #[error("Locale '{0}' not registered")]
-    LocaleNotFound(String),
+    #[error("Catalog or language asset not found: {0}")]
+    CatalogNotFound(String),
 
     #[error("Corrupted asset: {0}")]
     Corrupted(String),

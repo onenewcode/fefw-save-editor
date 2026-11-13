@@ -23,22 +23,39 @@ pub enum DialogVariant {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(dead_code)]
 pub struct ConfirmDialogProps {
-    pub title: &'static str,
-    pub message: &'static str,
+    pub title: String,
+    pub message: String,
     pub variant: DialogVariant,
-    pub confirm_text: &'static str,
-    pub cancel_text: &'static str,
+    pub confirm_text: String,
+    pub cancel_text: String,
 }
 
 impl Default for ConfirmDialogProps {
     fn default() -> Self {
         Self {
-            title: "Confirm Action",
-            message: "Are you sure you want to proceed?",
+            title: "Confirm Action".to_string(),
+            message: "Are you sure you want to proceed?".to_string(),
             variant: DialogVariant::Warning,
-            confirm_text: "Confirm",
-            cancel_text: "Cancel",
+            confirm_text: "Confirm".to_string(),
+            cancel_text: "Cancel".to_string(),
         }
+    }
+}
+
+/// Trait allowing either static props or dynamic closures for confirmation dialogs.
+pub trait ConfirmDialogPropsProvider: 'static {
+    fn get_props(&self) -> ConfirmDialogProps;
+}
+
+impl ConfirmDialogPropsProvider for ConfirmDialogProps {
+    fn get_props(&self) -> ConfirmDialogProps {
+        self.clone()
+    }
+}
+
+impl<F: Fn() -> ConfirmDialogProps + 'static> ConfirmDialogPropsProvider for F {
+    fn get_props(&self) -> ConfirmDialogProps {
+        self()
     }
 }
 
@@ -46,22 +63,25 @@ impl Default for ConfirmDialogProps {
 #[allow(dead_code)]
 pub fn confirm_dialog(
     is_open: Signal<bool>,
-    props: ConfirmDialogProps,
+    props: impl ConfirmDialogPropsProvider,
     on_confirm: impl Fn() + 'static,
     on_cancel: impl Fn() + 'static,
 ) -> impl IntoElement {
     let confirm_cb = std::rc::Rc::new(on_confirm);
     let cancel_cb = std::rc::Rc::new(on_cancel);
+    let provider = std::rc::Rc::new(props);
 
-    let (badge_label, badge_variant, primary_btn_variant) = match props.variant {
-        DialogVariant::Danger => ("DANGER", BadgeVariant::Danger, ButtonVariant::Danger),
-        DialogVariant::Warning => ("WARNING", BadgeVariant::Warning, ButtonVariant::Primary),
-        DialogVariant::Info => ("CONFIRM", BadgeVariant::Info, ButtonVariant::Primary),
-    };
-
-    when(
-        move || is_open.get(),
+    when(move || is_open.get(), {
+        let provider = provider.clone();
         move || {
+            let props = provider.get_props();
+            let (badge_label, badge_variant, primary_btn_variant) = match props.variant {
+                DialogVariant::Danger => ("DANGER", BadgeVariant::Danger, ButtonVariant::Danger),
+                DialogVariant::Warning => {
+                    ("WARNING", BadgeVariant::Warning, ButtonVariant::Primary)
+                }
+                DialogVariant::Info => ("CONFIRM", BadgeVariant::Info, ButtonVariant::Primary),
+            };
             let cancel_action = {
                 let cb = cancel_cb.clone();
                 move || {
@@ -112,7 +132,7 @@ pub fn confirm_dialog(
                                         .items_center()
                                         .gap(px(8.0))
                                         .child(
-                                            text(props.title)
+                                            text(props.title.clone())
                                                 .text_base()
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(colors::TEXT_HEADING),
@@ -128,7 +148,7 @@ pub fn confirm_dialog(
                         )
                         // Body: Message description
                         .child(
-                            text(props.message)
+                            text(props.message.clone())
                                 .text_sm()
                                 .text_color(colors::TEXT_SECONDARY),
                         )
@@ -140,19 +160,19 @@ pub fn confirm_dialog(
                                 .justify_end()
                                 .gap(px(8.0))
                                 .child(ui_button(
-                                    props.cancel_text,
+                                    props.cancel_text.clone(),
                                     ButtonVariant::Secondary,
                                     ButtonSize::Md,
                                     cancel_action,
                                 ))
                                 .child(ui_button(
-                                    props.confirm_text,
+                                    props.confirm_text.clone(),
                                     primary_btn_variant,
                                     ButtonSize::Md,
                                     confirm_action,
                                 )),
                         ),
                 )
-        },
-    )
+        }
+    })
 }

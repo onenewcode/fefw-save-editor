@@ -1,22 +1,20 @@
 //! FEFW Game Data Extractor & Dual-Pipeline Archive Generator CLI.
-//!
-//! Capabilities:
-//! - Directly extract message strings and entity databases from Nintendo Switch RomFS dumps (`Msg/<lang>/*.msbt.zst` and `GameData/*.bin`)
-//! - Auto-discover all language packs bundled within the resource image (JPja, USen, EUen, CNzh, TWzh, FRfr, etc.)
-//! - Compile zero-copy `catalog.rkyv` binary archives AND/OR human-readable `.yml` files
-//! - Support targeting specific language(s) (`--lang`), custom destination directories (`--out`), and configurable formats (`--format`)
 
+mod diagnostics;
 mod export;
 mod msbt;
 mod romfs;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, btree_map::Entry};
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use diagnostics::{ExtractionReport, preview, sample_debug};
 use export::{DualCatalogExporter, ExportFormat, LanguageCatalogBundle, LocalizedEntity};
 use fefw_core::Result;
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
+
+const STAGE: &str = "catalog";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -58,172 +56,392 @@ fn main() -> Result<()> {
         )
         .init();
 
-    let cli = Cli::parse();
-    debug!(command = ?cli.command, "executing extractor command");
-
-    match cli.command {
+    match Cli::parse().command {
         Commands::Extract {
             rom,
             out,
             lang,
             format,
-        } => {
-            let out =
-                out.unwrap_or_else(|| PathBuf::from("crates").join("fefw-assets").join("data"));
-            info!(rom = ?rom, out = ?out, ?format, "scanning RomFS dump");
-            let extractor = romfs::RomFsExtractor::new(&rom);
+        } => run_extract(rom, out, lang, format),
+    }
+}
 
-            let mut languages = extractor.discover_languages();
-            if languages.is_empty() {
-                warn!(rom = ?rom, "no language message directories found in RomFS Msg folder");
-                return Ok(());
+fn run_extract(
+    rom: PathBuf,
+    out: Option<PathBuf>,
+    lang: Option<String>,
+    format: ExportFormat,
+) -> Result<()> {
+    let mut report = ExtractionReport::default();
+    let result = extract(&rom, out, lang, format, &mut report);
+    if let Err(error) = result.as_ref() {
+        report.fatal(
+            STAGE,
+            "extraction_aborted",
+            "no further catalogs were exported",
+            format!("rom={}, error={error}", rom.display()),
+        );
+        error!(rom = %rom.display(), error = %error, "RomFS extraction failed");
+    }
+    report.log_summary();
+    result?;
+    info!("RomFS extraction completed successfully");
+    Ok(())
+}
+
+fn extract(
+    rom: &PathBuf,
+    out: Option<PathBuf>,
+    lang: Option<String>,
+    format: ExportFormat,
+    report: &mut ExtractionReport,
+) -> Result<()> {
+    let out = match out {
+        Some(out) => out,
+        None => {
+            let default = PathBuf::from("crates").join("fefw-assets").join("data");
+            info!(
+                path = %default.display(),
+                "using the default output directory"
+            );
+            default
+        }
+    };
+    info!(rom = %rom.display(), out = %out.display(), ?format, "scanning RomFS dump");
+    let mut extractor = romfs::RomFsExtractor::new(rom, report);
+
+    let mut languages = extractor.discover_languages(report);
+    if languages.is_empty() {
+        report.fatal(
+            STAGE,
+            "no_language_directories",
+            "no catalogs were exported",
+            format!(
+                "rom={}, msg={}",
+                rom.display(),
+                extractor.rom_root.join("Msg").display()
+            ),
+        );
+        warn!(rom = %rom.display(), "no language message directories found in RomFS Msg folder");
+        return Ok(());
+    }
+
+    if let Some(target_lang) = &lang {
+        let before = languages.len();
+        languages.retain(|(code, path)| {
+            let keep = code == target_lang || code.eq_ignore_ascii_case(target_lang);
+            if !keep {
+                report.ignored(
+                    STAGE,
+                    "language_filtered",
+                    "skipping language pack",
+                    format!(
+                        "language={code}, path={}, requested={target_lang}",
+                        path.display()
+                    ),
+                );
             }
+            keep
+        });
+        if languages.is_empty() {
+            report.fatal(
+                STAGE,
+                "language_not_found",
+                "no catalogs were exported",
+                format!(
+                    "rom={}, requested={target_lang}, available={before}",
+                    rom.display()
+                ),
+            );
+            warn!(
+                target = %target_lang,
+                "specified language not found in RomFS Msg directories"
+            );
+            return Ok(());
+        }
+        info!(
+            requested = %target_lang,
+            remaining = languages.len(),
+            skipped = before - languages.len(),
+            "applied language filter"
+        );
+    }
 
-            if let Some(ref target_lang) = lang {
-                languages.retain(|(code, _)| {
-                    code == target_lang || code.eq_ignore_ascii_case(target_lang)
-                });
-                if languages.is_empty() {
-                    warn!(
-                        target = %target_lang,
-                        "specified language not found in RomFS Msg directories"
-                    );
-                    return Ok(());
+    info!(count = languages.len(), "target language pack(s)");
+    for (code, dir) in &languages {
+        info!(language = %code, path = %dir.display(), "registered language pack");
+    }
+
+    let ja_reverse = build_ja_reverse(&extractor, report);
+    let mut gamedata_strings = extractor.extract_gamedata_strings(report);
+    let mut extra_canonical = Vec::new();
+    let mut unclassified = Vec::new();
+    for value in &gamedata_strings {
+        let canonical = value
+            .strip_prefix("MPID_")
+            .map(|rest| format!("PID_{rest}"))
+            .or_else(|| {
+                value
+                    .strip_prefix("MIID_")
+                    .map(|rest| format!("IID_{rest}"))
+            })
+            .or_else(|| {
+                value
+                    .strip_prefix("MJID_")
+                    .map(|rest| format!("JID_{rest}"))
+            })
+            .or_else(|| {
+                value
+                    .strip_prefix("MSID_")
+                    .map(|rest| format!("SID_{rest}"))
+            });
+        match canonical {
+            Some(canonical) => extra_canonical.push(canonical),
+            None if !is_known_entity_id(value) => unclassified.push(value.clone()),
+            None => {}
+        }
+    }
+    if !unclassified.is_empty() {
+        report.ignored(
+            STAGE,
+            "unclassified_identifier",
+            "exporting the identifier as a flag",
+            format!(
+                "count={}, examples={}",
+                unclassified.len(),
+                sample_debug(&unclassified)
+            ),
+        );
+    }
+    let canonical_count = extra_canonical.len();
+    gamedata_strings.extend(extra_canonical);
+    info!(
+        identifiers = gamedata_strings.len(),
+        canonical_aliases = canonical_count,
+        "extracted identifiers and canonical aliases from GameData/"
+    );
+
+    report.ignored(
+        STAGE,
+        "native_item_table_unavailable",
+        "using name-based item classification from fefw-assets",
+        "origin/main does not include GameData/Item.bin decoding",
+    );
+
+    for (lang_code, lang_dir) in &languages {
+        info!(language = %lang_code, "processing language pack");
+        let messages = extractor.load_language_messages(lang_dir, report);
+        info!(
+            language = %lang_code,
+            count = messages.len(),
+            "loaded localized text messages from MSBT files"
+        );
+
+        let mut items = BTreeMap::new();
+        let mut jobs = BTreeMap::new();
+        let mut skills = BTreeMap::new();
+        let mut units = BTreeMap::new();
+        let mut flags = BTreeMap::new();
+        let mut missing_names = Vec::new();
+        let mut hash_collisions = Vec::new();
+        let mut table_counts: HashMap<&'static str, usize> = HashMap::new();
+
+        for identifier in &gamedata_strings {
+            let hash = fefw_core::infra::hash::id_hash(identifier);
+            let hex_hash = format!("{hash:08x}");
+            let mut candidates = vec![identifier.clone()];
+            for (prefix, message_prefix) in [
+                ("IID_", "MIID_"),
+                ("SID_", "MSID_"),
+                ("PID_", "MPID_"),
+                ("JID_", "MJID_"),
+            ] {
+                if let Some(rest) = identifier.strip_prefix(prefix) {
+                    candidates.push(format!("{message_prefix}{rest}"));
+                    candidates.push(format!("M_{rest}"));
+                    candidates.push(rest.to_string());
+                    if let Some(message_key) = ja_reverse.get(rest) {
+                        candidates.push(message_key.clone());
+                    }
+                    break;
                 }
             }
-
-            info!(count = languages.len(), "target language pack(s)");
-            for (code, dir) in &languages {
-                info!(language = %code, path = ?dir, "registered language pack");
+            if let Some(message_key) = ja_reverse.get(identifier.as_str()) {
+                candidates.push(message_key.clone());
             }
-
-            // Build reverse message lookup from Japanese baseline for mapping translated IDs
-            let ja_dir = extractor.find_msg_dir("ja");
-            let ja_reverse: HashMap<String, String> = if let Some(ref p) = ja_dir {
-                extractor
-                    .load_language_messages(p)
-                    .into_iter()
-                    .filter(|(k, _)| {
-                        k.starts_with("MIID_")
-                            || k.starts_with("MPID_")
-                            || k.starts_with("MJID_")
-                            || k.starts_with("MSID_")
-                    })
-                    .map(|(k, v)| (v, k))
-                    .collect()
-            } else {
-                HashMap::new()
+            let matched = candidates
+                .iter()
+                .find_map(|candidate| messages.get(candidate));
+            let localized_name = match matched {
+                Some(name) => name.clone(),
+                None => {
+                    report.fallback(
+                        STAGE,
+                        "missing_localized_name",
+                        "using the raw identifier as the display name",
+                        format!(
+                            "language={lang_code}, id={}, hash={hex_hash}, candidates={}",
+                            preview(identifier),
+                            sample_debug(&candidates)
+                        ),
+                    );
+                    missing_names.push(identifier.clone());
+                    identifier.clone()
+                }
             };
 
-            let mut gamedata_strings = extractor.extract_gamedata_strings();
-            // Augment canonical ID variants: GameData MPID_xxx -> Save File PID_xxx
-            let mut extra_canonical = Vec::new();
-            for s in &gamedata_strings {
-                if let Some(rest) = s.strip_prefix("MPID_") {
-                    extra_canonical.push(format!("PID_{rest}"));
-                } else if let Some(rest) = s.strip_prefix("MIID_") {
-                    extra_canonical.push(format!("IID_{rest}"));
-                } else if let Some(rest) = s.strip_prefix("MJID_") {
-                    extra_canonical.push(format!("JID_{rest}"));
-                } else if let Some(rest) = s.strip_prefix("MSID_") {
-                    extra_canonical.push(format!("SID_{rest}"));
-                }
-            }
-            gamedata_strings.extend(extra_canonical);
+            let (table, kind) = if identifier.starts_with("IID_") || identifier.starts_with("MIID_")
+            {
+                ("items", None)
+            } else if identifier.starts_with("JID_") || identifier.starts_with("MJID_") {
+                ("jobs", None)
+            } else if identifier.starts_with("SID_") || identifier.starts_with("MSID_") {
+                ("skills", None)
+            } else if identifier.starts_with("PID_") || identifier.starts_with("MPID_") {
+                ("units", Some("char".to_string()))
+            } else {
+                ("flags", None)
+            };
+            *table_counts.entry(table).or_default() += 1;
 
-            info!(
-                count = gamedata_strings.len(),
-                "extracted identifiers and canonical aliases from GameData/"
-            );
-
-            // Extract each discovered language natively from MSBT resource files
-            for (lang_code, lang_dir) in &languages {
-                info!(language = %lang_code, "processing language pack");
-                let messages = extractor.load_language_messages(lang_dir);
-                info!(
-                    language = %lang_code,
-                    count = messages.len(),
-                    "loaded localized text messages from MSBT files"
-                );
-
-                let mut items = BTreeMap::new();
-                let mut jobs = BTreeMap::new();
-                let mut skills = BTreeMap::new();
-                let mut units = BTreeMap::new();
-                let mut flags = BTreeMap::new();
-
-                for s in &gamedata_strings {
-                    let hash_32 = fefw_core::infra::hash::id_hash(s);
-                    let hex_hash = format!("{:08x}", hash_32);
-                    let mut candidates = vec![s.clone()];
-
-                    for (prefix, m_prefix) in [
-                        ("IID_", "MIID_"),
-                        ("SID_", "MSID_"),
-                        ("PID_", "MPID_"),
-                        ("JID_", "MJID_"),
-                    ] {
-                        if let Some(rest) = s.strip_prefix(prefix) {
-                            candidates.push(format!("{m_prefix}{rest}"));
-                            candidates.push(format!("M_{rest}"));
-                            candidates.push(rest.to_string());
-                            if let Some(m_key) = ja_reverse.get(rest) {
-                                candidates.push(m_key.clone());
-                            }
-                            break;
-                        }
-                    }
-
-                    if let Some(m_key) = ja_reverse.get(s.as_str()) {
-                        candidates.push(m_key.clone());
-                    }
-
-                    let localized_name = candidates
-                        .iter()
-                        .find_map(|c| messages.get(c))
-                        .cloned()
-                        .unwrap_or_else(|| s.clone());
-
-                    let (target_map, kind) = match () {
-                        _ if s.starts_with("IID_") || s.starts_with("MIID_") => (&mut items, None),
-                        _ if s.starts_with("JID_") || s.starts_with("MJID_") => (&mut jobs, None),
-                        _ if s.starts_with("SID_") || s.starts_with("MSID_") => (&mut skills, None),
-                        _ if s.starts_with("PID_") || s.starts_with("MPID_") => {
-                            (&mut units, Some("char".to_string()))
-                        }
-                        _ => (&mut flags, None),
-                    };
-
-                    target_map.insert(
-                        hex_hash,
-                        LocalizedEntity {
-                            name: localized_name,
-                            id_tag: Some(s.clone()),
-                            kind,
-                        },
-                    );
-                }
-
-                let empty_supports = BTreeMap::new();
-                let bundle = LanguageCatalogBundle {
-                    items: &items,
-                    jobs: &jobs,
-                    skills: &skills,
-                    units: &units,
-                    flags: &flags,
-                    support_chars: &empty_supports,
+            let (target_map, table): (&mut BTreeMap<String, LocalizedEntity>, &'static str) =
+                match table {
+                    "items" => (&mut items, "items"),
+                    "jobs" => (&mut jobs, "jobs"),
+                    "skills" => (&mut skills, "skills"),
+                    "units" => (&mut units, "units"),
+                    _ => (&mut flags, "flags"),
                 };
-                DualCatalogExporter::export_language_bundle(&out, lang_code, &bundle, format)?;
-                info!(
-                    language = %lang_code,
-                    ?format,
-                    "exported language catalog"
-                );
+            match target_map.entry(hex_hash.clone()) {
+                Entry::Vacant(entry) => {
+                    entry.insert(LocalizedEntity {
+                        name: localized_name,
+                        id_tag: Some(identifier.clone()),
+                        kind,
+                    });
+                }
+                Entry::Occupied(entry) => {
+                    report.ignored(
+                        STAGE,
+                        "hash_collision",
+                        "keeping the first catalog entry",
+                        format!(
+                            "language={lang_code}, table={table}, hash={hex_hash}, kept={}, ignored={}",
+                            preview(entry.get().id_tag.as_deref().unwrap_or("")),
+                            preview(identifier)
+                        ),
+                    );
+                    hash_collisions.push(identifier.clone());
+                }
             }
-
-            info!("RomFS extraction completed successfully");
         }
+
+        if !missing_names.is_empty() {
+            report.fallback(
+                STAGE,
+                "missing_localized_names",
+                "raw identifiers were used as display names; see per-field diagnostics",
+                format!(
+                    "language={lang_code}, count={}, examples={}",
+                    missing_names.len(),
+                    sample_debug(&missing_names)
+                ),
+            );
+        }
+        if !hash_collisions.is_empty() {
+            report.ignored(
+                STAGE,
+                "hash_collisions",
+                "duplicate catalog keys were skipped",
+                format!(
+                    "language={lang_code}, count={}, examples={}",
+                    hash_collisions.len(),
+                    sample_debug(&hash_collisions)
+                ),
+            );
+        }
+
+        let support_chars = BTreeMap::new();
+        let bundle = LanguageCatalogBundle {
+            items: &items,
+            jobs: &jobs,
+            skills: &skills,
+            units: &units,
+            flags: &flags,
+            support_chars: &support_chars,
+        };
+        DualCatalogExporter::export_language_bundle(&out, lang_code, &bundle, format, report)?;
+        info!(
+            language = %lang_code,
+            ?format,
+            items = items.len(),
+            jobs = jobs.len(),
+            skills = skills.len(),
+            units = units.len(),
+            flags = flags.len(),
+            "exported language catalog"
+        );
+        debug!(
+            language = %lang_code,
+            table_counts = ?table_counts,
+            "classified GameData identifiers"
+        );
     }
 
     Ok(())
+}
+
+fn build_ja_reverse(
+    extractor: &romfs::RomFsExtractor,
+    report: &mut ExtractionReport,
+) -> HashMap<String, String> {
+    let Some(path) = extractor.find_msg_dir("ja") else {
+        report.fallback(
+            STAGE,
+            "missing_ja_baseline",
+            "continuing without Japanese identifier aliases",
+            format!("msg={}", extractor.rom_root.join("Msg").display()),
+        );
+        return HashMap::new();
+    };
+    let messages = extractor.load_language_messages(&path, report);
+    let mut pairs: Vec<(String, String)> = messages
+        .into_iter()
+        .filter(|(key, _)| {
+            key.starts_with("MIID_")
+                || key.starts_with("MPID_")
+                || key.starts_with("MJID_")
+                || key.starts_with("MSID_")
+        })
+        .collect();
+    pairs.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut reverse = HashMap::with_capacity(pairs.len());
+    let mut duplicates = Vec::new();
+    for (key, value) in pairs {
+        if reverse.insert(value.clone(), key.clone()).is_some() {
+            report.ignored(
+                STAGE,
+                "duplicate_ja_message_value",
+                "keeping the first Japanese identifier alias",
+                format!("label={}, value={}", preview(&key), preview(&value)),
+            );
+            duplicates.push(key);
+        }
+    }
+    if !duplicates.is_empty() {
+        info!(
+            count = duplicates.len(),
+            examples = %sample_debug(&duplicates),
+            "deduplicated Japanese identifier aliases"
+        );
+    }
+    reverse
+}
+
+fn is_known_entity_id(value: &str) -> bool {
+    [
+        "IID_", "MIID_", "JID_", "MJID_", "SID_", "MSID_", "PID_", "MPID_",
+    ]
+    .iter()
+    .any(|prefix| value.starts_with(prefix))
 }

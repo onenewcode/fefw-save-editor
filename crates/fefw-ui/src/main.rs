@@ -14,6 +14,7 @@ use nsh_platform_linux::{AppOptions, AppSource, Root, run_app};
 
 mod app;
 mod components;
+pub mod i18n;
 mod state;
 mod theme;
 mod ui;

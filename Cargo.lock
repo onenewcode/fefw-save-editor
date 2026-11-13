@@ -1280,8 +1280,6 @@ version = "0.1.0"
 dependencies = [
  "rkyv",
  "serde",
- "serde_json",
- "serde_yaml",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -1340,6 +1338,8 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "serde_yaml",
+ "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
 ]

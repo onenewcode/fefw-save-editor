@@ -33,30 +33,112 @@ impl SetGoldCommand {
 
 impl Command for SetGoldCommand {
     fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
-        let mut eco = match save.economy()? {
-            Some(e) => e,
-            None => return Err(SaveError::BlockNotFound("GameUserData".to_string())),
-        };
+        let old_gold = save.set_gold(self.new_gold)?;
         if self.old_gold.is_none() {
-            self.old_gold = Some(eco.gold);
+            self.old_gold = Some(old_gold);
         }
-        eco.write_gold_in_place(&mut save.container.payload, self.new_gold);
         Ok(())
     }
 
     fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
         if let Some(old) = self.old_gold {
-            let mut eco = match save.economy()? {
-                Some(e) => e,
-                None => return Err(SaveError::BlockNotFound("GameUserData".to_string())),
-            };
-            eco.write_gold_in_place(&mut save.container.payload, old);
+            save.set_gold(old)?;
         }
         Ok(())
     }
 
     fn describe(&self) -> String {
         format!("Set Gold to {}", self.new_gold)
+    }
+}
+
+/// Command to mutate player renown.
+#[derive(Debug, Clone)]
+pub struct SetRenownCommand {
+    pub new_renown: u32,
+    pub old_renown: Option<u32>,
+}
+
+impl SetRenownCommand {
+    pub fn new(new_renown: u32) -> Self {
+        Self {
+            new_renown,
+            old_renown: None,
+        }
+    }
+}
+
+impl Command for SetRenownCommand {
+    fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
+        let mut eco = match save.economy()? {
+            Some(e) => e,
+            None => return Err(SaveError::BlockNotFound("GameUserData".to_string())),
+        };
+        if self.old_renown.is_none() {
+            self.old_renown = Some(eco.renown);
+        }
+        eco.write_renown_in_place(&mut save.container.payload, self.new_renown);
+        Ok(())
+    }
+
+    fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
+        if let Some(old) = self.old_renown {
+            let mut eco = match save.economy()? {
+                Some(e) => e,
+                None => return Err(SaveError::BlockNotFound("GameUserData".to_string())),
+            };
+            eco.write_renown_in_place(&mut save.container.payload, old);
+        }
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        format!("Set Renown to {}", self.new_renown)
+    }
+}
+
+/// Command to mutate player karma shards.
+#[derive(Debug, Clone)]
+pub struct SetKarmaCommand {
+    pub new_karma: u32,
+    pub old_karma: Option<u32>,
+}
+
+impl SetKarmaCommand {
+    pub fn new(new_karma: u32) -> Self {
+        Self {
+            new_karma,
+            old_karma: None,
+        }
+    }
+}
+
+impl Command for SetKarmaCommand {
+    fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
+        let mut eco = match save.economy()? {
+            Some(e) => e,
+            None => return Err(SaveError::BlockNotFound("GameUserData".to_string())),
+        };
+        if self.old_karma.is_none() {
+            self.old_karma = Some(eco.karma_shards);
+        }
+        eco.write_karma_in_place(&mut save.container.payload, self.new_karma);
+        Ok(())
+    }
+
+    fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
+        if let Some(old) = self.old_karma {
+            let mut eco = match save.economy()? {
+                Some(e) => e,
+                None => return Err(SaveError::BlockNotFound("GameUserData".to_string())),
+            };
+            eco.write_karma_in_place(&mut save.container.payload, old);
+        }
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        format!("Set Karma Shards to {}", self.new_karma)
     }
 }
 
@@ -84,11 +166,7 @@ impl SetUnitLevelExpCommand {
 
 impl Command for SetUnitLevelExpCommand {
     fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
-        let units = save.units()?;
-        if self.unit_idx >= units.len() {
-            return Err(SaveError::UnitNotFound(self.unit_idx as u32));
-        }
-        let u = &units[self.unit_idx];
+        let u = save.unit_at(self.unit_idx)?;
         if self.old_level.is_none() {
             self.old_level = Some(u.level);
             self.old_exp = Some(u.exp);
@@ -99,14 +177,8 @@ impl Command for SetUnitLevelExpCommand {
 
     fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
         if let (Some(old_lvl), Some(old_e)) = (self.old_level, self.old_exp) {
-            let units = save.units()?;
-            if self.unit_idx < units.len() {
-                units[self.unit_idx].write_level_exp_in_place(
-                    &mut save.container.payload,
-                    old_lvl,
-                    old_e,
-                );
-            }
+            let u = save.unit_at(self.unit_idx)?;
+            u.write_level_exp_in_place(&mut save.container.payload, old_lvl, old_e);
         }
         Ok(())
     }
@@ -139,11 +211,7 @@ impl SetUnitStatsCommand {
 
 impl Command for SetUnitStatsCommand {
     fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
-        let units = save.units()?;
-        if self.unit_idx >= units.len() {
-            return Err(SaveError::UnitNotFound(self.unit_idx as u32));
-        }
-        let u = &units[self.unit_idx];
+        let u = save.unit_at(self.unit_idx)?;
         if self.old_stats.is_none() {
             self.old_stats = Some(u.stats);
         }
@@ -153,10 +221,8 @@ impl Command for SetUnitStatsCommand {
 
     fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
         if let Some(old) = self.old_stats {
-            let units = save.units()?;
-            if self.unit_idx < units.len() {
-                units[self.unit_idx].write_stats_in_place(&mut save.container.payload, old);
-            }
+            let u = save.unit_at(self.unit_idx)?;
+            u.write_stats_in_place(&mut save.container.payload, old);
         }
         Ok(())
     }
@@ -357,18 +423,12 @@ impl Command for SetGameSettingsCommand {
         if self.old_settings.is_none() {
             self.old_settings = save.settings();
         }
-        let header = match save.block_table.get("Header") {
-            Some(h) => h,
-            None => return Err(SaveError::BlockNotFound("Header".to_string())),
-        };
-        self.new_settings
-            .write_to_header(&mut save.container.payload[header.start..header.end]);
-        Ok(())
+        save.set_settings(self.new_settings)
     }
 
     fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
-        if let (Some(old), Some(header)) = (self.old_settings, save.block_table.get("Header")) {
-            old.write_to_header(&mut save.container.payload[header.start..header.end]);
+        if let Some(old) = self.old_settings {
+            save.set_settings(old)?;
         }
         Ok(())
     }
@@ -635,6 +695,166 @@ impl Command for SetFlagCommand {
     }
 }
 
+/// Command to mutate a single support pair's affinity points.
+#[derive(Debug, Clone)]
+pub struct SetSupportPairPointsCommand {
+    pub pair_hash: u32,
+    pub new_points: u32,
+    pub old_points: Option<u32>,
+    pub known_hashes: std::collections::HashSet<u32>,
+}
+
+impl SetSupportPairPointsCommand {
+    pub fn new(
+        pair_hash: u32,
+        new_points: u32,
+        known_hashes: std::collections::HashSet<u32>,
+    ) -> Self {
+        Self {
+            pair_hash,
+            new_points: new_points.min(crate::domain::MAX_SUPPORT_POINTS),
+            old_points: None,
+            known_hashes,
+        }
+    }
+}
+
+impl Command for SetSupportPairPointsCommand {
+    fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
+        let mut matrix = match save.supports(&self.known_hashes) {
+            Some(m) => m,
+            None => return Err(SaveError::BlockNotFound("SupportMatrix".to_string())),
+        };
+        if self.old_points.is_none() {
+            self.old_points = matrix.entries.get(&self.pair_hash).map(|e| e.points);
+        }
+        if !matrix.set_points_in_place(&mut save.container.payload, self.pair_hash, self.new_points)
+        {
+            return Err(SaveError::Corrupted(format!(
+                "Failed to write support points for pair 0x{:08X}",
+                self.pair_hash
+            )));
+        }
+        Ok(())
+    }
+
+    fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
+        if let Some(old) = self.old_points {
+            let mut matrix = match save.supports(&self.known_hashes) {
+                Some(m) => m,
+                None => return Err(SaveError::BlockNotFound("SupportMatrix".to_string())),
+            };
+            matrix.set_points_in_place(&mut save.container.payload, self.pair_hash, old);
+        }
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "Set Support Pair 0x{:08X} Points to {}",
+            self.pair_hash, self.new_points
+        )
+    }
+}
+
+/// Command to set all support pairs' affinity points (e.g. max 3200 pts).
+#[derive(Debug, Clone)]
+pub struct BatchSetSupportPointsCommand {
+    pub points: u32,
+    pub old_points: Option<std::collections::HashMap<u32, u32>>,
+    pub known_hashes: std::collections::HashSet<u32>,
+}
+
+impl BatchSetSupportPointsCommand {
+    pub fn new(points: u32, known_hashes: std::collections::HashSet<u32>) -> Self {
+        Self {
+            points: points.min(crate::domain::MAX_SUPPORT_POINTS),
+            old_points: None,
+            known_hashes,
+        }
+    }
+}
+
+impl Command for BatchSetSupportPointsCommand {
+    fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
+        let mut matrix = match save.supports(&self.known_hashes) {
+            Some(m) => m,
+            None => return Err(SaveError::BlockNotFound("SupportMatrix".to_string())),
+        };
+        if self.old_points.is_none() {
+            let old: std::collections::HashMap<u32, u32> =
+                matrix.entries.iter().map(|(&h, e)| (h, e.points)).collect();
+            self.old_points = Some(old);
+        }
+        for &pair_hash in self.known_hashes.iter() {
+            matrix.set_points_in_place(&mut save.container.payload, pair_hash, self.points);
+        }
+        Ok(())
+    }
+
+    fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
+        if let Some(old_map) = &self.old_points {
+            let mut matrix = match save.supports(&self.known_hashes) {
+                Some(m) => m,
+                None => return Err(SaveError::BlockNotFound("SupportMatrix".to_string())),
+            };
+            for (&pair_hash, &old_p) in old_map {
+                matrix.set_points_in_place(&mut save.container.payload, pair_hash, old_p);
+            }
+        }
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        format!("Max All Support Pairs Points to {}", self.points)
+    }
+}
+
+/// Command to unlock all support conversation flags (C, B, A, S).
+#[derive(Debug, Clone)]
+pub struct BatchUnlockSupportConversationsCommand {
+    pub flag_hashes: Vec<u32>,
+    pub old_flag_values: Option<std::collections::HashMap<u32, i32>>,
+}
+
+impl BatchUnlockSupportConversationsCommand {
+    pub fn new(flag_hashes: Vec<u32>) -> Self {
+        Self {
+            flag_hashes,
+            old_flag_values: None,
+        }
+    }
+}
+
+impl Command for BatchUnlockSupportConversationsCommand {
+    fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
+        if self.old_flag_values.is_none() {
+            let mut old = std::collections::HashMap::with_capacity(self.flag_hashes.len());
+            for &h in &self.flag_hashes {
+                old.insert(h, save.get_flag_value(h).unwrap_or(0));
+            }
+            self.old_flag_values = Some(old);
+        }
+        for &h in &self.flag_hashes {
+            let _ = save.set_flag(h, 1);
+        }
+        Ok(())
+    }
+
+    fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
+        if let Some(old) = &self.old_flag_values {
+            for (&h, &prev_val) in old {
+                let _ = save.set_flag(h, prev_val);
+            }
+        }
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        "Unlock All Support Conversations (C/B/A/S)".to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -670,5 +890,31 @@ mod tests {
 
         let flag_cmd = SetFlagCommand::new(0x6153AB88, 1);
         assert_eq!(flag_cmd.describe(), "Set Flag 0x6153AB88 to 1");
+
+        let renown_cmd = SetRenownCommand::new(500_000);
+        assert_eq!(renown_cmd.describe(), "Set Renown to 500000");
+
+        let karma_cmd = SetKarmaCommand::new(100_000);
+        assert_eq!(karma_cmd.describe(), "Set Karma Shards to 100000");
+
+        let mut known = std::collections::HashSet::new();
+        known.insert(0x1234);
+        let sup_cmd = SetSupportPairPointsCommand::new(0x1234, 3200, known.clone());
+        assert_eq!(
+            sup_cmd.describe(),
+            "Set Support Pair 0x00001234 Points to 3200"
+        );
+
+        let batch_sup_cmd = BatchSetSupportPointsCommand::new(3200, known);
+        assert_eq!(
+            batch_sup_cmd.describe(),
+            "Max All Support Pairs Points to 3200"
+        );
+
+        let unlock_cmd = BatchUnlockSupportConversationsCommand::new(vec![0xAAAA, 0xBBBB]);
+        assert_eq!(
+            unlock_cmd.describe(),
+            "Unlock All Support Conversations (C/B/A/S)"
+        );
     }
 }
