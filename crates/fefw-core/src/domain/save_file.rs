@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use tracing::{debug, info};
 
-use crate::infra::endian::{read_u16_le, write_u16_le, write_u32_le};
+use crate::infra::endian::{read_u16_le, read_u32_le, write_u16_le, write_u32_le};
 
 use super::convoy::ConvoyAggregate;
 use super::economy::{EconomyAggregate, GameSettings};
@@ -119,9 +119,8 @@ impl SaveFile {
 
     /// Parse and return all character units present in the UnitPool block.
     pub fn units(&self) -> Result<Vec<UnitAggregate>> {
-        let pool = match self.block_table.get("UnitPool") {
-            Some(b) => b,
-            None => return Ok(Vec::new()),
+        let Some(pool) = self.block_table.get("UnitPool") else {
+            return Ok(Vec::new());
         };
 
         let p = &self.container.payload;
@@ -159,6 +158,55 @@ impl SaveFile {
         }
 
         Ok(out)
+    }
+
+    /// Returns the number of character units declared in the `UnitPool` block without parsing unit bodies.
+    pub fn unit_count(&self) -> usize {
+        let Some(pool) = self.block_table.get("UnitPool") else {
+            return 0;
+        };
+        let p = &self.container.payload;
+        if pool.start + 8 > pool.end || pool.end > p.len() {
+            return 0;
+        }
+        read_u16_le(&p[pool.start + 6..pool.start + 8]) as usize
+    }
+
+    /// Efficiently locate the index of a character unit with the given Person ID
+    /// by scanning unit headers without deserializing unit bodies.
+    pub fn find_unit_index_by_pid(&self, target_pid: u32) -> Result<Option<usize>> {
+        let Some(pool) = self.block_table.get("UnitPool") else {
+            return Ok(None);
+        };
+        let p = &self.container.payload;
+        if pool.start + 8 > pool.end || pool.end > p.len() {
+            return Ok(None);
+        }
+
+        let count = read_u16_le(&p[pool.start + 6..pool.start + 8]) as usize;
+        let mut at = pool.start + 8;
+
+        for idx in 0..count {
+            if at + 14 > pool.end {
+                break;
+            }
+            let end_raw = read_u32_le(&p[at..at + 4]);
+            let end = match crate::infra::pointer::decode_ptr_usize(end_raw) {
+                Some(e) if e > at && e <= pool.end => e,
+                _ => {
+                    return Err(SaveError::Corrupted(format!(
+                        "Invalid unit end pointer at 0x{at:X}"
+                    )));
+                }
+            };
+            let pid = read_u32_le(&p[at + 10..at + 14]);
+            if pid == target_pid {
+                return Ok(Some(idx));
+            }
+            at = end;
+        }
+
+        Ok(None)
     }
 
     /// Parse a single unit by index without scanning the rest of the pool.
@@ -434,39 +482,46 @@ impl SaveFile {
             return Ok(());
         }
 
-        // If not found in-place, add to the first flag map using splice
-        if let Some(map) = registry.maps.first_mut() {
-            map.add_flag(hash, value);
-            let mut body = map.serialize_body()?;
-            while !body.len().is_multiple_of(4) {
-                body.push(0);
-            }
-
-            let end_raw = crate::infra::endian::read_u32_le(
-                &self.container.payload[map.start..map.start + 4],
-            );
-            let end = match crate::infra::pointer::decode_ptr_usize(end_raw) {
-                Some(e) => e,
-                None => return Err(SaveError::Corrupted("Invalid flag map pointer".to_string())),
-            };
-
-            let owner = self.tree.node_at(map.start).unwrap_or(0);
-            let result = crate::infra::splice::splice_with_tree(
-                &self.tree,
-                &self.container.payload,
-                owner,
-                map.start + 4,
-                end - map.start - 4,
-                &body,
-            )?;
-
-            self.update_payload_with_tree(result.payload, result.tree)?;
-            Ok(())
+        let existing_map = registry
+            .maps
+            .iter()
+            .position(|map| map.flags.iter().any(|flag| flag.hash == hash));
+        let map = registry
+            .maps
+            .get_mut(existing_map.unwrap_or(0))
+            .ok_or_else(|| SaveError::BlockNotFound("GameUserData flag maps".to_string()))?;
+        if let Some(flag) = map.flags.iter_mut().find(|flag| flag.hash == hash) {
+            flag.value = value;
+            flag.is_wide = true;
         } else {
-            Err(SaveError::BlockNotFound(
-                "GameUserData flag maps".to_string(),
-            ))
+            map.add_flag(hash, value);
         }
+        self.rewrite_flag_map(map)
+    }
+
+    /// Replace one parsed flag map through aligned splice and structural read-back.
+    pub(crate) fn rewrite_flag_map(&mut self, map: &super::flag_registry::FlagMap) -> Result<()> {
+        let mut body = map.serialize_body()?;
+        while !body.len().is_multiple_of(4) {
+            body.push(0);
+        }
+        let end_raw =
+            crate::infra::endian::read_u32_le(&self.container.payload[map.start..map.start + 4]);
+        let end = crate::infra::pointer::decode_ptr_usize(end_raw)
+            .ok_or_else(|| SaveError::Corrupted("invalid flag map pointer".to_string()))?;
+        let owner = self
+            .tree
+            .node_at(map.start)
+            .ok_or_else(|| SaveError::Corrupted("flag map is not an AST node".to_string()))?;
+        let result = crate::infra::splice::splice_with_tree(
+            &self.tree,
+            &self.container.payload,
+            owner,
+            map.start + 4,
+            end - map.start - 4,
+            &body,
+        )?;
+        self.update_payload_with_tree(result.payload, result.tree)
     }
 
     /// Clones a unit from another save file (or current save) into this save's UnitPool.
@@ -503,6 +558,58 @@ impl SaveFile {
             replace_idx = ?replace_idx,
             pid = format_args!("{:#010x}", src_unit.person_id),
             "copied unit into UnitPool"
+        );
+
+        Ok(())
+    }
+
+    /// Insert a source record at a logical position without replacing surviving records.
+    pub(crate) fn insert_unit_from(
+        &mut self,
+        source: &SaveFile,
+        source_index: usize,
+        insert_index: usize,
+    ) -> Result<()> {
+        let units = self.units()?;
+        if insert_index > units.len() {
+            return Err(SaveError::Corrupted(
+                "unit insertion index is outside the pool".to_string(),
+            ));
+        }
+        let mut target = self.unit_splice_target(&units, None)?;
+        if let Some(next) = units.get(insert_index) {
+            target.at = next.start;
+        }
+        let source_unit = source.unit_at(source_index)?;
+        let node = source
+            .tree
+            .node_at(source_unit.start)
+            .ok_or_else(|| SaveError::Corrupted("source unit is not an AST node".to_string()))?;
+        let bytes = copy_object(&source.tree, &source.container.payload, node, target.at)?;
+        self.apply_unit_splice(target, &bytes)
+    }
+
+    /// Duplicate a unit within this same save file without cloning the entire SaveFile.
+    pub fn copy_unit_within(
+        &mut self,
+        src_unit_idx: usize,
+        replace_idx: Option<usize>,
+    ) -> Result<()> {
+        let src_unit = self.unit_at(src_unit_idx)?;
+        let src_node_idx = self.tree.node_at(src_unit.start).ok_or_else(|| {
+            SaveError::Corrupted("Source unit is not a top-level node".to_string())
+        })?;
+
+        let units = self.units()?;
+        let target = self.unit_splice_target(&units, replace_idx)?;
+
+        let unit_bytes = copy_object(&self.tree, &self.container.payload, src_node_idx, target.at)?;
+        self.apply_unit_splice(target, &unit_bytes)?;
+
+        info!(
+            replace_idx = ?replace_idx,
+            pid = format_args!("{:#010x}", src_unit.person_id),
+            "cloned unit within UnitPool"
         );
 
         Ok(())
@@ -910,5 +1017,17 @@ mod tests {
         write_u16_le(&mut save.container.payload[10..12], 2);
         assert!(save.units().is_err());
         assert!(save.unit_at(1).is_err());
+    }
+
+    #[test]
+    fn test_unit_count_and_find_by_pid_and_copy_within() {
+        let mut save = minimal_unit_save();
+        assert_eq!(save.unit_count(), 1);
+        assert_eq!(save.find_unit_index_by_pid(0x1111_2222).unwrap(), Some(0));
+        assert_eq!(save.find_unit_index_by_pid(0x9999_9999).unwrap(), None);
+
+        save.copy_unit_within(0, None).expect("copy unit within");
+        assert_eq!(save.unit_count(), 2);
+        assert_eq!(save.unit_at(1).expect("second unit").person_id, 0x1111_2222);
     }
 }

@@ -26,6 +26,24 @@ pub struct SnapshotMeta {
 /// Directory name used to store snapshot timeline archives.
 pub const SNAPSHOTS_DIR_NAME: &str = "_snapshots";
 
+/// Resolves the directory where backups and snapshots should be written for a target save file.
+/// If `FEFW_BACKUP_DIR` is set and accessible, that directory is used.
+/// Otherwise, defaults to the save file's parent directory.
+pub fn resolve_backup_dir(save_path: &Path) -> PathBuf {
+    if let Ok(dir) = std::env::var("FEFW_BACKUP_DIR")
+        && !dir.trim().is_empty()
+    {
+        let p = PathBuf::from(dir);
+        if fs::create_dir_all(&p).is_ok() {
+            return p;
+        }
+    }
+    save_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf()
+}
+
 pub(crate) fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(suffix);
@@ -62,7 +80,18 @@ pub(crate) fn backup_once(target: &Path) -> Result<()> {
     if !target.exists() {
         return Ok(());
     }
-    let bak_path = path_with_suffix(target, ".bak");
+    let backup_dir = resolve_backup_dir(target);
+    let is_adjacent = backup_dir == target.parent().unwrap_or_else(|| Path::new("."));
+    let bak_path = if is_adjacent {
+        path_with_suffix(target, ".bak")
+    } else {
+        let slot_file_name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("save");
+        backup_dir.join(format!("{slot_file_name}.bak"))
+    };
+
     if !bak_path.exists() {
         let tmp_path = path_with_suffix(&bak_path, ".tmp");
         if let Err(e) = fs::copy(target, &tmp_path) {
@@ -92,8 +121,13 @@ pub fn create_snapshot(save_path: impl AsRef<Path>, label: &str) -> Result<Snaps
         )));
     }
 
-    let parent_dir = save_path.parent().unwrap_or_else(|| Path::new("."));
-    let snapshots_dir = parent_dir.join(SNAPSHOTS_DIR_NAME);
+    let backup_dir = resolve_backup_dir(save_path);
+    let is_adjacent = backup_dir == save_path.parent().unwrap_or_else(|| Path::new("."));
+    let snapshots_dir = if is_adjacent {
+        backup_dir.join(SNAPSHOTS_DIR_NAME)
+    } else {
+        backup_dir.join("snapshots")
+    };
     fs::create_dir_all(&snapshots_dir)?;
 
     let now_secs = SystemTime::now()
@@ -150,8 +184,13 @@ pub fn create_snapshot(save_path: impl AsRef<Path>, label: &str) -> Result<Snaps
 /// Returns an error when the snapshots directory cannot be read.
 pub fn list_snapshots(save_path: impl AsRef<Path>) -> Result<Vec<SnapshotMeta>> {
     let save_path = save_path.as_ref();
-    let parent_dir = save_path.parent().unwrap_or_else(|| Path::new("."));
-    let snapshots_dir = parent_dir.join(SNAPSHOTS_DIR_NAME);
+    let backup_dir = resolve_backup_dir(save_path);
+    let is_adjacent = backup_dir == save_path.parent().unwrap_or_else(|| Path::new("."));
+    let snapshots_dir = if is_adjacent {
+        backup_dir.join(SNAPSHOTS_DIR_NAME)
+    } else {
+        backup_dir.join("snapshots")
+    };
 
     if !snapshots_dir.exists() {
         return Ok(Vec::new());

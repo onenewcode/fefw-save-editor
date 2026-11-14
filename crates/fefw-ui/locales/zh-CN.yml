@@ -12,12 +12,15 @@ app:
 
 empty_state:
   title: "未加载任何存档"
-  desc: "请选择或拖拽火纹风花雪月存档文件（如 slot_01.bin）以开始编辑战役数据。"
+  desc: "请选择游戏存档目录（如 000）以开始编辑战役数据。"
   open_btn: "打开存档文件..."
+  open_folder_btn: "打开存档目录..."
+  open_file_btn: "打开单个文件..."
   guarantees_title: "安全机制与工坊特性："
   guarantee_atomic: "非破坏性原子写入（.tmp + 重命名）并保留原始 .bak 备份"
   guarantee_undo: "100 步事务级撤销/重做栈保护所有内存修改"
   guarantee_snapshot: "每次写入前自动在 _snapshots/ 归档快照时间轴"
+  guarantee_history: "基于 SQLite 的不可变版本目录、SHA-256 快照与根目录 Global 排除保护"
   guarantee_convoy: "完整支持 1,329 个运输队仓库槽位及坏档修复整理"
 
 nav:
@@ -40,7 +43,8 @@ tab_headers:
   flags_desc: "检索并切换剧情推进、角色加入与系统功能开放 Flag。"
 
 action:
-  open: "打开存档..."
+  open: "打开文件..."
+  open_folder: "打开目录..."
   detect: "自动检索"
   save: "保存变更"
   save_as: "另存为..."

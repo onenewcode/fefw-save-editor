@@ -49,6 +49,12 @@ logs/
 *.log
 
 
+# Python & Virtual Environments
+.venv/
+__pycache__/
+*.pyc
+tools/target/
+
 # Added by cargo
 
 /target

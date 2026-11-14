@@ -38,14 +38,3 @@ define_svg_icons! {
     (icon_moon, "moon.svg"),
     (icon_shield, "shield.svg"),
 }
-
-/// Returns the platform-appropriate shortcut hint string.
-/// On macOS: `⌘1`, `⌘O`, `⌘S`, etc.
-/// On Windows and Linux: `Ctrl+1`, `Ctrl+O`, `Ctrl+S`, etc.
-pub fn platform_shortcut_hint(key: &str) -> String {
-    if cfg!(target_os = "macos") {
-        format!("⌘{key}")
-    } else {
-        format!("Ctrl+{key}")
-    }
-}

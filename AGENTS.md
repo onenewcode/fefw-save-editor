@@ -2,15 +2,19 @@
 
 ## Required
 
-- Before editing, follow [git workflow](docs/development/git-workflow.md):
-  use a task-owned branch/worktree; work on `main` only when explicitly declared.
+- Before editing, follow [git workflow](docs/development/git-workflow.md).
 - Before reading or changing code under `crates/`, read
   `docs/architecture/ARCHITECTURE.md` and the relevant layer document it links to.
 - When adding or modifying code, update `docs/architecture/` in the same change: source
-  file tables, dependency rules, and mechanisms must stay accurate. Architecture links
-  are one-way (top-level → detail; no back-links, no external docs).
-- Describe only implemented behavior. GUI view panes currently render placeholder data;
-  feature status is in `docs/features/FEATURES.md`.
+  file tables, dependency rules, and mechanisms must stay accurate. When adding new
+  modules, crates, or subsystems, add dedicated `.md` documents under `docs/architecture/`
+  and link them from `ARCHITECTURE.md`. If documentation drift is discovered anywhere,
+  correct it immediately. Architecture links are one-way (top-level → detail; no
+  back-links, no external docs).
+- **Documentation Maintenance**: Keep all testing guides, architecture documents,
+  and specifications across `docs/` and `tools/` continuously synchronized with
+  implemented behavior in the same pull request.
+- Describe only implemented behavior.
 
 ## Conventions
 
@@ -23,8 +27,13 @@
 - Preserve atomic write (`.tmp` + rename), one-time `.bak`, and `_snapshots/`.
 - `data/common/` stays language-free and is maintained as tracked catalog data;
   `fefw-extractor extract` regenerates only `data/<lang>/`.
+- **NSH Design Guides Compliance**: Use semantic theme tokens (`theme().*`, `AdaptiveColor`),
+  maintain WCAG 2.1 AAA contrast, preserve stable window layout shells, and ensure zero
+  frame paint starvation on high-density data tables.
 
 ## Verification
+
+Required checks (run on every change):
 
 ```bash
 git diff --check
@@ -33,6 +42,11 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
 
-Other docs: `docs/development/git-workflow.md`, `docs/save-format/SAVE_FORMAT.md`,
-`docs/features/FEATURES.md`,
-`docs/acceptance/ACCEPTANCE.md`.
+## UI Testing (Optional)
+
+UI test automation is not required for every change or commit. Run these tests on demand when modifying presentation views, UI components, themes, or layouts in `crates/fefw-ui/` to audit visual rationality, layout stability, and pointer-driven workflows:
+
+- For testing architecture, dual-tier strategy, OS-level bypass drivers, and visual oracle thresholds, consult [docs/testing/](docs/testing/) ([Testing Architecture](docs/testing/README.md), [Cross-Platform Driver](docs/testing/cross-platform-driver.md), [Visual Oracle](docs/testing/visual-oracle.md)).
+- For CLI usage, execution modes, options, and snapshot artifacts, consult [tools/README.md](tools/README.md).
+
+Other docs: `docs/development/git-workflow.md`, `docs/architecture/save-format.md`, `tools/README.md`.

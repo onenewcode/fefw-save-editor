@@ -20,8 +20,8 @@ FEFW Save Editor 用于读取、分析和编辑 Switch 平台及 Eden、Ryujinx�
 - **经济与设定**：金币、名声、因果碎片、难度、模式与周目。
 - **批量与检索**：跨存档同步货币/设置/运输队/单位，Nucleo 模糊搜索约 5 万个 Flag 及
   角色、道具字典。
-- **安全与事务**：有界撤销/重做、保存前差异复核、`.tmp` + 原子重命名、一次性 `.bak`
-  保护及 `_snapshots/` 快照。
+- **工作区历史**：动态读取受管理文件，排除根目录 `Global` 内容；支持按范围放弃、
+  SQLite/SHA-256 版本、保存与恢复日志、受管理导出包。保存逐个替换文件，完整交互与故障路径仍在验收中。
 - **多语言数据**：运行时发现 `locales/` 语言包并按需加载；新增 YAML/JSON 语言包
   并重启即可生效，无需重新编译；实体字典仍按语言分区。
 
@@ -42,12 +42,11 @@ FEFW Save Editor 用于读取、分析和编辑 Switch 平台及 Eden、Ryujinx�
 cargo run -p fefw-ui
 cargo run -p fefw-cli -- detect
 cargo run -p fefw-cli -- verify /path/to/save/Auto
-cargo run -p fefw-extractor -- extract --rom /path/to/romfs --out crates/fefw-core/data
+cargo run -p fefw-extractor -- extract --rom /path/to/romfs --out crates/fefw-assets/data
 cargo test --workspace
 ```
 
-桌面应用支持 macOS、Windows 与 Linux（Linux 下编译 `fefw-ui` 需安装 GTK 4 与 GStreamer：`sudo apt install libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`）。核心引擎已实现并通过 29 项测试；桌面视图面板
-仍为展示占位数据的脚手架。各功能状态见[功能目录](docs/features/FEATURES.md)。
+桌面应用面向 macOS、Windows 与 Linux（Linux 下编译 `fefw-ui` 需安装 GTK 4 与 GStreamer：`sudo apt install libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`）。工作区测试覆盖现有引擎和适配器；桌面面板读取已加载的存档数据并提供编辑控件。平台构建目标和单元测试通过不代表完整 UI 流程已验收。
 
 ## 开发
 
@@ -61,10 +60,8 @@ cargo test --workspace
 ## 文档
 
 - [架构文档](docs/architecture/ARCHITECTURE.md)
-- [存储格式规范](docs/save-format/SAVE_FORMAT.md)
-- [功能目录](docs/features/FEATURES.md)
-- [验收测试](docs/acceptance/ACCEPTANCE.md)
-- [CLI 使用文档](crates/fefw-cli/README.md)
+- [存储格式规范](docs/architecture/save-format.md)
+- [CLI 适配器与命令](docs/architecture/cli.md)
 - [资产提取器指南](crates/fefw-extractor/README.md)
 
 ## 许可证

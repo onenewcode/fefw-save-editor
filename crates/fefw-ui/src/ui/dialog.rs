@@ -10,6 +10,31 @@ use nsh_core::prelude::*;
 use crate::theme::colors;
 use crate::ui::{BadgeVariant, ButtonSize, ButtonVariant, ui_badge, ui_button};
 
+/// A native short-form editor whose owner decides every dismissal.
+pub fn editor_dialog(
+    title: impl IntoReactive<SharedString> + 'static,
+    on_cancel: impl Fn() + 'static,
+) -> nsh_core::element::Modal {
+    nsh_base::dialog()
+        .label(title)
+        .close_on_escape(false)
+        .close_on_backdrop_press(false)
+        .close_on_swipe(false)
+        .on_cancel(move |_: &()| on_cancel())
+        .animation(|| {
+            if reduce_motion() {
+                ModalAnimation::None
+            } else {
+                ModalAnimation::Fade
+            }
+        })
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .p(px(16.0))
+        .bg(colors::BG_APP)
+}
+
 /// Semantic category of the confirmation dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]

@@ -23,8 +23,8 @@ pub fn render_unit_inventory(
     let items_data = state.with(|s| {
         s.save_file
             .as_ref()
-            .and_then(|f| f.units().ok())
-            .and_then(|u| u.get(unit_idx).map(|unit| unit.items.clone()))
+            .and_then(|f| f.unit_at(unit_idx).ok())
+            .map(|u| u.items)
             .map(|items| {
                 items
                     .into_iter()

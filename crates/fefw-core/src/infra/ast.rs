@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 
 use super::endian::{read_u16_le, read_u32_le};
-
 use super::hash::fnv1_32;
 use super::pointer::{decode_ptr_usize, ptr_top_byte};
 use crate::error::{Result, SaveError};
@@ -30,6 +29,41 @@ pub const BLOCK_NAMES: [&str; 20] = [
     "HubSeq",
     "Data",
 ];
+
+/// Known block name FNV-1 32 hashes precomputed at compile-time.
+pub const KNOWN_BLOCK_HASHES: [(u32, &str); 20] = [
+    (fnv1_32(b"Header"), "Header"),
+    (fnv1_32(b"GameSound"), "GameSound"),
+    (fnv1_32(b"GameSchedule"), "GameSchedule"),
+    (fnv1_32(b"GameUserData"), "GameUserData"),
+    (fnv1_32(b"HubData"), "HubData"),
+    (fnv1_32(b"GmapSpotMgr"), "GmapSpotMgr"),
+    (fnv1_32(b"GmapTroopMgr"), "GmapTroopMgr"),
+    (fnv1_32(b"GameGmapData"), "GameGmapData"),
+    (fnv1_32(b"GameRestartData"), "GameRestartData"),
+    (fnv1_32(b"SubquestData"), "SubquestData"),
+    (fnv1_32(b"SideStoryData"), "SideStoryData"),
+    (fnv1_32(b"Calendar"), "Calendar"),
+    (fnv1_32(b"RecommendData"), "RecommendData"),
+    (fnv1_32(b"Random"), "Random"),
+    (fnv1_32(b"UnitPool"), "UnitPool"),
+    (fnv1_32(b"RidePool"), "RidePool"),
+    (fnv1_32(b"LegionPool"), "LegionPool"),
+    (fnv1_32(b"Transporter"), "Transporter"),
+    (fnv1_32(b"HubSeq"), "HubSeq"),
+    (fnv1_32(b"Data"), "Data"),
+];
+
+/// Look up a known block name from its FNV-1 32 hash without any heap allocation.
+#[inline]
+pub fn lookup_block_name(hash: u32) -> Option<&'static str> {
+    for &(h, name) in &KNOWN_BLOCK_HASHES {
+        if h == hash {
+            return Some(name);
+        }
+    }
+    None
+}
 
 /// A major top-level block inside the decompressed payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,11 +104,6 @@ impl BlockTable {
             }
         };
 
-        let mut name_map: HashMap<u32, &str> = HashMap::with_capacity(BLOCK_NAMES.len());
-        for &name in &BLOCK_NAMES {
-            name_map.insert(fnv1_32(name.as_bytes()), name);
-        }
-
         let mut blocks = Vec::new();
         let mut i = table_offset;
 
@@ -98,8 +127,8 @@ impl BlockTable {
                 }
             };
 
-            let name = match name_map.get(&nh) {
-                Some(&n) => n.to_string(),
+            let name = match lookup_block_name(nh) {
+                Some(n) => n.to_string(),
                 None => format!("#{:08X}", nh),
             };
 

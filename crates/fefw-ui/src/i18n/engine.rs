@@ -59,7 +59,7 @@ impl std::fmt::Debug for UiI18n {
 }
 
 impl UiI18n {
-    /// Discover locale packs using [`AssetLocator`].
+    /// Discover locale packs using [`UiLocaleLocator`].
     ///
     /// Missing or unreadable resources leave the engine empty rather than
     /// propagating an error; callers can inspect [`UiI18n::list_locales`] and

@@ -21,8 +21,7 @@ pub fn render_unit_overview(
     let (name, class_name, pid, jid, l, e, h, mh) = state.with(|s| {
         s.save_file
             .as_ref()
-            .and_then(|f| f.units().ok())
-            .and_then(|units| units.get(unit_idx).cloned())
+            .and_then(|f| f.unit_at(unit_idx).ok())
             .map(|u| {
                 let name = s.unit_name(u.person_id, Some(unit_idx));
                 let class_name = s.job_name(u.active_class);

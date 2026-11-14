@@ -24,8 +24,10 @@ three adapters: a desktop app, a command-line tool, and a RomFS asset extractor.
 - **Economy and settings**: gold, renown, karma, difficulty, mode, and playthrough.
 - **Batch and search**: multi-slot synchronization of currencies, settings, convoy, and
   units; Nucleo fuzzy search across units, items, and ~50,098 catalogued flags.
-- **Safety**: bounded command/memento undo-redo, pre-save diff review, atomic
-  `.tmp` + rename writes, a one-time `.bak` guard, and `_snapshots/` history.
+- **Workspace history**: dynamic managed-file capture excluding root `Global` content,
+  scoped discard, SQLite/SHA-256 versions, journaled saves and recovery, and managed
+  export packages. Saves replace files individually; complete interaction and
+  failure-path acceptance is still in progress.
 - **Localization**: runtime-discovered `locales/` packs with lazy per-language loading;
   add a YAML or JSON pack and restart without recompiling, and keep entity catalogs
   partitioned by language.
@@ -47,13 +49,11 @@ From the repository root:
 cargo run -p fefw-ui
 cargo run -p fefw-cli -- detect
 cargo run -p fefw-cli -- verify /path/to/save/Auto
-cargo run -p fefw-extractor -- extract --rom /path/to/romfs --out crates/fefw-core/data
+cargo run -p fefw-extractor -- extract --rom /path/to/romfs --out crates/fefw-assets/data
 cargo test --workspace
 ```
 
-The desktop app supports macOS, Windows, and Linux (on Linux, `fefw-ui` requires GTK 4 and GStreamer: `sudo apt install libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev` on Debian/Ubuntu). The core engine is implemented and
-tested (29 tests); the desktop view panes are still a scaffold rendering placeholder
-data. See the [feature catalog](docs/features/FEATURES.md) for status.
+The desktop app targets macOS, Windows, and Linux (on Linux, `fefw-ui` requires GTK 4 and GStreamer: `sudo apt install libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev` on Debian/Ubuntu). Workspace tests cover the existing engine and adapters. The desktop panes read loaded save data and expose editing controls; platform targets and passing unit tests do not establish complete UI workflow coverage.
 
 ## Development
 
@@ -65,11 +65,9 @@ This repository supports semantic code analysis and Agent Skills for AI-assisted
 
 ## Documentation
 
-- [Architecture](docs/architecture/ARCHITECTURE.md) — layering, source-tree map, infrastructure
-- [Save format](docs/save-format/SAVE_FORMAT.md) — binary fields and 38 mutation operations
-- [Features](docs/features/FEATURES.md) — feature catalog and implementation status
-- [Acceptance](docs/acceptance/ACCEPTANCE.md) — test and QA criteria
-- [CLI usage](crates/fefw-cli/README.md) — `fefw-editor` commands
+- [Architecture](docs/architecture/ARCHITECTURE.md) — layering, source-tree map, dependency boundaries
+- [Save format](docs/architecture/save-format.md) — binary container layout, hashing, and domain schemas
+- [CLI adapter](docs/architecture/cli.md) — `fefw-editor` commands and dependency boundary
 - [Asset extractor](crates/fefw-extractor/README.md) — RomFS/MSBT extraction guide
 
 ## License
