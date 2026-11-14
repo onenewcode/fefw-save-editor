@@ -12,7 +12,7 @@ app:
 
 empty_state:
   title: "No Save File Loaded"
-  desc: "Select a game save folder (e.g., 000) or an individual save slot file to begin editing."
+  desc: "Select a game save folder (e.g., 000) to begin editing."
   open_btn: "Open Save File..."
   open_folder_btn: "Open Game Folder..."
   open_file_btn: "Open Save File..."
@@ -20,6 +20,7 @@ empty_state:
   guarantee_atomic: "Non-destructive atomic save (.tmp + swap) with original virgin .bak preservation"
   guarantee_undo: "100-step transactional Undo/Redo stack protecting all in-memory edits"
   guarantee_snapshot: "Automatic recovery snapshots stored in _snapshots/ before disk writes"
+  guarantee_history: "SQLite-backed version catalog with immutable SHA-256 snapshots and root Global protection"
   guarantee_convoy: "Full 1,329 convoy item warehouse with auto-repair and defragmentation"
 
 nav:

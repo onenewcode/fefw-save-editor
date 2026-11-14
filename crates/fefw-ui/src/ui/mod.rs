@@ -18,10 +18,12 @@ pub use badge::{BadgeVariant, ui_badge};
 pub use button::{ButtonSize, ButtonVariant, ui_button};
 pub use card::card_panel;
 pub use data_table::{DataTableProps, TableColumnDef, ui_data_table};
-pub use dialog::{ConfirmDialogProps, DialogVariant, confirm_dialog};
+pub use dialog::{ConfirmDialogProps, DialogVariant, confirm_dialog, editor_dialog};
 pub use filter_pills::category_filter_bar;
 pub use icons::*;
-pub use input::search_input_box;
-pub use number_input::ui_number_input;
+pub use input::{search_input_box, text_area};
+pub use number_input::{
+    DraftCallback, NumberInputProps, ui_number_input, ui_number_input_with_draft,
+};
 pub use segmented::{segmented_container, segmented_item};
 pub use settings_dialog::render_settings_dialog;

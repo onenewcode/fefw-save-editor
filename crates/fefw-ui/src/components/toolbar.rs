@@ -10,7 +10,7 @@
 use nsh_base::button;
 use nsh_core::prelude::*;
 
-use crate::state::AppState;
+use crate::state::{ActiveView, AppState, Tab};
 use crate::theme::colors;
 use crate::ui::{BadgeVariant, ButtonSize, ButtonVariant, icon_gear, ui_badge, ui_button};
 
@@ -19,9 +19,11 @@ use crate::ui::{BadgeVariant, ButtonSize, ButtonVariant, icon_gear, ui_badge, ui
 pub struct ToolbarProps {
     pub has_save: Signal<bool>,
     pub is_dirty: Signal<bool>,
+    pub active_view: Signal<ActiveView>,
     pub settings_open: Signal<bool>,
     pub close_confirm_open: Signal<bool>,
     pub lang_signal: Signal<String>,
+    pub file_revision: Signal<u64>,
 }
 
 pub fn render_toolbar(
@@ -32,9 +34,11 @@ pub fn render_toolbar(
     let ToolbarProps {
         has_save,
         is_dirty,
+        active_view,
         settings_open,
         close_confirm_open,
         lang_signal,
+        file_revision,
     } = props;
 
     view()
@@ -112,7 +116,9 @@ pub fn render_toolbar(
                                                 state.with(|s| {
                                                     if s.prev_slot() {
                                                         status_text.set(s.status_message.clone());
-                                                        is_dirty.set(false);
+                                                        is_dirty.set(s.is_dirty());
+                                                        file_revision
+                                                            .update(|v| *v = v.wrapping_add(1));
                                                     }
                                                 });
                                             },
@@ -125,7 +131,9 @@ pub fn render_toolbar(
                                                 state.with(|s| {
                                                     if s.next_slot() {
                                                         status_text.set(s.status_message.clone());
-                                                        is_dirty.set(false);
+                                                        is_dirty.set(s.is_dirty());
+                                                        file_revision
+                                                            .update(|v| *v = v.wrapping_add(1));
                                                     }
                                                 });
                                             },
@@ -157,33 +165,7 @@ pub fn render_toolbar(
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                // 1. Open File
-                .child(ui_button(
-                    move || {
-                        let _ = lang_signal.get();
-                        state.with(|s| s.t("action.open"))
-                    },
-                    ButtonVariant::Secondary,
-                    ButtonSize::Sm,
-                    move || {
-                        let last_dir = state.with(|s| s.config.last_game_folder.clone());
-                        let mut dialog = rfd::FileDialog::new()
-                            .add_filter("FEFW Save Files", &["sav", "bin", "dat", "*"]);
-                        if let Some(dir) = last_dir {
-                            dialog = dialog.set_directory(dir);
-                        }
-                        if let Some(path) = dialog.pick_file() {
-                            state.with(|s| {
-                                s.load_path(path);
-                                status_text.set(s.status_message.clone());
-                                let loaded = s.save_file.is_some();
-                                has_save.set(loaded);
-                                is_dirty.set(false);
-                            });
-                        }
-                    },
-                ))
-                // 2. Open Folder
+                // 1. Open Folder (Single directory workspace loader)
                 .child(ui_button(
                     move || {
                         let _ = lang_signal.get();
@@ -192,6 +174,10 @@ pub fn render_toolbar(
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     move || {
+                        if is_dirty.get() {
+                            close_confirm_open.set(true);
+                            return;
+                        }
                         let last_dir = state.with(|s| s.config.last_game_folder.clone());
                         let mut dialog = rfd::FileDialog::new();
                         if let Some(dir) = last_dir {
@@ -201,76 +187,83 @@ pub fn render_toolbar(
                             state.with(|s| {
                                 s.load_path(folder);
                                 status_text.set(s.status_message.clone());
-                                let loaded = s.save_file.is_some();
+                                let loaded = s.session.is_some();
                                 has_save.set(loaded);
-                                is_dirty.set(false);
+                                is_dirty.set(s.is_dirty());
+                                file_revision.update(|v| *v = v.wrapping_add(1));
                             });
+                            active_view.set(ActiveView::Editor(Tab::Units));
                         }
                     },
                 ))
-                // 2. Actions when a save file is open
+                // 2. Navigation Actions when workspace session is active
                 .child(when(
                     move || has_save.get(),
                     move || {
                         view()
                             .flex_row()
                             .items_center()
-                            .gap(px(8.0))
-                            // Undo
+                            .gap(px(6.0))
+                            // Studio / Editor View
                             .child(ui_button(
-                                move || {
-                                    let _ = lang_signal.get();
-                                    state.with(|s| s.t("undo"))
-                                },
-                                ButtonVariant::Secondary,
+                                "Studio",
+                                ButtonVariant::Ghost,
                                 ButtonSize::Sm,
                                 move || {
-                                    state.with(|s| {
-                                        let _ = s.undo();
-                                        status_text.set(s.status_message.clone());
-                                        is_dirty.set(s.is_dirty());
-                                    });
+                                    active_view.set(ActiveView::Editor(Tab::Units));
                                 },
                             ))
-                            // Redo
+                            // Files Registry View
                             .child(ui_button(
-                                move || {
-                                    let _ = lang_signal.get();
-                                    state.with(|s| s.t("redo"))
-                                },
-                                ButtonVariant::Secondary,
+                                "Files",
+                                ButtonVariant::Ghost,
                                 ButtonSize::Sm,
                                 move || {
-                                    state.with(|s| {
-                                        let _ = s.redo();
-                                        status_text.set(s.status_message.clone());
-                                        is_dirty.set(s.is_dirty());
-                                    });
+                                    active_view.set(ActiveView::Files);
                                 },
                             ))
-                            // Save As...
+                            // Pending Changes View (with badge)
                             .child(ui_button(
                                 move || {
-                                    let _ = lang_signal.get();
-                                    state.with(|s| s.t("action.save_as"))
-                                },
-                                ButtonVariant::Secondary,
-                                ButtonSize::Sm,
-                                move || {
-                                    if let Some(target_path) = rfd::FileDialog::new()
-                                        .add_filter("FEFW Save Files", &["sav", "bin", "dat", "*"])
-                                        .set_file_name("slot_backup.sav")
-                                        .save_file()
-                                    {
-                                        state.with(|s| {
-                                            s.save_as_file(target_path);
-                                            status_text.set(s.status_message.clone());
-                                            is_dirty.set(s.is_dirty());
-                                        });
+                                    let count = state.with(|s| {
+                                        let diff_count = s
+                                            .session
+                                            .as_ref()
+                                            .map(|sess| sess.compute_pending_changes().len())
+                                            .unwrap_or(0);
+                                        diff_count + s.drafts.drafts.len()
+                                    });
+                                    if count > 0 {
+                                        format!("Changes ({count})")
+                                    } else {
+                                        "Changes".to_string()
                                     }
                                 },
+                                ButtonVariant::Ghost,
+                                ButtonSize::Sm,
+                                move || {
+                                    active_view.set(ActiveView::PendingChanges);
+                                },
                             ))
-                            // Save Current (Primary)
+                            // History View
+                            .child(ui_button(
+                                "History",
+                                ButtonVariant::Ghost,
+                                ButtonSize::Sm,
+                                move || {
+                                    active_view.set(ActiveView::History);
+                                },
+                            ))
+                            // Recovery View
+                            .child(ui_button(
+                                "Recovery",
+                                ButtonVariant::Ghost,
+                                ButtonSize::Sm,
+                                move || {
+                                    active_view.set(ActiveView::Recovery);
+                                },
+                            ))
+                            // Save All (Primary Action)
                             .child(ui_button(
                                 move || {
                                     let _ = lang_signal.get();
@@ -287,13 +280,13 @@ pub fn render_toolbar(
                                 ButtonSize::Sm,
                                 move || {
                                     state.with(|s| {
-                                        s.save_current();
+                                        s.save_all();
                                         status_text.set(s.status_message.clone());
                                         is_dirty.set(s.is_dirty());
                                     });
                                 },
                             ))
-                            // Close File
+                            // Close Workspace
                             .child(ui_button(
                                 move || {
                                     let _ = lang_signal.get();

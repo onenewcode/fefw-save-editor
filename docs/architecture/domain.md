@@ -26,14 +26,22 @@ block lookup, bounds, and missing-block errors stay in one place.
 splice them into the target pool without deep-cloning the `SaveFile`. `SaveFile::unit_count`
 and `find_unit_index_by_pid` inspect header offsets and Person IDs without deserializing
 unit bodies.
+Workspace record restoration uses internal `SaveFile::insert_unit_from`: it copies
+one source record into a single aligned insertion while the splice engine relocates
+existing references to surviving records.
 `UnitPreset` covers identity, class, level/EXP, HP, gained stats, and mastery EXP;
 inventory replacement is not part of the preset contract.
+
+`SaveFile::set_flag` widens an existing narrow entry in its original map instead of
+appending a duplicate hash. The internal `rewrite_flag_map` helper serializes one
+map through aligned splice and AST read-back; workspace discard uses the same helper
+to restore an entry's original width or remove a newly added entry.
 
 ## Source files (`crates/fefw-core/src/domain/`)
 
 | File | Contents |
 | :--- | :--- |
-| `save_file.rs` | `SaveFile` aggregate root; accessors, unit lifecycle, `save_atomic` |
+| `save_file.rs` | `SaveFile` aggregate root; accessors, unit lifecycle and insertion, original-map flag reconstruction, `save_atomic` |
 | `unit.rs` | `UnitAggregate`, `UnitStats`, `CarriedItem`, `WeaponMastery`, in-place writers |
 | `convoy.rs` | `ConvoyAggregate`, `ConvoySlot`, `CONVOY_CAPACITY` (1329), salvage |
 | `support_matrix.rs` | `SupportMatrixAggregate`, conversation flag hashing |

@@ -6,11 +6,14 @@
 //! - Dynamic campaign settings: Difficulty (Normal/Hard/Maddening), Mode (Casual/Classic), Playthrough
 //! - All mutations dispatched through CQRS commands with full Undo/Redo integration
 
+use fefw_core::app::workspace::identity::FieldId;
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::theme::colors;
-use crate::ui::{ButtonSize, ButtonVariant, card_panel, ui_button, ui_number_input};
+use crate::ui::{
+    ButtonSize, ButtonVariant, DraftCallback, card_panel, ui_button, ui_number_input_with_draft,
+};
 
 pub fn economy_pane(
     state: Stored<AppState>,
@@ -80,6 +83,7 @@ pub fn economy_pane(
                 .gap(px(12.0))
                 // Gold Treasury
                 .child(currency_control_row(
+                    "gold",
                     gold_lbl,
                     gold_sig,
                     9_999_999,
@@ -93,6 +97,7 @@ pub fn economy_pane(
                 ))
                 // Renown
                 .child(currency_control_row(
+                    "renown",
                     renown_lbl,
                     renown_sig,
                     999_999,
@@ -106,6 +111,7 @@ pub fn economy_pane(
                 ))
                 // Karma Shards
                 .child(currency_control_row(
+                    "karma",
                     karma_lbl,
                     karma_sig,
                     999_999,
@@ -127,6 +133,9 @@ pub fn economy_pane(
                         renown_sig.set(999_999);
                         karma_sig.set(999_999);
                         state.with(|s| {
+                            s.drafts.remove("economy:gold");
+                            s.drafts.remove("economy:renown");
+                            s.drafts.remove("economy:karma");
                             s.set_gold(9_999_999);
                             s.set_renown(999_999);
                             s.set_karma(999_999);
@@ -198,30 +207,50 @@ pub fn economy_pane(
                 // Playthrough Count
                 .child(setting_row(
                     pt_lbl,
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(ui_number_input(
+                    view().flex_row().items_center().gap(px(8.0)).child(
+                        ui_number_input_with_draft(
                             playthrough_sig,
                             1u8,
                             99u8,
                             1u8,
                             None,
                             None,
+                            Some(Box::new(move |opt_text, is_invalid| {
+                                state.with(|s| {
+                                    if let Some(text) = opt_text {
+                                        s.drafts.set_text(
+                                            "economy:playthrough",
+                                            FieldId::new("playthrough"),
+                                            text.to_string(),
+                                            false,
+                                        );
+                                        if let (true, Some(d)) = (
+                                            is_invalid,
+                                            s.drafts.drafts.get_mut("economy:playthrough"),
+                                        ) {
+                                            d.validation_error =
+                                                Some("Invalid playthrough count".to_string());
+                                        }
+                                    } else {
+                                        s.drafts.remove("economy:playthrough");
+                                    }
+                                });
+                            })),
                             move |new_pt| {
                                 state.with(|s| {
                                     s.set_playthrough(new_pt);
                                     status_text.set(s.status_message.clone());
                                 });
                             },
-                        )),
+                        ),
+                    ),
                 )),
         ))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn currency_control_row(
+    field_id_str: &'static str,
     label: impl Into<String>,
     sig: Signal<u32>,
     max_val: u32,
@@ -233,32 +262,56 @@ fn currency_control_row(
     apply_fn: impl Fn(&mut AppState, u32) + Copy + 'static,
     query_fn: impl Fn(&AppState) -> u32 + Copy + 'static,
 ) -> impl IntoElement {
-    let mut row_view = view()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .child(ui_number_input(
-            sig,
-            0u32,
-            max_val,
-            step,
-            None,
-            Some(suffix),
-            move |val| {
-                state.with(|s| {
-                    apply_fn(s, val);
-                    status_text.set(s.status_message.clone());
-                });
-            },
-        ));
+    let draft_key = format!("economy:{field_id_str}");
+    let draft_key_clone = draft_key.clone();
+    let on_draft: Option<DraftCallback> = Some(Box::new(move |opt_text, is_invalid| {
+        state.with(|s| {
+            if let Some(text) = opt_text {
+                s.drafts.set_text(
+                    &draft_key_clone,
+                    FieldId::new(field_id_str),
+                    text.to_string(),
+                    false,
+                );
+                if let (true, Some(d)) = (is_invalid, s.drafts.drafts.get_mut(&draft_key_clone)) {
+                    d.validation_error = Some("Invalid numeric value".to_string());
+                }
+            } else {
+                s.drafts.remove(&draft_key_clone);
+            }
+        });
+    }));
+
+    let mut row_view =
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(ui_number_input_with_draft(
+                sig,
+                0u32,
+                max_val,
+                step,
+                None,
+                Some(suffix),
+                on_draft,
+                move |val| {
+                    state.with(|s| {
+                        apply_fn(s, val);
+                        status_text.set(s.status_message.clone());
+                    });
+                },
+            ));
 
     for &(btn_label, add_amount) in presets {
+        let draft_key_preset = draft_key.clone();
         row_view = row_view.child(ui_button(
             btn_label,
             ButtonVariant::Secondary,
             ButtonSize::Sm,
             move || {
                 state.with(|s| {
+                    s.drafts.remove(&draft_key_preset);
                     let next = (query_fn(s) + add_amount).min(max_val);
                     apply_fn(s, next);
                     sig.set(next);
@@ -268,12 +321,14 @@ fn currency_control_row(
         ));
     }
 
+    let draft_key_max = draft_key;
     row_view = row_view.child(ui_button(
         format!("= {max_val} {suffix} (MAX)"),
         ButtonVariant::Primary,
         ButtonSize::Sm,
         move || {
             state.with(|s| {
+                s.drafts.remove(&draft_key_max);
                 apply_fn(s, max_val);
                 sig.set(max_val);
                 status_text.set(s.status_message.clone());

@@ -482,39 +482,46 @@ impl SaveFile {
             return Ok(());
         }
 
-        // If not found in-place, add to the first flag map using splice
-        if let Some(map) = registry.maps.first_mut() {
-            map.add_flag(hash, value);
-            let mut body = map.serialize_body()?;
-            while !body.len().is_multiple_of(4) {
-                body.push(0);
-            }
-
-            let end_raw = crate::infra::endian::read_u32_le(
-                &self.container.payload[map.start..map.start + 4],
-            );
-            let end = match crate::infra::pointer::decode_ptr_usize(end_raw) {
-                Some(e) => e,
-                None => return Err(SaveError::Corrupted("Invalid flag map pointer".to_string())),
-            };
-
-            let owner = self.tree.node_at(map.start).unwrap_or(0);
-            let result = crate::infra::splice::splice_with_tree(
-                &self.tree,
-                &self.container.payload,
-                owner,
-                map.start + 4,
-                end - map.start - 4,
-                &body,
-            )?;
-
-            self.update_payload_with_tree(result.payload, result.tree)?;
-            Ok(())
+        let existing_map = registry
+            .maps
+            .iter()
+            .position(|map| map.flags.iter().any(|flag| flag.hash == hash));
+        let map = registry
+            .maps
+            .get_mut(existing_map.unwrap_or(0))
+            .ok_or_else(|| SaveError::BlockNotFound("GameUserData flag maps".to_string()))?;
+        if let Some(flag) = map.flags.iter_mut().find(|flag| flag.hash == hash) {
+            flag.value = value;
+            flag.is_wide = true;
         } else {
-            Err(SaveError::BlockNotFound(
-                "GameUserData flag maps".to_string(),
-            ))
+            map.add_flag(hash, value);
         }
+        self.rewrite_flag_map(map)
+    }
+
+    /// Replace one parsed flag map through aligned splice and structural read-back.
+    pub(crate) fn rewrite_flag_map(&mut self, map: &super::flag_registry::FlagMap) -> Result<()> {
+        let mut body = map.serialize_body()?;
+        while !body.len().is_multiple_of(4) {
+            body.push(0);
+        }
+        let end_raw =
+            crate::infra::endian::read_u32_le(&self.container.payload[map.start..map.start + 4]);
+        let end = crate::infra::pointer::decode_ptr_usize(end_raw)
+            .ok_or_else(|| SaveError::Corrupted("invalid flag map pointer".to_string()))?;
+        let owner = self
+            .tree
+            .node_at(map.start)
+            .ok_or_else(|| SaveError::Corrupted("flag map is not an AST node".to_string()))?;
+        let result = crate::infra::splice::splice_with_tree(
+            &self.tree,
+            &self.container.payload,
+            owner,
+            map.start + 4,
+            end - map.start - 4,
+            &body,
+        )?;
+        self.update_payload_with_tree(result.payload, result.tree)
     }
 
     /// Clones a unit from another save file (or current save) into this save's UnitPool.
@@ -554,6 +561,32 @@ impl SaveFile {
         );
 
         Ok(())
+    }
+
+    /// Insert a source record at a logical position without replacing surviving records.
+    pub(crate) fn insert_unit_from(
+        &mut self,
+        source: &SaveFile,
+        source_index: usize,
+        insert_index: usize,
+    ) -> Result<()> {
+        let units = self.units()?;
+        if insert_index > units.len() {
+            return Err(SaveError::Corrupted(
+                "unit insertion index is outside the pool".to_string(),
+            ));
+        }
+        let mut target = self.unit_splice_target(&units, None)?;
+        if let Some(next) = units.get(insert_index) {
+            target.at = next.start;
+        }
+        let source_unit = source.unit_at(source_index)?;
+        let node = source
+            .tree
+            .node_at(source_unit.start)
+            .ok_or_else(|| SaveError::Corrupted("source unit is not an AST node".to_string()))?;
+        let bytes = copy_object(&source.tree, &source.container.payload, node, target.at)?;
+        self.apply_unit_splice(target, &bytes)
     }
 
     /// Duplicate a unit within this same save file without cloning the entire SaveFile.

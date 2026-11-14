@@ -15,19 +15,9 @@ use nsh_platform_windows::{AppOptions, AppSource, Root, run_app};
 #[cfg(target_os = "linux")]
 use nsh_platform_linux::{AppOptions, AppSource, Root, run_app};
 
-mod app;
-mod components;
-pub mod config;
-pub mod i18n;
-pub mod paths;
-mod state;
-mod theme;
-mod ui;
-mod views;
-
-use app::FefwSaveEditorApp;
-use config::AppConfig;
-use paths::AppPaths;
+use fefw_ui::app::FefwSaveEditorApp;
+use fefw_ui::config::AppConfig;
+use fefw_ui::paths::AppPaths;
 
 #[derive(Clone)]
 struct DualWriter {

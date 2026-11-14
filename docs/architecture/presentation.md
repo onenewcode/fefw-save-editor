@@ -6,40 +6,56 @@ the separate `crates/fefw-cli` crate; both consume `fefw-core` for save manipula
 localization (`crates/fefw-ui/locales/` and `src/i18n/`) and static presentation assets
 (`assets/icons/`).
 
-`fefw-ui` is a pure-Rust NSH application with unidirectional data flow. `AppState`
-(`state.rs`) holds the active `SaveFile`, the pristine raw container bytes used as the diff
-baseline, the `UndoRedoManager`, `UiI18n` and `CatalogResolver`, the active `Tab`, selection,
-and status. Views read state through signals and dispatch mutations through a single
-`run_command` helper, which centralizes command execution and success/error status updates.
-The baseline is parsed on demand for diffing, so opening a save does not deep-clone the
-entire `SaveFile`. The settings dialog and top toolbar configure runtime locales from
-`UiI18n` and appearance modes; closing a save file unloads the active save and resets
-in-memory buffers while keeping the workbench active.
+`fefw-ui` is a pure-Rust NSH application. State management is modularized under `src/state/`:
+- `AppState` (`state/workspace.rs`) holds the active `SaveFile`, the underlying `WorkspaceSession`, `HistoryRepository`, UI preferences, i18n, and domain command dispatchers.
+- `WorkspaceCoordinator` (`state/operations.rs`) sequences transactional workspace operations: opening folders, applying typed edit intents, executing save plans with CAS verification, restoring history versions, and exporting packages.
+- `DraftTable` (`state/drafts.rs`) manages uncommitted in-flight field drafts, input generations, and validation error tracking.
+- `NavigationState` (`state/navigation.rs`) tracks active view routes (`ActiveView`), tabs (`Tab`), and per-document scroll and tab anchors (`DocumentViewState`).
+- `HistoryViewState` (`state/history.rs`) manages version catalog navigation, search filtering, display-number sorting, batch version selection for trash/restore operations, diff comparisons, restore previews, export targets, and independent note-edit sessions. A note session keeps the workspace/version target, raw text and IME preedit, input generations, saved baseline, and one fixed save request. Annotation writes run on a worker with a separate history connection; the response mailbox lives in history state so unmounting a view does not cancel or lose the result. Matching responses update the saved baseline without replacing later input. Failure retains the original request for an identical retry; conflicts require an explicit choice. Done and Cancel are separate from saving.
+
+The note editor keeps its input mounted across typing, saving, errors, and conflicts.
+Its motion inventory uses immediate text/count/IME updates to preserve the native
+caret and preedit, and in-place save status updates so feedback never delays receipt
+handling. Shared buttons retain pressed backgrounds and expose visible keyboard
+focus. The native editor uses `ModalAnimation::Fade`, or `None` with reduced motion,
+and keeps native auto-dismiss disabled so the session checks every dismissal.
+History scope changes and trash operations
+refresh their subscribed catalog revision without per-row entry or exit motion.
+Reduced motion leaves these state changes immediately understandable. Native
+light/dark, keyboard, IME, and motion verification remain separate from state tests.
+
+Application-level Undo/Redo is replaced in the interaction redesign by typed Scoped Discard and bulk Version History Restore.
 
 ```mermaid
 flowchart TD
-    Root["app.rs root"] --> Toolbar["toolbar (open / save / save as / close / settings)"]
+    Root["app.rs root"] --> Toolbar["toolbar (open folder / save / pending changes / history / files / settings)"]
     Root --> Welcome["welcome (empty state when no save open)"]
     Root --> Workspace["workspace (when save loaded)"]
-    Workspace --> Sidebar["sidebar (pointer-driven tab navigation)"]
+    Workspace --> Sidebar["sidebar (tab buttons / view switcher)"]
     Workspace --> Center["scrollable content viewport"]
-    Center --> Router["active tab router"]
+    Center --> Router["active view & tab router"]
     Router --> Units["views/units"]
     Router --> Convoy["views/convoy"]
     Router --> Economy["views/economy"]
     Router --> Supports["views/supports"]
     Router --> Flags["views/flags"]
+    Router --> Files["views/files (file registry & metadata viewer)"]
+    Router --> Pending["views/pending_changes (scoped discard & diffs)"]
+    Router --> History["views/history (catalog, diff compare, restore, export, notes)"]
+    Router --> Recovery["views/recovery (uncommitted transaction crash resolution)"]
     Root --> Status["status_bar (anchored at bottom)"]
-    Units & Convoy & Economy & Supports & Flags --> UiKit["ui/ component kit (Button, Card, Badge, Input)"]
+    Units & Convoy & Economy & Supports & Flags & Files & Pending & History & Recovery --> UiKit["ui/ component kit (Button, Card, Badge, Input)"]
 ```
 
 Platform rendering is provided by the NSH backend crates: AppKit/Metal on macOS,
 Win32/Direct2D on Windows, and GTK4/Cairo/Pango/GStreamer on Linux. The GUI contains no WebView,
 Electron, or C-FFI bridge; it calls `fefw-core` in process.
 
-> Implementation note: the shell, navigation, theme, reactive state, undo/redo, welcome
-> screen, units studio, convoy warehouse, flag explorer, economy/currencies, and support matrix
-> are fully bound to the loaded save via CQRS commands and real-time domain aggregates.
+The shell provides folder loading, slot navigation, Save All with per-file replacement and a recovery journal, view switching (Studio/Files/Changes/History/Recovery),
+settings, and an informative welcome state. The five editor panes read the active save and use a
+mixture of application commands and direct aggregate operations as described above.
+Reactive updates depend on each pane's subscribed signals; the presence of a domain
+mutation does not by itself notify every pane or shell signal.
 
 ## Source files (`crates/fefw-ui/`)
 
@@ -49,9 +65,14 @@ Electron, or C-FFI bridge; it calls `fefw-core` in process.
 | `locales/*.yml` | Runtime UI translation packs (`en-US`, `zh-CN`, `ja-JP`, ...) |
 | `src/main.rs` | platform entry point (`run_app`) with dual logging (console + file) and backup path init |
 | `src/paths.rs` | `AppPaths` dedicated directory resolution (`app_dir`, `logs_dir`, `log_file`, `backups_dir`, `config_file`) |
-| `src/config.rs` | `AppConfig` user preferences & session persistence (`last_game_folder`, `last_save_file`) |
-| `src/app.rs` | root layout & component coordinator with pointer-driven workflows |
-| `src/state.rs` | `AppState`, `Tab` enum, CQRS `dispatch_command`, slot scanning & navigation (`load_folder`, `switch_slot`), dirty tracking, load/save/close actions |
+| `src/config.rs` | `AppConfig` fields and selected-path persistence (`last_game_folder`, `last_save_file`); runtime locale/theme changes are not wired to persistence |
+| `src/app.rs` | root layout, shell-owned signals, active view and tab routing, and overlays |
+| `src/state/mod.rs` | state module definitions and unified re-exports |
+| `src/state/workspace.rs` | `AppState`, domain commands, language & theme preferences, and slot navigation |
+| `src/state/operations.rs` | `WorkspaceCoordinator` sequential orchestrator for workspace open, intent dispatch, transactional save, version restore, and export |
+| `src/state/drafts.rs` | `DraftTable`, `FieldDraft`, in-flight input tracking and validation |
+| `src/state/navigation.rs` | `NavigationState`, `ActiveView`, `Tab`, and `DocumentViewState` per-file anchor tracking |
+| `src/state/history.rs` | history navigation, `NoteEditSession` identities and generations, fixed annotation requests, worker mailboxes, conflict/retry state, catalog revisions, and explicit note completion |
 | `src/theme.rs` | `ThemeMode` (System/Light/Dark), semantic design tokens & dual-appearance palette ([`AdaptiveColor`]) |
 | `src/i18n/mod.rs` | UI i18n module exports (`UiI18n`, `LocaleMeta`, `LocaleBundle`) |
 | `src/i18n/engine.rs` | `UiI18n` runtime locale discovery, lazy per-language loading, strict No-Fallback |
@@ -60,24 +81,30 @@ Electron, or C-FFI bridge; it calls `fefw-core` in process.
 | `src/i18n/error.rs` | `I18nError` definitions |
 | `src/ui/mod.rs` | reusable styled component kit exports |
 | `src/ui/badge.rs` | status and category `ui_badge` indicators |
-| `src/ui/button.rs` | accessible styled `ui_button` with hover/press states |
+| `src/ui/button.rs` | typed `ButtonElement` wrapper with size/variant styling, pressed backgrounds, visible focus, and disabled styling; callers bind native disabled state |
 | `src/ui/card.rs` | structured `card_panel` container with headers |
 | `src/ui/data_table.rs` | generic high-density paginated & scrollable `DataTable` component |
-| `src/ui/dialog.rs` | modal confirmation dialog with dynamic props closure support for destructive and guarded actions |
+| `src/ui/dialog.rs` | existing confirmation overlay with dynamic props, plus native `editor_dialog` with owner-controlled dismissal and reduced-motion presentation |
 | `src/ui/filter_pills.rs` | reusable `category_filter_bar` component built with NSH segmented controls |
 | `src/ui/icons.rs` | declarative macro loader (`define_svg_icons!`) for clean SVG icons |
-| `src/ui/input.rs` | `search_input_box` component bound to reactive signals |
+| `src/ui/input.rs` | reactive `search_input_box` and native multiline `text_area` with newline submission, caret/selection styling, and no input truncation |
 | `src/ui/language_switcher.rs` | supported UI localization definitions (`AVAILABLE_LOCALES`) |
-| `src/ui/number_input.rs` | bounded two-way numeric input with steppers and range clamping |
+| `src/ui/number_input.rs` | bounded two-way numeric input (`ui_number_input`, `ui_number_input_with_draft`) with steppers, non-destructive draft lifecycle, clamp on submit/blur, and optional draft table tracking |
 | `src/ui/segmented.rs` | segmented control (`segmented_container`, `segmented_item`) eliminating `BORDER_FOCUS` misuse |
 | `src/ui/settings_dialog.rs` | modal settings dialog with segmented theme & language pickers, static `GITHUB_REPO_URL`, and native `open_url` |
 | `src/ui/theme_switcher.rs` | supported appearance theme options (`AVAILABLE_THEMES`) |
-| `src/components/toolbar.rs` | clean file operations (open / save / save-as / close), active file title, unsaved dirty indicator, reactive i18n, and vector settings launcher |
-| `src/components/welcome.rs` | empty state and welcome screen with reactive i18n, vector folder icon, open file action, and safety guarantees |
-| `src/components/sidebar.rs` | dynamic i18n tab navigation with pointer-driven action handling |
-| `src/components/status_bar.rs` | bottom-anchored operations log & file path strip |
+| `src/components/toolbar.rs` | workspace folder operations, slot navigation, file revision tracking, view switcher (Studio/Files/Changes/History/Recovery), save all, dirty indicator, close confirm dialog guard, and settings launcher |
+| `src/components/workspace_shell.rs` | main workbench viewport coordinating active views, center content, responsive sidebars, and file revision updates |
+| `src/components/welcome.rs` | empty state with reactive i18n, vector folder icon, open game folder action, and updated safety & version guarantees |
+| `src/components/sidebar.rs` | dynamic i18n tab buttons and active selection styling |
+| `src/components/status_bar.rs` | bottom-anchored latest-operation status and file path strip |
 | `src/views/units/` | Master-Detail units studio: `mod`, `roster_list`, `unit_overview`, `unit_stats`, `unit_masteries`, `unit_inventory` |
 | `src/views/convoy.rs` | 1,329-slot storage warehouse with dynamic reactive updates, Nucleo search, and category filter pills |
 | `src/views/flags.rs` | dynamic event flag explorer with reactive state toggles, Nucleo search, and category filters |
 | `src/views/economy.rs` | treasury & game settings with direct numeric inputs, max all currencies preset, and difficulty toggles |
-| `src/views/supports.rs` | social relationship matrix with 238 curated pairs, real-time points editing, conversation status, and batch unlock |
+| `src/views/supports.rs` | paginated relationships found in the active save using catalog-known support hashes; point/rank display, per-pair Max/Reset actions, conversation status, and batch point/unlock commands |
+| `src/views/files/` | dynamic workspace file registry (`list.rs`), raw content preview (`content.rs`), strict root `Global` metadata exclusion |
+| `src/views/pending_changes.rs` | workspace-wide pending diff viewer grouped by file, scoped discard buttons (field/document/workspace) |
+| `src/views/history/` | version catalog with reactive recycle-bin scope and operation refresh (`list.rs`), comparison (`compare.rs`), restore preview (`restore.rs`), export (`export.rs`), persistent multiline note editor with IME, single-flight save, explicit conflict/retry/Done/Cancel and return focus (`note.rs`), permanent purge & GC (`cleanup.rs`) |
+| `src/views/recovery.rs` | dual-authority uncommitted transaction resolution and crash recovery inspector |
+| `tests/history_note_lifecycle.rs` | note-session event-order and receipt-isolation tests plus worker/repository tests using empty synthetic history metadata; these do not drive a native window |

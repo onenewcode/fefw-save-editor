@@ -1,0 +1,215 @@
+use std::fs::{self, File};
+use std::io::Write;
+use tempfile::tempdir;
+
+use fefw_core::app::workspace::{CoveragePolicy, FolderGeneration, PathKey, WorkspaceId};
+use fefw_core::infra::workspace_reader::WorkspaceReader;
+
+#[test]
+fn test_r01_root_global_strict_exclusion_zero_content_read() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+
+    // Create root Global with specific content
+    let global_path = root.join("Global");
+    {
+        let mut f = File::create(&global_path).unwrap();
+        f.write_all(b"CONFIDENTIAL_GLOBAL_DATA").unwrap();
+    }
+
+    // Create a regular save file
+    let auto_path = root.join("Auto");
+    {
+        let mut f = File::create(&auto_path).unwrap();
+        f.write_all(b"FEFW_AUTO_CONTENT").unwrap();
+    }
+
+    let policy = CoveragePolicy::managed_files_v1();
+    let reader = WorkspaceReader::with_default_config();
+    let workspace = reader
+        .capture_workspace(
+            root,
+            WorkspaceId::new(),
+            FolderGeneration::initial(),
+            &policy,
+        )
+        .unwrap();
+
+    // Verify root Global was excluded
+    assert_eq!(workspace.excluded.len(), 1);
+    assert_eq!(workspace.excluded[0].display_path, "Global");
+    assert_eq!(workspace.excluded[0].byte_len, Some(24));
+
+    // Verify no captured file is named "Global"
+    for file in &workspace.files {
+        assert_ne!(file.display_path, "Global");
+    }
+
+    // Only "Auto" is captured
+    assert_eq!(workspace.files.len(), 1);
+    assert_eq!(workspace.files[0].display_path, "Auto");
+}
+
+#[test]
+fn test_r01_root_global_directory_exclusion_no_subtree_traversal() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+
+    // Root Global as a directory containing files
+    let global_dir = root.join("Global");
+    fs::create_dir(&global_dir).unwrap();
+    let child_in_global = global_dir.join("inner.bin");
+    {
+        let mut f = File::create(&child_in_global).unwrap();
+        f.write_all(b"INSIDE_GLOBAL_DIR").unwrap();
+    }
+
+    // Regular file
+    let chapter = root.join("Chapter_1");
+    {
+        let mut f = File::create(&chapter).unwrap();
+        f.write_all(b"CHAPTER_BYTES").unwrap();
+    }
+
+    let policy = CoveragePolicy::managed_files_v1();
+    let reader = WorkspaceReader::with_default_config();
+    let workspace = reader
+        .capture_workspace(
+            root,
+            WorkspaceId::new(),
+            FolderGeneration::initial(),
+            &policy,
+        )
+        .unwrap();
+
+    assert_eq!(workspace.excluded.len(), 1);
+    assert_eq!(workspace.excluded[0].display_path, "Global");
+    assert_eq!(
+        workspace.excluded[0].file_type.as_deref(),
+        Some("directory")
+    );
+
+    // Child inside Global directory MUST NOT be enumerated or captured
+    assert_eq!(workspace.files.len(), 1);
+    assert_eq!(workspace.files[0].display_path, "Chapter_1");
+}
+
+#[test]
+fn test_r02_non_root_global_variants_are_managed() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+
+    // 1. subdir/Global (managed)
+    let sub = root.join("subdir");
+    fs::create_dir(&sub).unwrap();
+    let sub_global = sub.join("Global");
+    {
+        let mut f = File::create(&sub_global).unwrap();
+        f.write_all(b"SUB_GLOBAL").unwrap();
+    }
+
+    // 2. global (lowercase, managed)
+    let lower_global = root.join("global");
+    {
+        let mut f = File::create(&lower_global).unwrap();
+        f.write_all(b"LOWER_GLOBAL").unwrap();
+    }
+
+    // 3. Global.bak (managed, auxiliary)
+    let bak_global = root.join("Global.bak");
+    {
+        let mut f = File::create(&bak_global).unwrap();
+        f.write_all(b"BAK_GLOBAL").unwrap();
+    }
+
+    // 4. Exact root Global (excluded)
+    let root_global = root.join("Global");
+    {
+        let mut f = File::create(&root_global).unwrap();
+        f.write_all(b"ROOT_GLOBAL").unwrap();
+    }
+
+    let policy = CoveragePolicy::managed_files_v1();
+    let reader = WorkspaceReader::with_default_config();
+    let workspace = reader
+        .capture_workspace(
+            root,
+            WorkspaceId::new(),
+            FolderGeneration::initial(),
+            &policy,
+        )
+        .unwrap();
+
+    assert_eq!(workspace.excluded.len(), 1);
+    assert_eq!(workspace.excluded[0].display_path, "Global");
+
+    let paths: Vec<String> = workspace
+        .files
+        .iter()
+        .map(|f| f.display_path.clone())
+        .collect();
+    assert!(paths.contains(&"subdir/Global".to_string()));
+    assert!(paths.contains(&"global".to_string()));
+    assert!(paths.contains(&"Global.bak".to_string()));
+    assert!(!paths.contains(&"Global".to_string()));
+}
+
+#[test]
+fn test_r04_dynamic_file_types_included() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+
+    // Unknown format file
+    let unknown = root.join("unknown.dat");
+    {
+        let mut f = File::create(&unknown).unwrap();
+        f.write_all(b"UNKNOWN_BINARY_DATA").unwrap();
+    }
+
+    // Dot file
+    let dot = root.join(".save_state");
+    {
+        let mut f = File::create(&dot).unwrap();
+        f.write_all(b"DOT_STATE").unwrap();
+    }
+
+    // Temporary file
+    let tmp = root.join("saving.tmp");
+    {
+        let mut f = File::create(&tmp).unwrap();
+        f.write_all(b"TMP_DATA").unwrap();
+    }
+
+    let policy = CoveragePolicy::managed_files_v1();
+    let reader = WorkspaceReader::with_default_config();
+    let workspace = reader
+        .capture_workspace(
+            root,
+            WorkspaceId::new(),
+            FolderGeneration::initial(),
+            &policy,
+        )
+        .unwrap();
+
+    assert_eq!(workspace.files.len(), 3);
+    let paths: Vec<String> = workspace
+        .files
+        .iter()
+        .map(|f| f.display_path.clone())
+        .collect();
+    assert!(paths.contains(&"unknown.dat".to_string()));
+    assert!(paths.contains(&".save_state".to_string()));
+    assert!(paths.contains(&"saving.tmp".to_string()));
+}
+
+#[test]
+fn test_r13_path_key_deterministic_sorting() {
+    let pk_a = PathKey::from_relative_path(std::path::Path::new("Auto")).unwrap();
+    let pk_b = PathKey::from_relative_path(std::path::Path::new("Chapter_1")).unwrap();
+    let pk_c = PathKey::from_relative_path(std::path::Path::new("subdir/file.bin")).unwrap();
+
+    let mut keys = vec![pk_c.clone(), pk_a.clone(), pk_b.clone()];
+    keys.sort();
+
+    assert_eq!(keys, vec![pk_a, pk_b, pk_c]);
+}

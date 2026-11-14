@@ -2,22 +2,40 @@
 
 The application layer (`fefw-core::app`) orchestrates domain mutations and queries.
 
-- **Commands + Memento.** Edits are `Command` objects (`SetGoldCommand`,
+- **Commands + Memento.** Reversible application edits are `Command` objects (`SetGoldCommand`,
   `SetUnitLevelExpCommand`, `SetUnitStatsCommand`, `SetUnitMasteryCommand`, `SetUnitClassCommand`,
   `SetUnitHpCommand`, `SetConvoySlotQtyCommand`, `ReplaceConvoySlotCommand`, `RepairConvoyCommand`,
   `MaxAllConvoyCommand`, `SetFlagCommand`, `SetGameSettingsCommand`, …) executed
   through `UndoRedoManager`, which keeps a bounded undo/redo stack of reversible
-  snapshots with human-readable labels.
+  snapshots with human-readable labels. This describes command-dispatched edits;
+  Legacy UI roster lifecycle actions still call the domain aggregate directly;
+  their migration into the workspace's typed edit boundary is not complete.
 - **Shared in-place writes.** Commands and `BatchPropagator` delegate fixed-width edits to
   the `SaveFile` aggregate; a missing `GameUserData` or `Header` block returns an error
   instead of silently skipping that slot.
-- **Diff.** `SaveDiff::compute(old, new)` produces a field-level delta list (Units matched by PID,
-  Convoy, Economy, Settings, Flags) consumed by the pre-save visual diff drawer. Support matrices
-  require a catalog-provided hash set and are intentionally excluded.
+- **Diff.** `SaveDiff::compute(old, new)` produces a field-level delta list for Units,
+  Convoy, Economy, Settings, and Flags. Units are matched by PID through a map, so multiple
+  unit records with the same PID collapse to one entry per side. Support matrices require
+  a catalog-provided hash set and are intentionally excluded. The current UI does not
+  call this API. Workspace pending changes use a separate comparison keyed by baseline
+  and working record identities. `SaveDiff` remains a partial legacy semantic comparison.
 - **Search.** `SearchEngine` indexes units, items, and flags and queries them with
   `nucleo-matcher` fuzzy matching.
 - **Batch.** `BatchPropagator` synchronizes gold, currencies, settings, convoy, and
   individual units across multiple `SaveFile` targets.
+- **Workspace.** Workspace session identity (`WorkspaceId`, `SessionId`, `FolderGeneration`,
+  `DocumentGeneration`, `PathKey`, `FileId`, `OpaqueRecordId`, `FieldId`) and coverage policies
+  (`CoveragePolicy`, `ExcludedObservation`, `VersionCoverage`). Exact root `Global` items are
+  excluded from content reading, while all other regular files are dynamically managed.
+  Provides `DocumentBuffer`, `RecordIndex` for stable entity position mapping, typed `EditIntent`
+  with candidate publication and no-op suppression. `PendingChangeSet` compares baseline
+  and working values using stable record IDs, including duplicate PIDs. Scoped discard
+  constructs and validates candidates from current values and the accepted baseline;
+  it does not replay a command log. Previews carry a session revision and stale previews
+  are rejected, including mismatched session identities or document generations.
+  Net-zero content changes reconcile record identities without reusing retired IDs.
+  Actual payload/header changes also keep a file dirty when semantic
+  comparison is unavailable; these appear as a whole-file content change.
 
 ## Source files (`crates/fefw-core/src/app/`)
 
@@ -28,3 +46,11 @@ The application layer (`fefw-core::app`) orchestrates domain mutations and queri
 | `diff.rs` | `SaveDiff::compute` |
 | `search.rs` | `SearchEngine` (nucleo-matcher) |
 | `batch.rs` | `BatchPropagator` (multi-slot sync) |
+| `workspace/mod.rs` | Workspace module declarations and re-exports |
+| `workspace/identity.rs` | Workspace identity types (`WorkspaceId` with deterministic UUID v5 folder derivation, `SessionId`, `FolderGeneration`, `DocumentGeneration`, `ScanGeneration`, `FileId`, `OpaqueRecordId`, `FieldId`, lossless `PathKey`) |
+| `workspace/coverage.rs` | Coverage policy `managed-files-v1`, exact root `Global` exclusion rule, `ExcludedObservation`, `VersionCoverage` |
+| `workspace/document.rs` | `DocumentBuffer`, `DocumentEntry`, `DocumentRevision`, baseline/current `RecordIndex`, allocation watermark, support hash context, unchanged-container preservation and saved-baseline acceptance |
+| `workspace/editing.rs` | Strongly-typed `EditIntent`, atomic execution, and `EditResult` |
+| `workspace/changes.rs` | `PendingChangeSet`, `PendingDiff`, `DiscardScope`, `DiscardPreview` |
+| `workspace/discard.rs` | Candidate reconstruction for field/record/file/workspace scopes and codec read-back; stable record restoration without command replay |
+| `workspace/session.rs` | `WorkspaceSession` coordinating document buffers, intent application, revision-bound discard previews and all-candidate publication |

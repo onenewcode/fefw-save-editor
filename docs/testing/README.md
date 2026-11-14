@@ -1,39 +1,144 @@
-# Testing Architecture & Verification Specification
+# Testing Architecture and Current Coverage
 
-The project employs a dual-tier testing architecture separating fast headless domain invariants from zero-invasive presentation verification.
+The project separates Rust behavior tests from optional external desktop observations.
+`tools/verify_ui.py` provides bounded Linux/X11 navigation checks with explicit fixtures
+and observable text assertions. The older `tools/run_agent.py` probe has broader
+platform scaffolding, but its phase labels do not establish verified feature coverage.
 
-## 1. Dual-Tier Testing Strategy
+## 1. Verification tiers
 
-| Tier | Scope | Paradigm | Execution |
-| :--- | :--- | :--- | :--- |
-| **Tier 1: Domain Kernel** | AST invariants, 24-bit pointers, CQRS commands, Memento symmetry | SolidCraft (In-memory consistency) | Headless Rust unit/integration tests in `crates/fefw-core` and `crates/fefw-assets` |
-| **Tier 2: Presentation Probe** | Process lifecycle, window discovery, pointer navigation, visual audits | Magpie (Zero-invasive observation) | External black-box Python probe operating on stock production binaries |
+| Tier | Scope | Execution | Evidence |
+| --- | --- | --- | --- |
+| Rust tests | Binary parsing, pointer/splice invariants, commands, mementos, and aggregates | Workspace unit and integration tests | Assertions over behaviors each test exercises |
+| Native navigation verification | Selected scene markers, checked commands, window identity, fresh captures, and image heuristics | `tools/verify_ui.py` on Linux/X11 with a prepared disposable fixture | Per-scene assertions and native command results; unavailable or unattempted observations remain unverified |
+| Presentation probe | Process launch, attempted window discovery/input, and screenshots | Python platform adapters or an explicit mock driver; capabilities vary | Frames and action traces requiring inspection of actual native effects |
 
-## 2. Core Architectural Principles
+The older probe's Linux/X11 adapter has native capture and input paths with fallback behavior. Windows currently
+enumerates windows but generates a synthetic image and does not inject input. macOS
+uses a fixed window ID and default geometry, attempts capture with that ID, and does not
+inject input. These two adapters do not establish native UI workflow coverage.
 
-- **Zero Binary Instrumentation**: Production binaries (`crates/fefw-ui`) contain no test hooks, mock backdoors, or IPC debug servers. The artifact under test is identical to release builds.
-- **Pure Pointer-Driven Interaction**: All GUI navigation is strictly click- and gesture-driven via explicit buttons, filter pills, and segmented selectors.
-- **Automated Visual Rationality**: Captured frames are audited against NSH design standards, WCAG 2.1 AAA contrast ($\ge 4.5:1$), layout edge density, and paint starvation heuristics.
-- **CI-Decoupled Verification**: Desktop UI probe runs are decoupled from mandatory pull request checks, executing on-demand locally or in offline verification sandboxes.
+Run the required repository checks on every change:
 
-## 3. 10-Phase Domain Feature Verification Model
+```bash
+git diff --check
+cargo test --workspace
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+```
 
-The presentation audit systematically traverses and verifies all domain capabilities across 10 sequential phases:
+UI probe runs are optional and independent of these checks. Native screenshots validate
+appearance only for their actual binary, content, theme, and window size. Rust tests do
+not verify layout, and mock screenshots do not verify the production renderer.
 
-| Phase | Domain Scope | Verified Capabilities |
-| :--- | :--- | :--- |
-| **01** | **Workbench Session** | Window branding, active slot badges, and loaded save identity. |
-| **02** | **File Navigation** | Multi-slot discovery, sequential slot switching (`◀` / `▶`), and status line tracking. |
-| **03** | **Units Studio** | Roster list navigation, character detail views, attribute mutations, and dirty flag state. |
-| **04** | **Convoy Warehouse** | 1,329-slot storage item tables, Nucleo fuzzy search, and item category filter pills. |
-| **05** | **Economy & Rules** | Treasury balances (Gold, Renown, Karma), game presets, and difficulty settings. |
-| **06** | **Flag Registry** | Dynamic flag maps, category taxonomy prefixes, fuzzy filtering, and boolean state toggles. |
-| **07** | **Support Matrix** | 2,628 character relationship pairs, derived rank badges, and dialogue milestones. |
-| **08** | **CQRS Mementos** | Command execution reversibility, bidirectional undo/redo stack symmetry, and dirty state rollback. |
-| **09** | **Settings & Theme** | Modal dialog lifecycle, Light/Dark appearance theme switching, and runtime UI localization packs. |
-| **10** | **Atomic Persistence** | Safe file close confirmation, in-place atomic `.tmp` + rename writes, and session cleanup. |
+## 2. Existing presentation probe model
 
-## 4. Subsystem Specifications
+- The production application has no probe-specific hooks or IPC server. Platform
+  adapters operate outside the process, with the capability limits above.
+- Current scripted coverage uses pointer coordinates and text injection. This is a
+  limitation of the probe, not a requirement that the app reject keyboard interaction.
+  Complete keyboard and screen-reader workflows require separate verification.
+- Coordinates are normalized from a 1280 × 840 layout assumption. Different languages,
+  slot counts, window sizes, modal state, or layout changes can redirect a click to the
+  wrong control.
+- An input method reporting success may reflect an injection attempt, a fallback, or a
+  placeholder response; it does not establish that the intended control acted.
+- The visual oracle applies image heuristics. It is not a WCAG AAA, semantic layout, or
+  frame-scheduling conformance test.
 
-- [Cross-Platform Driver](cross-platform-driver.md): OS window discovery, framebuffer capture, and synthetic pointer injection mechanisms across Linux, Windows, macOS, and mock environments.
-- [Visual Oracle](visual-oracle.md): Multi-dimensional quality metrics, contrast ratios, heuristic scoring equations, and transition invariants.
+## 3. What the ten-phase script actually attempts
+
+`tools/run_agent.py::run_full_feature_audit` records each sequence and captures a frame.
+`execute_phase` assigns `status: PASSED` without asserting the intended semantic result.
+The following lists current stimuli, not verified feature coverage.
+
+| Phase | Intended region | Current coordinate actions | Not asserted by the phase |
+| --- | --- | --- | --- |
+| 01 | Workbench session | Click near toolbar branding | Loaded save identity or file path |
+| 02 | Slot navigation | Click assumed next-slot position | Active slot changed |
+| 03 | Units | Click assumed previous-slot and second-roster-row positions | Attribute editing, correct selection, or dirty state |
+| 04 | Convoy | Click assumed navigation position | Search, categories, quantities, or 1,329-slot content |
+| 05 | Economy | Click assumed navigation position | Currency changes or difficulty rules |
+| 06 | Flags | Click assumed navigation position | Search, boolean toggles, or persistence |
+| 07 | Supports | Click assumed navigation position | Relationship values, rank, or conversation unlocks |
+| 08 | Existing command history | Click assumed Max All Points and Undo positions | Mutation took effect, undo symmetry, or redo; no redo is attempted |
+| 09 | Settings | Click assumed settings and Light-theme positions | Theme changed or any language was switched |
+| 10 | Save and close | Click assumed modal-dismiss, Save, and Close positions | Confirmation behavior, file bytes, backups, or atomic persistence |
+
+The full audit exits 0 after completing and writing its report even if the captured UI
+does not match the intended actions. `visual-audit` separately exits 0 only when its
+aggregate heuristic status is `RATIONAL`. Inspect reports and screenshots before
+describing an interaction as passed.
+
+## 4. Strict native navigation verification
+
+`tools/verify_ui.py` requires `--fixture-dir`; it has no implicit save directory and
+does not generate a valid game-save fixture. Preparation copies regular files into a
+fresh run directory. Root `Global` is excluded by its exact name before stat, open, or
+recursion, regardless of entry type. Other symbolic links and special entries fail
+preparation. Descriptor-relative `O_NOFOLLOW` opens also reject links in the source
+path and entry replacements with links. The source fixture must remain quiescent;
+file reads are bounded by their initially observed lengths and detected identity
+changes fail preparation. This copy is not a filesystem snapshot or a write lock on
+another process.
+
+Welcome and loaded sessions use separate `FEFW_APP_DIR` and `FEFW_BACKUP_DIR` paths
+inside the run. Their explicit configurations request English and Dark appearance;
+the loaded session points to the copied workspace, while welcome points to an absent
+path inside the same run. The runner preserves all run artifacts after success or
+failure.
+
+A scene passes only when its requested native commands complete, its capture is a
+new regular image with the observed window dimensions, the real per-image oracle
+passes all five required checks, every supplied OCR marker is present, and the owned
+window is still alive with the same identity and dimensions at the end. Window lookup
+must match the launched PID and title uniquely; command errors, missing captures,
+marker mismatches, observed unexpected process exits, and forced cleanup kills fail
+the run. Missing native prerequisites or a scene with no observable markers remain
+`not_verified`. There is no mock mode or synthetic-capture fallback in this runner.
+
+The eleven default scenes attempt welcome, studio, files, pending changes, history,
+recovery, convoy, economy, supports, flags, and settings navigation. A custom JSON
+plan selects its own markers and coordinate/key/text actions. Their successful markers
+prove only that those fragments were observed. They do not prove domain edits,
+persistence, recovery outcomes, main-window LeaveIntent, IME behavior, accessibility,
+or completion of the 148-case design acceptance matrix. Matching or distinct frame
+hashes are diagnostic data and cannot substitute for assertions.
+
+`report.json` records absolute artifact paths, the binary and fixture hashes, planned
+and attempted actions, OCR text, heuristic results, process output, native command
+results, and unverified scope. Exit 0 means all selected observations passed; exit 1
+means an attempted check or preparation failed; exit 2 means evidence is unavailable
+or incomplete. Stops and unselected default scenes remain explicit in the report.
+
+The tool's regressions use synthetic files, image fixtures, and named test doubles;
+they never launch `fefw-ui` and do not count as native workflow coverage:
+
+```bash
+tools/.venv/bin/python -m unittest discover -s tools/tests -p 'test_verify_ui.py'
+```
+
+## 5. Safe and meaningful evidence for the older probe
+
+The script includes clicks intended to mutate and save data. Run it against disposable
+copies and an isolated `FEFW_APP_DIR` and `FEFW_BACKUP_DIR`, with an explicit temporary
+`last_game_folder` configuration. The older runner does not isolate these paths or
+copy save files itself; an inherited configuration can select a previous workspace.
+
+Record binary revision, OS/backend, fixture identity, locale, appearance, and dimensions.
+Verify every screenshot shows the state named by its file; an unchanged modal cannot
+count as multiple page or theme captures. A screen-reader or keyboard check that was not
+performed must remain unverified.
+
+## 6. Subsystem documents
+
+- [Runner usage](../../tools/README.md): commands, options, isolation, exit status, and
+  output artifacts.
+- [Cross-Platform Driver](cross-platform-driver.md): OS window discovery, capture, input,
+  and mock driver interfaces.
+- [Visual Oracle](visual-oracle.md): implemented calculations, pass conditions, scoring,
+  duplicate-frame checks, and their limitations.
+
+Documentation links flow from this overview to these leaf documents. The leaves do not
+link back to the overview or require a cycle of sibling documents to explain their own
+contracts.

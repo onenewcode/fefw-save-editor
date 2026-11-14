@@ -5,6 +5,7 @@ pub mod commands;
 pub mod diff;
 pub mod memento;
 pub mod search;
+pub mod workspace;
 
 pub use batch::{BatchPropagator, SlotMatrixRow};
 pub use commands::{

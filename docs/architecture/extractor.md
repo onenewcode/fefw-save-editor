@@ -1,6 +1,6 @@
 # Architecture — Asset Extraction Tool (`crates/fefw-extractor`)
 
-`fefw-extractor` is an offline extraction and packaging CLI tool. It inspects dumped Nintendo Switch RomFS assets, parses binary message catalogs and game tables, and compiles game catalog data into zero-copy binary archives (`catalog.rkyv`) and optional human-readable inspection YAML files consumed by `fefw-assets`.
+`fefw-extractor` is an offline extraction and packaging CLI tool. It inspects dumped Nintendo Switch RomFS assets, parses message catalogs, extracts GameData identifiers, and compiles localized catalog data into zero-copy binary archives (`catalog.rkyv`) and optional inspection YAML files consumed by `fefw-assets`. The current CLI groups entities by canonical identifier prefixes and writes language directories only; it does not regenerate tracked `data/common/` content. Item kinds are left unset by extraction and default to `ItemKind::Other` in the binary exporter.
 
 ---
 
@@ -8,15 +8,15 @@
 
 ```mermaid
 flowchart TD
-    RomFS["Dumped Switch RomFS<br/>(Msg/ & GameData/)"] --> Traversal["romfs::RomFsReader<br/>Layout validation"]
-    Traversal --> MSBT["msbt::MsbtParser<br/>(Msg/<lang>/*.msbt)"]
-    Traversal --> ItemBin["item_table::ItemTableReader<br/>(GameData/Item.bin)"]
+    RomFS["Dumped Switch RomFS<br/>(Msg/ & GameData/)"] --> Traversal["romfs::RomFsExtractor<br/>Language and identifier discovery"]
+    Traversal --> MSBT["MSBT message parsing<br/>(Msg/<lang>/*.msbt)"]
+    Traversal --> Identifiers["GameData strings and canonical identifiers"]
     MSBT --> Bundler["export::DualCatalogExporter"]
-    ItemBin --> Bundler
+    Identifiers --> Grouping["Group entities by canonical identifier prefix"]
+    Grouping --> Bundler
     Bundler --> Diag["diagnostics::ExtractionReport<br/>(Field-level warnings & summary)"]
     Bundler --> Rkyv["data/<lang>/catalog.rkyv<br/>(Zero-copy production archive)"]
     Bundler --> Yaml["data/<lang>/*.yml<br/>(Optional inspection format)"]
-    Bundler --> Common["data/common/common.rkyv<br/>(Language-free support topology)"]
 ```
 
 ---
@@ -25,9 +25,9 @@ flowchart TD
 
 ### RomFS Layout & Discovery (`romfs.rs`)
 
-The RomFS reader inspects dumped filesystem trees and verifies critical engine directories:
+The RomFS extractor discovers language packs and identifiers in dumped filesystem trees:
 - `Msg/<lang>/`: Localized text strings encoded in Nintendo MSBT binary files (`Person.msbt`, `Job.msbt`, `Item.msbt`, `Skill.msbt`, `Support.msbt`).
-- `GameData/`: Binary parameter and structural tables (`Item.bin`).
+- `GameData/`: Embedded strings and identifiers used to build localized catalog entries; the current CLI does not decode native item parameter records.
 
 ### Binary Message Catalog Parser (`msbt.rs`)
 
@@ -35,9 +35,12 @@ Decodes Nintendo Switch MSBT message containers:
 - Reads section headers: `LBL1` (label hash table and string identifiers), `TXT2` (UTF-16 LE encoded string values), and optional `ATR1` attributes.
 - Maps internal game label keys (e.g., `MPID_Cai`, `MJID_Lord`, `MIID_IronSword`, `MSID_Vantage`) to clean, localized string values with control sequences stripped.
 
-### Binary Item Table Codec (`item_table.rs`)
+### Unwired Item Table Codec Source (`item_table.rs`)
 
-Parses Nintendo Switch `GameData/Item.bin` binary parameter tables:
+This source file contains an `ItemTableReader`, but the current binary does not declare
+or call its module. `main.rs` records `native_item_table_unavailable`; its diagnostic
+mentions name-based classification, but the actual item entries have `kind: None` and
+the binary exporter uses `ItemKind::Other`. The unused reader contains the following logic:
 - Directly decodes fixed-stride binary records (`count`, `stride`, header offsets).
 - Extracts null-terminated canonical item identifiers (`IID_*`, `MIID_*`).
 - Maps raw weapon type bytes into strongly-typed `ItemKind` enum discriminants (`Sword`, `Lance`, `Axe`, `Bow`, `Fist`, `Magic`, `Staff`, `Item`, etc.).
@@ -48,9 +51,9 @@ The exporter processes parsed entities and outputs artifacts in the desired form
 - **Zero-Copy Production Archive (`catalog.rkyv`)**:
   Serializes entity definitions (`units`, `jobs`, `items`, `skills`, `flags`) into zero-copy binary archives using `rkyv`. This allows `fefw-assets::CatalogResolver` to load and query localized data on-demand with minimal startup time and zero runtime deserialization overhead.
 - **Human-Readable Inspection Format (`*.yml`)**:
-  When requested via `--format yaml` or `--format all`, generates individual YAML files (`flags.yml`, `items.yml`, `jobs.yml`, `skills.yml`, `supports.yml`, `units.yml`) keyed by 8-character lowercase hexadecimal FNV-1 hashes for debugging and inspection.
-- **Common Support Topology Archive (`data/common/common.rkyv`)**:
-  Extracts language-agnostic pair identifiers, rank thresholds, and 32-bit conversation flag hashes into a shared topology archive.
+  When requested via `--format yaml` or `--format all`, generates entity YAML files (`flags.yml`, `items.yml`, `jobs.yml`, `skills.yml`, `units.yml`) keyed by 8-character lowercase hexadecimal FNV-1 hashes for debugging and inspection. The exporter writes `supports.yml` only for nonempty support character input; the current CLI passes an empty map, so it does not generate that file.
+- **Tracked Common Catalog (`data/common/`)**:
+  Language-free common data is maintained as tracked catalog content. The current `extract` command regenerates `data/<lang>/` only and does not write `common.rkyv`, support topology, or other common catalog files.
 
 ### Structured Extraction Diagnostics (`diagnostics.rs`)
 
@@ -98,7 +101,7 @@ fefw-extractor → fefw-core (Result, errors, hashing)
 | `src/main.rs` | CLI entry point, argument parsing via `clap`, extraction pipeline orchestration |
 | `src/romfs.rs` | RomFS directory layout validation and path resolution |
 | `src/msbt.rs` | Nintendo MSBT binary message catalog parser (UTF-16 LE, label tables) |
-| `src/item_table.rs` | Binary decoder for `GameData/Item.bin` item category tables |
+| `src/item_table.rs` | Existing `ItemTableReader` codec source; not used by the current extraction command |
 | `src/export.rs` | Dual-pipeline catalog generator (`catalog.rkyv` archives & YAML inspection files) |
 | `src/diagnostics.rs` | `ExtractionReport` structured field diagnostics and final count summary |
 | `tests/extraction_logging.rs` | CLI regression test validating diagnostic logging for missing and fallback fields |

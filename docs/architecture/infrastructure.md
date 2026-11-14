@@ -145,11 +145,26 @@ sequenceDiagram
 
 ## 6. Persistence & Safety (`container.rs`, `snapshot.rs`)
 
-Persistence operations adhere to strict durability contracts:
+Persistence uses temporary files, rename, one-time backups, and snapshot APIs:
 
-- **Atomic swap (`save_atomic`)**: Saves are written to `<path>.tmp` first, followed by a filesystem rename over the target path. An unexpected termination or power loss mid-write cannot leave a corrupt or partially-written slot.
-- **Virgin backup (`.bak`)**: Before the first write to a target save file, the original untouched file is copied to `.bak` once. Backups are preserved either in a dedicated app backup directory (`FEFW_BACKUP_DIR` or `<app_dir>/backups`) or adjacent to the save file. This virgin backup is never overwritten by subsequent saves.
-- **Milestone snapshots (`snapshots/` or `_snapshots/`)**: The snapshot manager creates timestamped copies of save slots in the configured backup directory (`snapshots/`) or an adjacent `_snapshots/` directory with JSON metadata, enabling multi-stage rollback.
+- **Atomic swap (`save_atomic`)**: Saves are written to `<path>.tmp` with `fs::write`,
+  followed by `fs::rename` over the target path. The helpers remove the temporary file
+  when writing or renaming reports an error. They do not call `File::sync_all` or sync
+  the containing directory, so the implementation does not establish power-loss
+  durability. Rename atomicity also follows the target platform and filesystem.
+- **Virgin backup (`.bak`)**: Before writing an existing target, `backup_once` copies it
+  only when the resolved backup path does not already exist. `FEFW_BACKUP_DIR` selects an
+  external directory when it can be created; otherwise the target's parent is used. The
+  GUI sets this environment variable to its app backup directory at startup. Adjacent
+  backups append `.bak` to the full target path; external backups use only
+  `<slot_file_name>.bak`. Different save folders with equal slot filenames therefore
+  share that external backup key, and an existing backup prevents another from being
+  created for the same key.
+- **Milestone snapshots (`snapshots/` or `_snapshots/`)**: The snapshot API creates
+  timestamped slot copies and companion JSON metadata under an external `snapshots/`
+  directory or an adjacent `_snapshots/` directory. Snapshot listing filters by slot
+  filename; a shared external directory does not isolate equal filenames from different
+  save folders. These are file-level APIs, not a directory-wide version history UI.
 - **Shared persistence helpers**: `save_atomic` and snapshot restoration share the exact same `.tmp` + rename and one-time `.bak` helpers in `snapshot.rs`.
 - **Embedded sub-save healing**: Deepest-first recursive scan detects embedded chapter-start saves (magic `0xCDEFBCDD`, type marker `1`) and recalculates FNV-1 32 checksums over `payload[at + 32 .. at + 32 + size]` on every serialization.
 
@@ -162,12 +177,61 @@ The sniffer scans standard filesystem paths across Linux, macOS, and Windows to 
 - **Supported Emulators**: Eden, Ryujinx, and Yuzu.
 - **Discovery Flow**:
   1. `candidate_save_roots`: Resolves platform-specific emulator base directories (`~/.local/share`, `~/Library/Application Support`, `%APPDATA%`).
-  2. `find_save_directories`: Scans for Title ID subfolders and valid save profiles.
-  3. `scan_save_slots`: Discovers individual save slot files (`Auto`, `Chapter_*`, `Route_*`) and validates container headers.
+  2. `find_save_directories`: Scans Title ID paths and records directories containing
+     files accepted by the slot-name filter.
+  3. `scan_save_slots`: Examines direct child files and matches names case-insensitively:
+     `Auto`, `Chapter_*`, `Route_*`, and names beginning with `Save`. It excludes dotfiles
+     and names ending in `.bak` or `.tmp`, so `Global` and backup files are absent from
+     this list. It records modification times and adjacent-backup presence, then sorts
+     Auto first and the remaining entries newest first. The scanner does not read or
+     validate container headers; format errors are detected when a caller loads a file.
 
 ---
 
-## 8. Source Files
+## 8. Dynamic Workspace Reader (`workspace_reader/`)
+
+The workspace reader recursively enumerates save directories and captures file baselines:
+- **Coverage & Exclusion**: Strictly excludes exact root `Global` before any content operation, logging metadata without reading file bytes. Subdirectory `subdir/Global` and similar names remain managed.
+- **Stability Verification**: Executes multi-round verification (`E0` enumeration, `R1` read staging, `E1` intermediate re-enumeration, `R2` content hash re-verification, `E2` final re-enumeration) to ensure external processes are not concurrently writing to the folder.
+- **Deterministic Manifest**: Generates canonical manifest hashes over all captured managed files, sorted by `PathKey`.
+
+---
+
+## 9. History Storage & SQLite Catalog (`history/`)
+
+The history infrastructure provides bulk snapshot versioning, content-addressed immutable storage, and a relational catalog:
+- **SQLite Catalog (`catalog.rs`)**: WAL-mode SQLite database tracking `workspace`, `version_records`, `manifests`, `manifest_entries`, `version_state`, `version_dependencies`, `version_annotations`, and `task_pins`. Version rows, manifest references, the current pointer, and a committed-operation receipt are published in one SQLite transaction. Version comparison rejects different workspaces; this is not a claim that every catalog operation already enforces all workspace and lifecycle invariants.
+- **Content-addressed Object Store (`objects.rs`)**: Storage organized by `objects/sha256/xx/xxxx...`. New bytes are hashed, staged and file-synced before rename. Reads verify SHA-256. Reusing an existing object currently checks its length; object directory synchronization and existing-object hash verification on reuse remain outside this implementation.
+- **Publication and collection coordination (`mod.rs`, `catalog.rs`)**: Each repository acquires the operating-system lock on `.history-write.lock` across object publication/reuse and the SQLite version commit, and across physical GC. Publishing a new manifest cancels queued collection of its objects in the same transaction. Before each physical rename/delete, GC starts an immediate SQLite write transaction and rechecks the exact queue token, every live manifest reference, and object-, manifest-, or version-level task pins. The transaction remains open across these bounded filesystem operations and completion registration, so a cooperating catalog writer cannot add a reference between the check and deletion. Pinned candidates remain queued for a later attempt; GC tokens must have the canonical generated UUID form. This lease coordinates the same history repository, not writers using different history roots for one game directory.
+- **Version Lifecycle & Recycle Bin (`version.rs`, `catalog.rs`)**: Versions transition through `Active -> Trash -> Purged`. Purging is protected against dangling references: a version that serves as a `RestoreSource` for another Active or Trash version cannot be purged.
+- **Annotations & CAS Revision Control (`annotation.rs`, `catalog.rs`)**: Version notes enforce a 1,000 Unicode scalar limit. The catalog obtains an immediate SQLite write transaction before reading the version, operation receipt or expected revision. Notes, annotation events, operation receipts and the catalog revision commit together; failures roll all of them back. Receipts bind workspace, version, expected revision and exact text. An identical retry returns its original result without overwriting a newer note; reusing the operation ID for a different request fails. Separate connections therefore cannot both accept the same old note revision.
+
+---
+
+## 10. Save Transactions, Crash Recovery & Managed Export (`transactions/`)
+
+The transaction coordinator provides phased save/restore execution, journal-based recovery entry points, and self-contained exports:
+
+Source files are replaced individually; the folder is not one atomic filesystem update. Some detected conflicts call reverse compensation, while other I/O failures return with a journal for later recovery. A failed call does not prove that every source file was restored or that no metadata commit occurred.
+- **Immutable SavePlan (`plan.rs`)**: Computes deterministic cryptographic `plan_hash` covering transaction ID, workspace identity, expected version, coverage policy, composite freeze token, and sorted file actions (`Replace`, `Create`, `Remove`, `Preserve`, `Exclude`).
+- **Transaction Journal (`journal.rs`)**: Append-only log located at `<history_dir>/journal/<tx_id>/`. Emits hash-chained phase and action events. Before a source temporary is created it records `TemporaryFileIntent`; after exclusive creation, content verification and file synchronization it records `TemporaryFileReady` with the fixed plan hash, action index, exact lossless path, parent-directory identities, file identity, change timestamps, length and SHA-256. This ownership event is synced before rename. Proofs missing the required timestamp observation fail closed. The journal reader handles a truncated tail while rejecting corrupted intermediate records.
+- **Phased Execution & Protection Rules (`coordinator.rs`)**:
+  - Enforces strict invariants: root `Global` is strictly `Exclude` and cannot be modified or deleted; `.bak` files and `_snapshots/` are protected against replacement or deletion.
+  - Pre-image and post-image SHA-256 verification with same-directory temporary writes (`.<name>.tx-<tx_id>-<idx>.tmp`), exclusive `create_new`, file `sync_all`, rename and calls to the existing directory-sync helper. A collision fails the fixed plan and preserves the existing file.
+  - Full-set verification in `FilesVerified` confirms that the re-scanned managed files match the planned active actions and payload files exactly, aborting and compensating if any file is unaccounted for or unexpectedly added. Published history versions receive the verified managed file set.
+- **Reverse compensation and temporary cleanup (`compensation.rs`)**: Compensation checks known pre/post content and reverts actions in reverse order. It validates each managed parent and terminal file against symbolic links before reading, hashes an opened regular-file handle with before/after timestamp checks, and rechecks directory identities and target content before mutation. A missing Replace target or third-party content is a conflict. Restoring a missing Remove target uses exclusive staging and a non-overwriting hard-link publication. Unresolved compensation temporaries are detected by their exact plan-derived paths and retain the journal for inspection; they do not yet have an automated ownership-based recovery protocol.
+- **Cleanup observations (`compensation.rs`)**: Cleanup does not enumerate or recursively search the source tree. It consumes exact plan-bound records and checks parent identity, file identity, change timestamps and content before removing a matching regular file. The lexical root `Global` subtree is rejected before resolution; static parent/terminal symbolic links are rejected. Similar user filenames are untouched. Replaced instances, changed content/metadata, changed parents and missing proof return an error and retain evidence. Unix device/inode pairs and Windows handle volume/file indices identify files; creation/modification timestamps and Unix ctime further detect identity reuse. This observation is bounded by filesystem timestamp resolution and is not permanent file identity. Repeated path checks still have a TOCTOU boundary: the full handle-relative adapter and source-directory writer lease remain unimplemented. The existing directory-sync helper also ignores some platform errors, so these changes do not establish the complete crash/power-loss protocol.
+- **Dual-Authority Crash Recovery (`recovery.rs`)**: Resolves interrupted transactions by consulting SQLite `committed_operations` against journal plans:
+  - If committed with matching `plan_hash`: preserves the committed version, cleans only proven temporary instances, and returns the completed version.
+  - If not committed: executes reverse compensation followed by the same ownership-checked cleanup. An unproven temporary is retained with its journal rather than guessed to belong to the transaction.
+  - If conflicting `plan_hash`: flags a protocol error and preserves evidence for inspection.
+- **Managed Export Packaging (`export.rs`)**: Atomically exports versions into `<dest>/<display_name>-<item_id>/` with inner `files/` directory, `manifest.json`, `coverage.json` (explicitly stating "未包含根目录 Global"), and `export.json`.
+
+`tests/history_integrity_regressions.rs` covers queued-object reuse, object/manifest/version pins, and concurrent publication/GC through separate repository handles. `tests/history_annotation_concurrency.rs` covers concurrent CAS, receipt binding and retries, NoChange, cross-workspace rejection and complete rollback on a forced transaction failure. `tests/transaction_cleanup_regressions.rs` covers excluded `Global` directories and links, similar user filenames, exact-name collisions, instance/content/timestamp changes, parent/terminal links during recovery, external deletion, and journals retained for unproven forward or compensation temporaries. These are isolated synthetic filesystem tests, not proof of the full transaction fault matrix or native behavior on all three platforms.
+
+---
+
+## 11. Source Files
 
 | File (`crates/fefw-core/src/infra/`) | Responsibility |
 | :--- | :--- |
@@ -179,4 +243,21 @@ The sniffer scans standard filesystem paths across Linux, macOS, and Windows to 
 | `endian.rs` | Little-endian read and write helpers (`read_u16_le`, `read_u32_le`, etc.) |
 | `snapshot.rs` | `_snapshots/` milestone manager and shared atomic filesystem helpers |
 | `sniffer.rs` | Cross-platform emulator save discovery (Eden, Ryujinx, Yuzu) |
+| `workspace_reader/mod.rs` | Workspace reader entry point and re-exports |
+| `workspace_reader/entry.rs` | Registered entry models and `FileCapability` classification |
+| `workspace_reader/capture.rs` | `CapturedFile`, `CapturedWorkspace`, deterministic manifest hash, and `BaselineToken` |
+| `workspace_reader/reader.rs` | Recursive enumeration, root `Global` exclusion, and multi-round verification |
+| `history/mod.rs` | `HistoryRepository`, catalog/object-store composition, and repository writer lease |
+| `history/schema.rs` | SQLite schema DDL and table definitions |
+| `history/objects.rs` | Content-addressed SHA-256 immutable object store |
+| `history/version.rs` | Version records, diff models, and lifecycle states |
+| `history/annotation.rs` | Annotation validation (1,000 Unicode scalars) and CAS revisions |
+| `history/catalog.rs` | SQLite catalog operations, publication/GC queue cancellation, transactional reference/pin rechecks, and serialized annotation CAS/receipts |
+| `transactions/mod.rs` | Transactions module facade and re-exports |
+| `transactions/plan.rs` | `SavePlan`, `PlanAction`, `PlanActionKind`, and deterministic `plan_hash` |
+| `transactions/journal.rs` | Append-only journal, temporary ownership evidence, hash-chained events and tail recovery |
+| `transactions/coordinator.rs` | Multi-phase `Save` and `Restore` coordinator |
+| `transactions/compensation.rs` | Reverse compensation, exact plan-bound temporary observations, no-follow path checks, instance/timestamp/content validation and conservative cleanup |
+| `transactions/recovery.rs` | Dual-authority crash recovery resolver |
+| `transactions/export.rs` | Self-contained atomic export packaging |
 | `mod.rs` | Infrastructure module definitions and exports |

@@ -1,13 +1,21 @@
-//! Domain feature screens and tab panes.
+//! Domain feature screens, file registry, pending changes, and history panes.
 
 pub mod convoy;
 pub mod economy;
+pub mod files;
 pub mod flags;
+pub mod history;
+pub mod pending_changes;
+pub mod recovery;
 pub mod supports;
 pub mod units;
 
 pub use convoy::convoy_pane;
 pub use economy::economy_pane;
+pub use files::{file_content_pane, files_list_pane};
 pub use flags::flags_pane;
+pub use history::history_pane;
+pub use pending_changes::pending_changes_pane;
+pub use recovery::recovery_pane;
 pub use supports::supports_pane;
 pub use units::units_pane;

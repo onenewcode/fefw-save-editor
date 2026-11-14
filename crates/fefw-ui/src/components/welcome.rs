@@ -29,17 +29,16 @@ pub fn render_welcome_screen(
         .bg(colors::BG_APP)
         .child(dynamic(move || {
             let _ = lang_signal.get();
-            let (title, desc, open_folder_lbl, open_file_lbl, g_title, g_atomic, g_snap, g_undo) =
+            let (title, desc, open_folder_lbl, g_title, g_atomic, g_snap, g_history) =
                 state.with(|s| {
                     (
                         s.t("empty_state.title"),
                         s.t("empty_state.desc"),
                         s.t("empty_state.open_folder_btn"),
-                        s.t("empty_state.open_file_btn"),
                         s.t("empty_state.guarantees_title"),
                         s.t("empty_state.guarantee_atomic"),
                         s.t("empty_state.guarantee_snapshot"),
-                        s.t("empty_state.guarantee_undo"),
+                        s.t("empty_state.guarantee_history"),
                     )
                 });
 
@@ -89,12 +88,12 @@ pub fn render_welcome_screen(
                                 .text_center()
                                 .w(px(460.0)),
                         )
-                        // Action Buttons (Open Folder & Open File)
+                        // Action Button (Open Game Folder)
                         .child(
                             view()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(12.0))
+                                .justify_center()
                                 .pt(px(8.0))
                                 .child(ui_button(
                                     open_folder_lbl,
@@ -111,32 +110,7 @@ pub fn render_welcome_screen(
                                             state.with(|s| {
                                                 s.load_path(folder);
                                                 status_text.set(s.status_message.clone());
-                                                let loaded = s.save_file.is_some();
-                                                has_save.set(loaded);
-                                                is_dirty.set(false);
-                                            });
-                                        }
-                                    },
-                                ))
-                                .child(ui_button(
-                                    open_file_lbl,
-                                    ButtonVariant::Secondary,
-                                    ButtonSize::Lg,
-                                    move || {
-                                        let last_dir =
-                                            state.with(|s| s.config.last_game_folder.clone());
-                                        let mut dialog = rfd::FileDialog::new().add_filter(
-                                            "FEFW Save Files",
-                                            &["sav", "bin", "dat", "*"],
-                                        );
-                                        if let Some(dir) = last_dir {
-                                            dialog = dialog.set_directory(dir);
-                                        }
-                                        if let Some(path) = dialog.pick_file() {
-                                            state.with(|s| {
-                                                s.load_path(path);
-                                                status_text.set(s.status_message.clone());
-                                                let loaded = s.save_file.is_some();
+                                                let loaded = s.session.is_some();
                                                 has_save.set(loaded);
                                                 is_dirty.set(false);
                                             });
@@ -184,7 +158,7 @@ pub fn render_welcome_screen(
                                         .text_color(colors::TEXT_SECONDARY),
                                 )
                                 .child(
-                                    text(format!("• {g_undo}"))
+                                    text(format!("• {g_history}"))
                                         .text_xs()
                                         .text_color(colors::TEXT_SECONDARY),
                                 ),

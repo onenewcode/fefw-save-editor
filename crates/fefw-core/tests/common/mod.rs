@@ -1,0 +1,106 @@
+//! Deterministic save fixtures; no developer save directory is required.
+
+use fefw_core::app::workspace::{
+    CoveragePolicy, FolderGeneration, SessionId, WorkspaceId, WorkspaceSession,
+};
+use fefw_core::domain::SaveFile;
+use fefw_core::infra::endian::{write_u16_le, write_u32_le};
+use fefw_core::infra::hash::fnv1_32;
+use fefw_core::infra::pointer::encode_ptr;
+use fefw_core::infra::workspace_reader::WorkspaceReader;
+
+pub fn save_bytes() -> Vec<u8> {
+    let unit_size = 92;
+    let pool_end = 12 + 2 * unit_size;
+    let user_start = pool_end;
+    let first_map = user_start + 32;
+    let second_map = first_map + 12;
+    let header_start = second_map + 20;
+    let table = header_start + 24;
+    let mut payload = vec![0; table + 24];
+    write_u32_le(&mut payload[0..4], encode_ptr(table, 3));
+    write_u32_le(&mut payload[4..8], encode_ptr(pool_end, 0));
+    write_u16_le(&mut payload[10..12], 2);
+    for index in 0..2 {
+        let start = 12 + index * unit_size;
+        let end = start + unit_size;
+        write_u32_le(&mut payload[start..start + 4], encode_ptr(end, 0));
+        write_u16_le(&mut payload[start + 4..start + 6], 36);
+        // Deliberately duplicate PID: record identity must not be inferred from it.
+        write_u32_le(&mut payload[start + 10..start + 14], 0x1111_2222);
+        write_u32_le(&mut payload[start + 14..start + 18], 0x3333_4444);
+        payload[start + 59] = 1;
+        write_u16_le(&mut payload[start + 64..start + 66], 20);
+        write_u16_le(&mut payload[start + 66..start + 68], 20);
+        let section = start + 80;
+        write_u32_le(&mut payload[start + 72..start + 76], encode_ptr(section, 0));
+        write_u32_le(&mut payload[section..section + 4], u32::MAX);
+        write_u32_le(&mut payload[section + 8..section + 12], encode_ptr(end, 0));
+    }
+    write_u32_le(
+        &mut payload[user_start..user_start + 4],
+        encode_ptr(header_start, 0),
+    );
+    payload[user_start + 4] = 23;
+    write_u32_le(&mut payload[user_start + 10..user_start + 14], 100);
+    write_u32_le(&mut payload[user_start + 14..user_start + 18], 200);
+    write_u32_le(&mut payload[user_start + 19..user_start + 23], 300);
+    for (start, end, entries) in [
+        (first_map, second_map, &[(0xABCD_0101_u32, 7_u8)][..]),
+        (
+            second_map,
+            header_start,
+            &[(0xAABB_CCDE_u32, 1_u8), (0xAABB_CCDE, 9)][..],
+        ),
+    ] {
+        write_u32_le(&mut payload[start..start + 4], encode_ptr(end, 0));
+        write_u16_le(&mut payload[start + 5..start + 7], entries.len() as u16);
+        for (index, (hash, value)) in entries.iter().enumerate() {
+            let at = start + 7 + index * 5;
+            write_u32_le(&mut payload[at..at + 4], *hash);
+            payload[at + 4] = *value;
+        }
+    }
+    write_u32_le(
+        &mut payload[header_start..header_start + 4],
+        encode_ptr(table, 0),
+    );
+    payload[header_start + 12] = 15;
+    payload[header_start + 13] = 1;
+    for (i, (name, start)) in [
+        ("UnitPool", 4),
+        ("GameUserData", user_start),
+        ("Header", header_start),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = table + i * 8;
+        write_u32_le(&mut payload[at..at + 4], fnv1_32(name.as_bytes()));
+        write_u32_le(&mut payload[at + 4..at + 8], encode_ptr(start, 0));
+    }
+    SaveFile::from_payload(payload)
+        .expect("synthetic payload")
+        .to_bytes(3)
+        .expect("synthetic container")
+}
+
+pub fn workspace() -> (tempfile::TempDir, WorkspaceSession) {
+    workspace_from_bytes(&save_bytes())
+}
+
+pub fn workspace_from_bytes(bytes: &[u8]) -> (tempfile::TempDir, WorkspaceSession) {
+    let directory = tempfile::tempdir().expect("workspace directory");
+    std::fs::write(directory.path().join("Auto"), bytes).expect("write fixture");
+    let capture = WorkspaceReader::with_default_config()
+        .capture_workspace(
+            directory.path(),
+            WorkspaceId::new(),
+            FolderGeneration::initial(),
+            &CoveragePolicy::managed_files_v1(),
+        )
+        .expect("capture fixture");
+    let session =
+        WorkspaceSession::from_captured(capture, SessionId::new()).expect("fixture session");
+    (directory, session)
+}

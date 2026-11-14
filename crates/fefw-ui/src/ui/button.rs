@@ -1,6 +1,6 @@
 //! Styled Button Component for FEFW Save Editor UI Design System.
 
-use nsh_base::button;
+use nsh_base::{ButtonElement, button};
 use nsh_core::prelude::*;
 
 use crate::theme::colors;
@@ -26,7 +26,7 @@ pub fn ui_button(
     variant: ButtonVariant,
     size: ButtonSize,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
+) -> ButtonElement {
     let (px_val, py_val, is_sm) = match size {
         ButtonSize::Sm => (px(8.0), px(3.0), true),
         ButtonSize::Md => (px(12.0), px(6.0), false),
@@ -78,6 +78,8 @@ pub fn ui_button(
         })
         .bg(bg_normal)
         .active(move |s| s.bg(bg_active))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
+        .disabled_style(|s| s.opacity(0.5))
         .on_press(move |_: &()| on_press())
         .child(txt)
 }
