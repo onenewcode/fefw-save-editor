@@ -1,7 +1,7 @@
 //! Two-way bounded numeric input component with stepper controls and range clamping.
 //!
 //! Follows NSH Design Guides:
-//! - Direct inline editing with numeric keyboard entry
+//! - Direct inline editing with bounded numeric input
 //! - Automatic boundary clamping with visual warning feedback
 //! - Stepper buttons (▲ / ▼) for micro-adjustments
 //! - Clean typography with optional prefix labels and unit suffixes

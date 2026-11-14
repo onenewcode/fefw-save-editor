@@ -3,7 +3,7 @@
 //! Follows NSH Design Guides:
 //! - Centered high-contrast modal backdrop
 //! - Unified segmented controls for Appearance and Internationalization
-//! - Zero misuse of keyboard focus ring (`BORDER_FOCUS`) for selection states
+//! - Zero misuse of focus ring (`BORDER_FOCUS`) for selection states
 //! - Immediate reactive feedback when changing themes or locales
 //! - Clean SVG static assets (no unicode emojis)
 //! - Safe dismiss via Close button (✕) or Done action

@@ -2,11 +2,12 @@
 //!
 //! Follows ergonomic design standards:
 //! - Visual clarity: Brand -> Active File -> Primary File Operations -> Settings
-//! - Zero clutter: Auto-Detect, inline language pickers, and redundant undo/redo buttons removed
-//! - Natural states: Clear dirty indication and direct file save/close flows
+//! - Pointer-driven controls: Direct file save/close flows and undo/redo actions
+//! - Natural states: Clear dirty indication
 //! - Reactive internationalization updating instantly on language change
 //! - Static SVG vector gear icon
 
+use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
@@ -215,6 +216,38 @@ pub fn render_toolbar(
                             .flex_row()
                             .items_center()
                             .gap(px(8.0))
+                            // Undo
+                            .child(ui_button(
+                                move || {
+                                    let _ = lang_signal.get();
+                                    state.with(|s| s.t("undo"))
+                                },
+                                ButtonVariant::Secondary,
+                                ButtonSize::Sm,
+                                move || {
+                                    state.with(|s| {
+                                        let _ = s.undo();
+                                        status_text.set(s.status_message.clone());
+                                        is_dirty.set(s.is_dirty());
+                                    });
+                                },
+                            ))
+                            // Redo
+                            .child(ui_button(
+                                move || {
+                                    let _ = lang_signal.get();
+                                    state.with(|s| s.t("redo"))
+                                },
+                                ButtonVariant::Secondary,
+                                ButtonSize::Sm,
+                                move || {
+                                    state.with(|s| {
+                                        let _ = s.redo();
+                                        status_text.set(s.status_message.clone());
+                                        is_dirty.set(s.is_dirty());
+                                    });
+                                },
+                            ))
                             // Save As...
                             .child(ui_button(
                                 move || {
@@ -287,7 +320,7 @@ pub fn render_toolbar(
                 .child(view().w(px(1.0)).h(px(16.0)).bg(colors::BORDER_DEFAULT))
                 // 3. Settings Gear Button (Clean vector SVG icon)
                 .child(
-                    view()
+                    button()
                         .flex_row()
                         .items_center()
                         .justify_center()
@@ -298,10 +331,10 @@ pub fn render_toolbar(
                         .border_color(colors::BORDER_DEFAULT)
                         .bg(colors::BG_CARD_SUBTLE)
                         .active(|s| s.bg(colors::BG_BTN_PRIMARY_ACTIVE))
-                        .child(icon_gear(16.0))
                         .on_press(move |_: &()| {
                             settings_open.set(true);
-                        }),
+                        })
+                        .child(icon_gear(16.0)),
                 ),
         )
 }

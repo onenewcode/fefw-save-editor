@@ -21,7 +21,7 @@ flowchart TD
     Root["app.rs root"] --> Toolbar["toolbar (open / save / save as / close / settings)"]
     Root --> Welcome["welcome (empty state when no save open)"]
     Root --> Workspace["workspace (when save loaded)"]
-    Workspace --> Sidebar["sidebar (tab navigation & ⌘1..⌘5 shortcuts)"]
+    Workspace --> Sidebar["sidebar (pointer-driven tab navigation)"]
     Workspace --> Center["scrollable content viewport"]
     Center --> Router["active tab router"]
     Router --> Units["views/units"]
@@ -50,7 +50,7 @@ Electron, or C-FFI bridge; it calls `fefw-core` in process.
 | `src/main.rs` | platform entry point (`run_app`) with dual logging (console + file) and backup path init |
 | `src/paths.rs` | `AppPaths` dedicated directory resolution (`app_dir`, `logs_dir`, `log_file`, `backups_dir`, `config_file`) |
 | `src/config.rs` | `AppConfig` user preferences & session persistence (`last_game_folder`, `last_save_file`) |
-| `src/app.rs` | root layout & component coordinator with global keyboard shortcuts (`mod+1..5`, `mod+o`, `mod+shift+o`, `mod+s`, `mod+shift+s`, `mod+w`, `mod+,`, `mod+z`, `mod+shift+z`, `mod+[`, `mod+]`) |
+| `src/app.rs` | root layout & component coordinator with pointer-driven workflows |
 | `src/state.rs` | `AppState`, `Tab` enum, CQRS `dispatch_command`, slot scanning & navigation (`load_folder`, `switch_slot`), dirty tracking, load/save/close actions |
 | `src/theme.rs` | `ThemeMode` (System/Light/Dark), semantic design tokens & dual-appearance palette ([`AdaptiveColor`]) |
 | `src/i18n/mod.rs` | UI i18n module exports (`UiI18n`, `LocaleMeta`, `LocaleBundle`) |
@@ -65,7 +65,7 @@ Electron, or C-FFI bridge; it calls `fefw-core` in process.
 | `src/ui/data_table.rs` | generic high-density paginated & scrollable `DataTable` component |
 | `src/ui/dialog.rs` | modal confirmation dialog with dynamic props closure support for destructive and guarded actions |
 | `src/ui/filter_pills.rs` | reusable `category_filter_bar` component built with NSH segmented controls |
-| `src/ui/icons.rs` | declarative macro loader (`define_svg_icons!`) for SVG icons and platform-adaptive shortcut formatting (`platform_shortcut_hint`) |
+| `src/ui/icons.rs` | declarative macro loader (`define_svg_icons!`) for clean SVG icons |
 | `src/ui/input.rs` | `search_input_box` component bound to reactive signals |
 | `src/ui/language_switcher.rs` | supported UI localization definitions (`AVAILABLE_LOCALES`) |
 | `src/ui/number_input.rs` | bounded two-way numeric input with steppers and range clamping |
@@ -74,7 +74,7 @@ Electron, or C-FFI bridge; it calls `fefw-core` in process.
 | `src/ui/theme_switcher.rs` | supported appearance theme options (`AVAILABLE_THEMES`) |
 | `src/components/toolbar.rs` | clean file operations (open / save / save-as / close), active file title, unsaved dirty indicator, reactive i18n, and vector settings launcher |
 | `src/components/welcome.rs` | empty state and welcome screen with reactive i18n, vector folder icon, open file action, and safety guarantees |
-| `src/components/sidebar.rs` | dynamic i18n tab navigation with platform-adaptive shortcuts (`⌘1..5` on macOS, `Ctrl+1..5` elsewhere) |
+| `src/components/sidebar.rs` | dynamic i18n tab navigation with pointer-driven action handling |
 | `src/components/status_bar.rs` | bottom-anchored operations log & file path strip |
 | `src/views/units/` | Master-Detail units studio: `mod`, `roster_list`, `unit_overview`, `unit_stats`, `unit_masteries`, `unit_inventory` |
 | `src/views/convoy.rs` | 1,329-slot storage warehouse with dynamic reactive updates, Nucleo search, and category filter pills |

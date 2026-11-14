@@ -23,7 +23,7 @@ use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
     BadgeVariant, ButtonSize, ButtonVariant, DataTableProps, TableColumnDef, card_panel,
-    category_filter_bar, search_input_box, ui_badge, ui_button, ui_data_table, ui_number_input,
+    category_filter_bar, search_input_box, ui_badge, ui_button, ui_data_table,
 };
 
 /// Presentation model for a single relationship pair.
@@ -241,6 +241,16 @@ pub fn supports_pane(
                 let mut list = Vec::new();
 
                 if let Some(mat) = matrix {
+                    // Pre-build active flags set ONCE (O(1) lookups instead of 10,000+ binary parsings)
+                    let active_flags: HashSet<u32> = save
+                        .flags()
+                        .maps
+                        .iter()
+                        .flat_map(|m| &m.flags)
+                        .filter(|f| f.value != 0)
+                        .map(|f| f.hash)
+                        .collect();
+
                     let mut sorted_hashes: Vec<u32> = mat.entries.keys().copied().collect();
                     sorted_hashes.sort();
 
@@ -255,7 +265,6 @@ pub fn supports_pane(
 
                             let (rank_label, rank_variant) = support_rank_badge(entry.points);
 
-                            // Conversation flags
                             let h_c =
                                 SupportMatrixAggregate::conversation_flag_hash(raw_a, raw_b, "C");
                             let h_b =
@@ -265,10 +274,10 @@ pub fn supports_pane(
                             let h_s =
                                 SupportMatrixAggregate::conversation_flag_hash(raw_a, raw_b, "S");
 
-                            let conv_c_unlocked = save.get_flag_value(h_c).unwrap_or(0) != 0;
-                            let conv_b_unlocked = save.get_flag_value(h_b).unwrap_or(0) != 0;
-                            let conv_a_unlocked = save.get_flag_value(h_a).unwrap_or(0) != 0;
-                            let conv_s_unlocked = save.get_flag_value(h_s).unwrap_or(0) != 0;
+                            let conv_c_unlocked = active_flags.contains(&h_c);
+                            let conv_b_unlocked = active_flags.contains(&h_b);
+                            let conv_a_unlocked = active_flags.contains(&h_a);
+                            let conv_s_unlocked = active_flags.contains(&h_s);
 
                             list.push(SupportPairDisplay {
                                 pair_hash,
@@ -345,7 +354,7 @@ pub fn supports_pane(
         let columns = vec![
             TableColumnDef::fixed(col_pair.clone(), 60.0),
             TableColumnDef::fixed(col_bond.clone(), 240.0),
-            TableColumnDef::fixed(col_points.clone(), 160.0),
+            TableColumnDef::fixed(col_points.clone(), 140.0),
             TableColumnDef::fixed(col_rank.clone(), 120.0),
             TableColumnDef::fixed(col_conv.clone(), 180.0),
             TableColumnDef::flex(col_action.clone()),
@@ -364,106 +373,18 @@ pub fn supports_pane(
             render_row: Box::new(move |pair: &SupportPairDisplay, row_idx: usize| {
                 let pair_hash = pair.pair_hash;
                 let cur_pts = pair.points;
-                let pts_sig = signal(cur_pts);
                 let known = known_hashes_for_rows.clone();
-
-                let conv_badges = view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(ui_badge(
-                        "C",
-                        if pair.conv_c_unlocked {
-                            BadgeVariant::Success
-                        } else {
-                            BadgeVariant::Default
-                        },
-                    ))
-                    .child(ui_badge(
-                        "B",
-                        if pair.conv_b_unlocked {
-                            BadgeVariant::Success
-                        } else {
-                            BadgeVariant::Default
-                        },
-                    ))
-                    .child(ui_badge(
-                        "A",
-                        if pair.conv_a_unlocked {
-                            BadgeVariant::Success
-                        } else {
-                            BadgeVariant::Default
-                        },
-                    ))
-                    .child(ui_badge(
-                        "S",
-                        if pair.conv_s_unlocked {
-                            BadgeVariant::Accent
-                        } else {
-                            BadgeVariant::Default
-                        },
-                    ));
-
-                let known_for_edit = known.clone();
-                let pts_control = ui_number_input(
-                    pts_sig,
-                    0u32,
-                    3200u32,
-                    200u32,
-                    None,
-                    Some("pts"),
-                    move |new_pts: u32| {
-                        state.with(|s| {
-                            let cmd = SetSupportPairPointsCommand::new(
-                                pair_hash,
-                                new_pts,
-                                known_for_edit.clone(),
-                            );
-                            let _ = s.dispatch_command(Box::new(cmd));
-                            status_text.set(s.status_message.clone());
-                        });
-                        supports_rev.set(supports_rev.get().wrapping_add(1));
-                    },
-                );
-
-                let known_for_max = known.clone();
+                let known_for_reset = known.clone();
                 let max_btn_lbl = max_btn_text_clone.clone();
                 let reset_btn_lbl = reset_btn_text_clone.clone();
 
-                let actions = view()
-                    .flex_row()
-                    .gap(px(6.0))
-                    .child(ui_button(
-                        max_btn_lbl,
-                        ButtonVariant::Primary,
-                        ButtonSize::Sm,
-                        move || {
-                            state.with(|s| {
-                                let cmd = SetSupportPairPointsCommand::new(
-                                    pair_hash,
-                                    3200,
-                                    known_for_max.clone(),
-                                );
-                                let _ = s.dispatch_command(Box::new(cmd));
-                                status_text.set(s.status_message.clone());
-                            });
-                            supports_rev.set(supports_rev.get().wrapping_add(1));
-                        },
-                    ))
-                    .child(ui_button(
-                        reset_btn_lbl,
-                        ButtonVariant::Secondary,
-                        ButtonSize::Sm,
-                        move || {
-                            state.with(|s| {
-                                let cmd =
-                                    SetSupportPairPointsCommand::new(pair_hash, 0, known.clone());
-                                let _ = s.dispatch_command(Box::new(cmd));
-                                status_text.set(s.status_message.clone());
-                            });
-                            supports_rev.set(supports_rev.get().wrapping_add(1));
-                        },
-                    ));
+                let conv_summary = format!(
+                    "C:{} B:{} A:{} S:{}",
+                    if pair.conv_c_unlocked { "✓" } else { "–" },
+                    if pair.conv_b_unlocked { "✓" } else { "–" },
+                    if pair.conv_a_unlocked { "✓" } else { "–" },
+                    if pair.conv_s_unlocked { "✓" } else { "–" }
+                );
 
                 view()
                     .flex_row()
@@ -485,14 +406,69 @@ pub fn supports_pane(
                                 .text_color(colors::TEXT_PRIMARY),
                         ),
                     )
-                    .child(view().w(px(160.0)).child(pts_control))
+                    .child(
+                        view().w(px(140.0)).child(
+                            text(format!("{} pts", cur_pts))
+                                .text_xs()
+                                .font_family("monospace")
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(colors::TEXT_PRIMARY),
+                        ),
+                    )
                     .child(
                         view()
                             .w(px(120.0))
                             .child(ui_badge(pair.rank_label, pair.rank_variant)),
                     )
-                    .child(view().w(px(180.0)).child(conv_badges))
-                    .child(view().flex_1().child(actions))
+                    .child(
+                        view().w(px(180.0)).child(
+                            text(conv_summary)
+                                .text_xs()
+                                .font_family("monospace")
+                                .text_color(colors::TEXT_SECONDARY),
+                        ),
+                    )
+                    .child(
+                        view().flex_1().child(
+                            view()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(ui_button(
+                                    max_btn_lbl,
+                                    ButtonVariant::Primary,
+                                    ButtonSize::Sm,
+                                    move || {
+                                        state.with(|s| {
+                                            let cmd = SetSupportPairPointsCommand::new(
+                                                pair_hash,
+                                                3200,
+                                                known.clone(),
+                                            );
+                                            let _ = s.dispatch_command(Box::new(cmd));
+                                            status_text.set(s.status_message.clone());
+                                        });
+                                        supports_rev.set(supports_rev.get().wrapping_add(1));
+                                    },
+                                ))
+                                .child(ui_button(
+                                    reset_btn_lbl,
+                                    ButtonVariant::Secondary,
+                                    ButtonSize::Sm,
+                                    move || {
+                                        state.with(|s| {
+                                            let cmd = SetSupportPairPointsCommand::new(
+                                                pair_hash,
+                                                0,
+                                                known_for_reset.clone(),
+                                            );
+                                            let _ = s.dispatch_command(Box::new(cmd));
+                                            status_text.set(s.status_message.clone());
+                                        });
+                                        supports_rev.set(supports_rev.get().wrapping_add(1));
+                                    },
+                                )),
+                        ),
+                    )
             }),
         })
     });

@@ -47,155 +47,6 @@ pub fn FefwSaveEditorApp(
     let settings_open = signal(false);
     let close_confirm_open = signal(false);
 
-    // Global Ergonomic Keyboard Shortcuts
-    // ⌘1..⌘5: Quick tab navigation
-    on_key("mod+1", move |_| {
-        if has_save.get() {
-            active_tab.set(Tab::Units);
-        }
-    });
-    on_key("mod+2", move |_| {
-        if has_save.get() {
-            active_tab.set(Tab::Convoy);
-        }
-    });
-    on_key("mod+3", move |_| {
-        if has_save.get() {
-            active_tab.set(Tab::Economy);
-        }
-    });
-    on_key("mod+4", move |_| {
-        if has_save.get() {
-            active_tab.set(Tab::Supports);
-        }
-    });
-    on_key("mod+5", move |_| {
-        if has_save.get() {
-            active_tab.set(Tab::Flags);
-        }
-    });
-    // ⌘O: Open file
-    on_key("mod+o", move |_| {
-        let last_dir = state.with(|s| s.config.last_game_folder.clone());
-        let mut dialog =
-            rfd::FileDialog::new().add_filter("FEFW Save Files", &["sav", "bin", "dat", "*"]);
-        if let Some(dir) = last_dir {
-            dialog = dialog.set_directory(dir);
-        }
-        if let Some(path) = dialog.pick_file() {
-            state.with(|s| {
-                s.load_path(path);
-                status_text.set(s.status_message.clone());
-                let loaded = s.save_file.is_some();
-                has_save.set(loaded);
-                is_dirty.set(false);
-            });
-        }
-    });
-    // ⌘⇧O: Open folder
-    on_key("mod+shift+o", move |_| {
-        let last_dir = state.with(|s| s.config.last_game_folder.clone());
-        let mut dialog = rfd::FileDialog::new();
-        if let Some(dir) = last_dir {
-            dialog = dialog.set_directory(dir);
-        }
-        if let Some(folder) = dialog.pick_folder() {
-            state.with(|s| {
-                s.load_path(folder);
-                status_text.set(s.status_message.clone());
-                let loaded = s.save_file.is_some();
-                has_save.set(loaded);
-                is_dirty.set(false);
-            });
-        }
-    });
-    // ⌘[: Previous slot in folder
-    on_key("mod+[", move |_| {
-        if has_save.get() {
-            state.with(|s| {
-                if s.prev_slot() {
-                    status_text.set(s.status_message.clone());
-                    is_dirty.set(false);
-                }
-            });
-        }
-    });
-    // ⌘]: Next slot in folder
-    on_key("mod+]", move |_| {
-        if has_save.get() {
-            state.with(|s| {
-                if s.next_slot() {
-                    status_text.set(s.status_message.clone());
-                    is_dirty.set(false);
-                }
-            });
-        }
-    });
-    // ⌘S: Save current file
-    on_key("mod+s", move |_| {
-        if has_save.get() && is_dirty.get() {
-            state.with(|s| {
-                s.save_current();
-                status_text.set(s.status_message.clone());
-                is_dirty.set(s.is_dirty());
-            });
-        }
-    });
-    // ⌘⇧S: Save As...
-    on_key("mod+shift+s", move |_| {
-        if has_save.get()
-            && let Some(target_path) = rfd::FileDialog::new()
-                .add_filter("FEFW Save Files", &["sav", "bin", "dat", "*"])
-                .set_file_name("slot_backup.sav")
-                .save_file()
-        {
-            state.with(|s| {
-                s.save_as_file(target_path);
-                status_text.set(s.status_message.clone());
-                is_dirty.set(s.is_dirty());
-            });
-        }
-    });
-    // ⌘W: Close file
-    on_key("mod+w", move |_| {
-        if has_save.get() {
-            if is_dirty.get() {
-                close_confirm_open.set(true);
-            } else {
-                state.with(|s| {
-                    s.close_file();
-                    status_text.set(s.status_message.clone());
-                });
-                has_save.set(false);
-                is_dirty.set(false);
-            }
-        }
-    });
-    // ⌘,: Settings Dialog
-    on_key("mod+,", move |_| {
-        settings_open.set(true);
-    });
-    // ⌘Z: Undo
-    on_key("mod+z", move |_| {
-        if has_save.get() {
-            state.with(|s| {
-                let _ = s.undo();
-                status_text.set(s.status_message.clone());
-                is_dirty.set(s.is_dirty());
-            });
-        }
-    });
-    // ⌘⇧Z: Redo
-    on_key("mod+shift+z", move |_| {
-        if has_save.get() {
-            state.with(|s| {
-                let _ = s.redo();
-                status_text.set(s.status_message.clone());
-                is_dirty.set(s.is_dirty());
-            });
-        }
-    });
-
     view()
         .flex_col()
         .w_full()
@@ -273,27 +124,16 @@ pub fn FefwSaveEditorApp(
                                         .text_color(colors::TEXT_MUTED),
                                     ),
                             )
-                            // Dynamic Tab Panes via NSH when(...)
-                            .child(when(
-                                move || active_tab.get() == Tab::Units,
-                                move || units_pane(state, status_text, selected_unit),
-                            ))
-                            .child(when(
-                                move || active_tab.get() == Tab::Convoy,
-                                move || convoy_pane(state, status_text),
-                            ))
-                            .child(when(
-                                move || active_tab.get() == Tab::Economy,
-                                move || economy_pane(state, status_text),
-                            ))
-                            .child(when(
-                                move || active_tab.get() == Tab::Supports,
-                                move || supports_pane(state, status_text),
-                            ))
-                            .child(when(
-                                move || active_tab.get() == Tab::Flags,
-                                move || flags_pane(state, status_text),
-                            )),
+                            // Dynamic Tab Panes via NSH dynamic(...)
+                            .child(dynamic(move || match active_tab.get() {
+                                Tab::Units => {
+                                    units_pane(state, status_text, selected_unit).into_element()
+                                }
+                                Tab::Convoy => convoy_pane(state, status_text).into_element(),
+                                Tab::Economy => economy_pane(state, status_text).into_element(),
+                                Tab::Supports => supports_pane(state, status_text).into_element(),
+                                Tab::Flags => flags_pane(state, status_text).into_element(),
+                            })),
                     )
             },
         ))

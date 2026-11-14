@@ -36,7 +36,7 @@ struct DualWriter {
 
 impl Write for DualWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let _ = std::io::stdout().write(buf);
+        let _ = std::io::stderr().write(buf);
         if let Ok(mut f) = self.file.lock() {
             let _ = f.write(buf);
         }
@@ -44,7 +44,7 @@ impl Write for DualWriter {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
         if let Ok(mut f) = self.file.lock() {
             let _ = f.flush();
         }
