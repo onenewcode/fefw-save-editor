@@ -22,8 +22,10 @@ specification.
 mutation entry points. Application commands and batch synchronization reuse them, so
 block lookup, bounds, and missing-block errors stay in one place.
 
-`SaveFile::new_unit` copies only the template unit's bytes through `copy_object` and then
-splices them into the target pool; it does not deep-clone the entire `SaveFile`.
+`SaveFile::new_unit` and `copy_unit_within` clone unit bytes through `copy_object` and
+splice them into the target pool without deep-cloning the `SaveFile`. `SaveFile::unit_count`
+and `find_unit_index_by_pid` inspect header offsets and Person IDs without deserializing
+unit bodies.
 `UnitPreset` covers identity, class, level/EXP, HP, gained stats, and mastery EXP;
 inventory replacement is not part of the preset contract.
 

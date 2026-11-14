@@ -27,8 +27,8 @@ pub fn render_unit_stats(
     let initial_stats = state.with(|s| {
         s.save_file
             .as_ref()
-            .and_then(|f| f.units().ok())
-            .and_then(|u| u.get(unit_idx).map(|unit| unit.stats.to_array()))
+            .and_then(|f| f.unit_at(unit_idx).ok())
+            .map(|u| u.stats.to_array())
             .unwrap_or([0i16; 9])
     });
 
@@ -166,10 +166,8 @@ pub fn render_unit_stats(
                                             let mut stats = s
                                                 .save_file
                                                 .as_ref()
-                                                .and_then(|f| f.units().ok())
-                                                .and_then(|u| {
-                                                    u.get(unit_idx).map(|unit| unit.stats)
-                                                })
+                                                .and_then(|f| f.unit_at(unit_idx).ok())
+                                                .map(|u| u.stats)
                                                 .unwrap_or_default();
 
                                             let mut stats_arr = stats.to_array();

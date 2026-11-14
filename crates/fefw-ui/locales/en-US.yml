@@ -12,8 +12,10 @@ app:
 
 empty_state:
   title: "No Save File Loaded"
-  desc: "Select a Fire Emblem Three Houses save slot file (e.g., slot_01.bin) or drag and drop it here to begin editing."
+  desc: "Select a game save folder (e.g., 000) or an individual save slot file to begin editing."
   open_btn: "Open Save File..."
+  open_folder_btn: "Open Game Folder..."
+  open_file_btn: "Open Save File..."
   guarantees_title: "Safety Guarantees & Features:"
   guarantee_atomic: "Non-destructive atomic save (.tmp + swap) with original virgin .bak preservation"
   guarantee_undo: "100-step transactional Undo/Redo stack protecting all in-memory edits"
@@ -40,7 +42,8 @@ tab_headers:
   flags_desc: "Search and toggle story progression, recruitment, and event flags."
 
 action:
-  open: "Open Save..."
+  open: "Open File..."
+  open_folder: "Open Folder..."
   detect: "Auto-Detect"
   save: "Save File"
   save_as: "Save As..."

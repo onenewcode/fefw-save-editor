@@ -12,8 +12,10 @@ app:
 
 empty_state:
   title: "セーブデータが読み込まれていません"
-  desc: "風花雪月のセーブファイル（例：slot_01.bin）を選択またはドラッグ＆ドロップして編集を開始してください。"
+  desc: "セーブフォルダ（例：000）または個別のセーブファイルを選択して編集を開始してください。"
   open_btn: "セーブファイルを開く..."
+  open_folder_btn: "セーブフォルダを開く..."
+  open_file_btn: "個別ファイルを開く..."
   guarantees_title: "安全性保証と機能："
   guarantee_atomic: "非破壊的アトミック保存（.tmp + リネーム）とオリジナル .bak の保持"
   guarantee_undo: "100 段階のトランザクション Undo/Redo でメモリ上の編集を保護"
@@ -40,7 +42,8 @@ tab_headers:
   flags_desc: "ストーリー進行、仲間加入、機能開放フラグを検索・切り替えます。"
 
 action:
-  open: "セーブを開く..."
+  open: "ファイルを開く..."
+  open_folder: "フォルダを開く..."
   detect: "自動検出"
   save: "変更を保存"
   save_as: "名前を付けて保存..."

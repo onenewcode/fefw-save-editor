@@ -254,11 +254,7 @@ impl SetUnitMasteryCommand {
 
 impl Command for SetUnitMasteryCommand {
     fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
-        let units = save.units()?;
-        if self.unit_idx >= units.len() {
-            return Err(SaveError::UnitNotFound(self.unit_idx as u32));
-        }
-        let u = &units[self.unit_idx];
+        let u = save.unit_at(self.unit_idx)?;
         if self.old_exp.is_none() {
             let current = u.masteries.get(self.entry_idx).map(|m| m.exp).unwrap_or(0);
             self.old_exp = Some(current);
@@ -269,14 +265,8 @@ impl Command for SetUnitMasteryCommand {
 
     fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
         if let Some(old) = self.old_exp {
-            let units = save.units()?;
-            if self.unit_idx < units.len() {
-                units[self.unit_idx].write_mastery_exp_in_place(
-                    &mut save.container.payload,
-                    self.entry_idx,
-                    old,
-                );
-            }
+            let u = save.unit_at(self.unit_idx)?;
+            u.write_mastery_exp_in_place(&mut save.container.payload, self.entry_idx, old);
         }
         Ok(())
     }
@@ -309,11 +299,7 @@ impl SetUnitClassCommand {
 
 impl Command for SetUnitClassCommand {
     fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
-        let units = save.units()?;
-        if self.unit_idx >= units.len() {
-            return Err(SaveError::UnitNotFound(self.unit_idx as u32));
-        }
-        let u = &units[self.unit_idx];
+        let u = save.unit_at(self.unit_idx)?;
         if self.old_jid.is_none() {
             self.old_jid = Some(u.active_class);
         }
@@ -323,10 +309,8 @@ impl Command for SetUnitClassCommand {
 
     fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
         if let Some(old) = self.old_jid {
-            let units = save.units()?;
-            if self.unit_idx < units.len() {
-                units[self.unit_idx].write_active_class_in_place(&mut save.container.payload, old);
-            }
+            let u = save.unit_at(self.unit_idx)?;
+            u.write_active_class_in_place(&mut save.container.payload, old);
         }
         Ok(())
     }
@@ -363,11 +347,7 @@ impl SetUnitHpCommand {
 
 impl Command for SetUnitHpCommand {
     fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
-        let units = save.units()?;
-        if self.unit_idx >= units.len() {
-            return Err(SaveError::UnitNotFound(self.unit_idx as u32));
-        }
-        let u = &units[self.unit_idx];
+        let u = save.unit_at(self.unit_idx)?;
         if self.old_hp.is_none() {
             self.old_hp = Some(u.hp);
             self.old_max_hp = Some(u.max_hp);
@@ -378,14 +358,8 @@ impl Command for SetUnitHpCommand {
 
     fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
         if let (Some(old_hp), Some(old_max)) = (self.old_hp, self.old_max_hp) {
-            let units = save.units()?;
-            if self.unit_idx < units.len() {
-                units[self.unit_idx].write_hp_in_place(
-                    &mut save.container.payload,
-                    old_hp,
-                    old_max,
-                );
-            }
+            let u = save.unit_at(self.unit_idx)?;
+            u.write_hp_in_place(&mut save.container.payload, old_hp, old_max);
         }
         Ok(())
     }

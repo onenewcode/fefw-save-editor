@@ -47,9 +47,11 @@ Electron, or C-FFI bridge; it calls `fefw-core` in process.
 | :--- | :--- |
 | `assets/icons/*.svg` | Vector SVG assets (`gear`, `folder`, `swords`, `monitor`, `sun`, `moon`, `shield`) |
 | `locales/*.yml` | Runtime UI translation packs (`en-US`, `zh-CN`, `ja-JP`, ...) |
-| `src/main.rs` | platform entry point (`run_app`) |
-| `src/app.rs` | root layout & component coordinator with global keyboard shortcuts (`mod+1..5`, `mod+o`, `mod+s`, `mod+shift+s`, `mod+w`, `mod+,`, `mod+z`, `mod+shift+z`) |
-| `src/state.rs` | `AppState`, `Tab` enum, CQRS `dispatch_command`, dirty tracking, load/save/close actions |
+| `src/main.rs` | platform entry point (`run_app`) with dual logging (console + file) and backup path init |
+| `src/paths.rs` | `AppPaths` dedicated directory resolution (`app_dir`, `logs_dir`, `log_file`, `backups_dir`, `config_file`) |
+| `src/config.rs` | `AppConfig` user preferences & session persistence (`last_game_folder`, `last_save_file`) |
+| `src/app.rs` | root layout & component coordinator with global keyboard shortcuts (`mod+1..5`, `mod+o`, `mod+shift+o`, `mod+s`, `mod+shift+s`, `mod+w`, `mod+,`, `mod+z`, `mod+shift+z`, `mod+[`, `mod+]`) |
+| `src/state.rs` | `AppState`, `Tab` enum, CQRS `dispatch_command`, slot scanning & navigation (`load_folder`, `switch_slot`), dirty tracking, load/save/close actions |
 | `src/theme.rs` | `ThemeMode` (System/Light/Dark), semantic design tokens & dual-appearance palette ([`AdaptiveColor`]) |
 | `src/i18n/mod.rs` | UI i18n module exports (`UiI18n`, `LocaleMeta`, `LocaleBundle`) |
 | `src/i18n/engine.rs` | `UiI18n` runtime locale discovery, lazy per-language loading, strict No-Fallback |

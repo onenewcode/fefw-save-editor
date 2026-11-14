@@ -41,10 +41,3 @@ flowchart LR
 | `crates/fefw-assets/src/error.rs` | `AssetError` (`Io`, `CatalogNotFound`, `Corrupted`) |
 | `crates/fefw-assets/data/common/` | `common.rkyv` (language-free zero-copy topology archive) |
 | `crates/fefw-assets/data/<lang>/` | `catalog.rkyv` (runtime zero-copy archive) and optional `*.yml` (inspection files) |
-| `crates/fefw-extractor/src/diagnostics.rs` | `ExtractionReport`: field-level ignored/failed/fallback logs and severity/count summary |
-| `crates/fefw-extractor/src/{romfs,msbt,export}.rs` | RomFS/MSBT → `catalog.rkyv` & YAML inspection extractor (configurable via `--lang`, `--out`, `--format`); each module reports skipped and recovered fields |
-| `crates/fefw-extractor/tests/extraction_logging.rs` | CLI regression test asserting diagnostic reasons for missing, ignored, and failed fields |
-
-`fefw-extractor` records each ignored, failed, and fallback field with a stage, reason, action,
-path/identifier context, and example value. `ExtractionReport` emits per-field diagnostics and a
-final count summary; fatal export errors are logged before the CLI exits.

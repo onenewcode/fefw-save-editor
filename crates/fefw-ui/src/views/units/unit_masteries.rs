@@ -41,8 +41,8 @@ pub fn render_unit_masteries(
         let masteries = s
             .save_file
             .as_ref()
-            .and_then(|f| f.units().ok())
-            .and_then(|u| u.get(unit_idx).map(|unit| unit.masteries.clone()))
+            .and_then(|f| f.unit_at(unit_idx).ok())
+            .map(|u| u.masteries)
             .unwrap_or_default();
         (0..13)
             .map(|i| masteries.get(i).map(|m| m.exp).unwrap_or(0))

@@ -73,12 +73,7 @@ pub fn render_roster_list(
                     move || {
                         let _ = roster_rev.get();
                         state.with(|s| {
-                            let count = s
-                                .save_file
-                                .as_ref()
-                                .and_then(|f| f.units().ok())
-                                .map(|u| u.len())
-                                .unwrap_or(0);
+                            let count = s.save_file.as_ref().map_or(0, |f| f.unit_count());
                             format!("{count} Units")
                         })
                     },
@@ -250,7 +245,7 @@ pub fn render_roster_list(
                                 match save.new_unit(tmpl_idx, 0x12345678, 0x87654321) {
                                     Ok(()) => {
                                         s.is_dirty = true;
-                                        let new_count = save.units().map(|u| u.len()).unwrap_or(1);
+                                        let new_count = save.unit_count();
                                         let new_idx = new_count.saturating_sub(1);
                                         s.selected_unit_idx = new_idx;
                                         selected_unit.set(new_idx);
@@ -280,16 +275,10 @@ pub fn render_roster_list(
                         state.with(|s| {
                             if let Some(save) = &mut s.save_file {
                                 let idx = s.selected_unit_idx;
-                                let snapshot = save.clone();
-                                let tmpl = match save.units().ok().and_then(|u| u.get(idx).cloned())
-                                {
-                                    Some(t) => t,
-                                    None => return,
-                                };
-                                match save.copy_unit_from(&snapshot, &tmpl, None) {
+                                match save.copy_unit_within(idx, None) {
                                     Ok(()) => {
                                         s.is_dirty = true;
-                                        let new_count = save.units().map(|u| u.len()).unwrap_or(1);
+                                        let new_count = save.unit_count();
                                         let new_idx = new_count.saturating_sub(1);
                                         s.selected_unit_idx = new_idx;
                                         selected_unit.set(new_idx);

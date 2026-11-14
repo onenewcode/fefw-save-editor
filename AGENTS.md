@@ -2,15 +2,16 @@
 
 ## Required
 
-- Before editing, follow [git workflow](docs/development/git-workflow.md):
-  use a task-owned branch/worktree; work on `main` only when explicitly declared.
+- Before editing, follow [git workflow](docs/development/git-workflow.md).
 - Before reading or changing code under `crates/`, read
   `docs/architecture/ARCHITECTURE.md` and the relevant layer document it links to.
 - When adding or modifying code, update `docs/architecture/` in the same change: source
-  file tables, dependency rules, and mechanisms must stay accurate. Architecture links
-  are one-way (top-level → detail; no back-links, no external docs).
-- Describe only implemented behavior. GUI view panes currently render placeholder data;
-  feature status is in `docs/features/FEATURES.md`.
+  file tables, dependency rules, and mechanisms must stay accurate. When adding new
+  modules, crates, or subsystems, add dedicated `.md` documents under `docs/architecture/`
+  and link them from `ARCHITECTURE.md`. If documentation drift is discovered anywhere,
+  correct it immediately. Architecture links are one-way (top-level → detail; no
+  back-links, no external docs).
+- Describe only implemented behavior. GUI view panes currently render placeholder data.
 
 ## Conventions
 
@@ -33,6 +34,4 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
 
-Other docs: `docs/development/git-workflow.md`, `docs/save-format/SAVE_FORMAT.md`,
-`docs/features/FEATURES.md`,
-`docs/acceptance/ACCEPTANCE.md`.
+Other docs: `docs/development/git-workflow.md`, `docs/architecture/save-format.md`.

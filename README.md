@@ -53,7 +53,7 @@ cargo test --workspace
 
 The desktop app supports macOS, Windows, and Linux (on Linux, `fefw-ui` requires GTK 4 and GStreamer: `sudo apt install libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev` on Debian/Ubuntu). The core engine is implemented and
 tested (29 tests); the desktop view panes are still a scaffold rendering placeholder
-data. See the [feature catalog](docs/features/FEATURES.md) for status.
+data.
 
 ## Development
 
@@ -65,10 +65,8 @@ This repository supports semantic code analysis and Agent Skills for AI-assisted
 
 ## Documentation
 
-- [Architecture](docs/architecture/ARCHITECTURE.md) — layering, source-tree map, infrastructure
-- [Save format](docs/save-format/SAVE_FORMAT.md) — binary fields and 38 mutation operations
-- [Features](docs/features/FEATURES.md) — feature catalog and implementation status
-- [Acceptance](docs/acceptance/ACCEPTANCE.md) — test and QA criteria
+- [Architecture](docs/architecture/ARCHITECTURE.md) — layering, source-tree map, dependency boundaries
+- [Save format](docs/architecture/save-format.md) — binary container layout, hashing, and domain schemas
 - [CLI usage](crates/fefw-cli/README.md) — `fefw-editor` commands
 - [Asset extractor](crates/fefw-extractor/README.md) — RomFS/MSBT extraction guide
 

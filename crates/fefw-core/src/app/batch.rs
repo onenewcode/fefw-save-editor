@@ -28,7 +28,7 @@ impl SlotMatrixRow {
     pub fn from_save(slot_name: &str, save: &SaveFile) -> Self {
         let eco = save.economy().ok().flatten().unwrap_or_default();
         let st = save.settings().unwrap_or_default();
-        let units = save.units().unwrap_or_default();
+        let unit_count = save.unit_count();
 
         Self {
             slot_name: slot_name.to_string(),
@@ -38,7 +38,7 @@ impl SlotMatrixRow {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
-            unit_count: units.len(),
+            unit_count,
             gold: eco.gold,
             renown: eco.renown,
             karma_shards: eco.karma_shards,
@@ -85,9 +85,8 @@ impl BatchPropagator {
 
     /// Propagate Convoy warehouse contents from source save to all target save files.
     pub fn sync_convoy(source: &SaveFile, targets: &mut [&mut SaveFile]) -> Result<usize> {
-        let source_convoy = match source.convoy()? {
-            Some(c) => c,
-            None => return Err(SaveError::BlockNotFound("Transporter".to_string())),
+        let Some(source_convoy) = source.convoy()? else {
+            return Err(SaveError::BlockNotFound("Transporter".to_string()));
         };
         let mut updated = 0;
         for target in targets.iter_mut() {

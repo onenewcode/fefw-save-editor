@@ -47,7 +47,7 @@ cargo test --workspace
 ```
 
 桌面应用支持 macOS、Windows 与 Linux（Linux 下编译 `fefw-ui` 需安装 GTK 4 与 GStreamer：`sudo apt install libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`）。核心引擎已实现并通过 29 项测试；桌面视图面板
-仍为展示占位数据的脚手架。各功能状态见[功能目录](docs/features/FEATURES.md)。
+仍为展示占位数据的脚手架。
 
 ## 开发
 
@@ -61,9 +61,7 @@ cargo test --workspace
 ## 文档
 
 - [架构文档](docs/architecture/ARCHITECTURE.md)
-- [存储格式规范](docs/save-format/SAVE_FORMAT.md)
-- [功能目录](docs/features/FEATURES.md)
-- [验收测试](docs/acceptance/ACCEPTANCE.md)
+- [存储格式规范](docs/architecture/save-format.md)
 - [CLI 使用文档](crates/fefw-cli/README.md)
 - [资产提取器指南](crates/fefw-extractor/README.md)
 

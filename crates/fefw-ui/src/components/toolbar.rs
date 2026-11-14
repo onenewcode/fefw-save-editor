@@ -58,7 +58,7 @@ pub fn render_toolbar(
                         .text_color(colors::TEXT_HEADING),
                 )
                 .child(ui_badge("STUDIO", BadgeVariant::Accent))
-                // Active file indicator
+                // Active file indicator & slot navigator
                 .child(when(
                     move || has_save.get(),
                     move || {
@@ -68,15 +68,69 @@ pub fn render_toolbar(
                             .gap(px(8.0))
                             .child(
                                 text(move || {
-                                    state
-                                        .with(|s| s.current_file_name())
-                                        .map(|name| format!("· {name}"))
-                                        .unwrap_or_default()
+                                    state.with(|s| {
+                                        if let Some(folder) = &s.game_folder {
+                                            let folder_name = folder
+                                                .file_name()
+                                                .and_then(|n| n.to_str())
+                                                .unwrap_or("folder");
+                                            let slot = s.active_slot_name();
+                                            let count = s.available_slots.len();
+                                            if count > 1 {
+                                                format!(
+                                                    "· 📁 {folder_name} / {slot} ({}/{count})",
+                                                    s.active_slot_idx + 1
+                                                )
+                                            } else {
+                                                format!("· 📁 {folder_name} / {slot}")
+                                            }
+                                        } else {
+                                            s.current_file_name()
+                                                .map(|name| format!("· {name}"))
+                                                .unwrap_or_default()
+                                        }
+                                    })
                                 })
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors::TEXT_SECONDARY),
                             )
+                            // Slot switcher buttons when folder has multiple slots
+                            .child(when(
+                                move || state.with(|s| s.available_slots.len() > 1),
+                                move || {
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .child(ui_button(
+                                            "◀",
+                                            ButtonVariant::Ghost,
+                                            ButtonSize::Sm,
+                                            move || {
+                                                state.with(|s| {
+                                                    if s.prev_slot() {
+                                                        status_text.set(s.status_message.clone());
+                                                        is_dirty.set(false);
+                                                    }
+                                                });
+                                            },
+                                        ))
+                                        .child(ui_button(
+                                            "▶",
+                                            ButtonVariant::Ghost,
+                                            ButtonSize::Sm,
+                                            move || {
+                                                state.with(|s| {
+                                                    if s.next_slot() {
+                                                        status_text.set(s.status_message.clone());
+                                                        is_dirty.set(false);
+                                                    }
+                                                });
+                                            },
+                                        ))
+                                },
+                            ))
                             .child(when(
                                 move || is_dirty.get(),
                                 move || ui_badge("UNSAVED", BadgeVariant::Warning),
@@ -111,12 +165,40 @@ pub fn render_toolbar(
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     move || {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("FEFW Save Files", &["sav", "bin", "dat", "*"])
-                            .pick_file()
-                        {
+                        let last_dir = state.with(|s| s.config.last_game_folder.clone());
+                        let mut dialog = rfd::FileDialog::new()
+                            .add_filter("FEFW Save Files", &["sav", "bin", "dat", "*"]);
+                        if let Some(dir) = last_dir {
+                            dialog = dialog.set_directory(dir);
+                        }
+                        if let Some(path) = dialog.pick_file() {
                             state.with(|s| {
-                                s.load_file(path);
+                                s.load_path(path);
+                                status_text.set(s.status_message.clone());
+                                let loaded = s.save_file.is_some();
+                                has_save.set(loaded);
+                                is_dirty.set(false);
+                            });
+                        }
+                    },
+                ))
+                // 2. Open Folder
+                .child(ui_button(
+                    move || {
+                        let _ = lang_signal.get();
+                        state.with(|s| s.t("action.open_folder"))
+                    },
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    move || {
+                        let last_dir = state.with(|s| s.config.last_game_folder.clone());
+                        let mut dialog = rfd::FileDialog::new();
+                        if let Some(dir) = last_dir {
+                            dialog = dialog.set_directory(dir);
+                        }
+                        if let Some(folder) = dialog.pick_folder() {
+                            state.with(|s| {
+                                s.load_path(folder);
                                 status_text.set(s.status_message.clone());
                                 let loaded = s.save_file.is_some();
                                 has_save.set(loaded);

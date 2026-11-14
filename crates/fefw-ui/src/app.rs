@@ -29,10 +29,16 @@ pub fn FefwSaveEditorApp(
     _props: FefwSaveEditorAppProps,
     _cx: Scope<FefwSaveEditorAppEvent>,
 ) -> impl IntoElement {
-    let state = stored(AppState::new());
-    let has_save = signal(false);
-    let is_dirty = signal(false);
+    let state = stored({
+        let mut s = AppState::new();
+        s.load_last_session();
+        s
+    });
+    let initial_has_save = state.with(|s| s.save_file.is_some());
+    let initial_dirty = state.with(|s| s.is_dirty());
     let initial_status = state.with(|s| s.status_message.clone());
+    let has_save = signal(initial_has_save);
+    let is_dirty = signal(initial_dirty);
     let active_tab = signal(Tab::Units);
     let status_text = signal(initial_status);
     let selected_unit = signal(0usize);
@@ -70,16 +76,58 @@ pub fn FefwSaveEditorApp(
     });
     // ⌘O: Open file
     on_key("mod+o", move |_| {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("FEFW Save Files", &["sav", "bin", "dat", "*"])
-            .pick_file()
-        {
+        let last_dir = state.with(|s| s.config.last_game_folder.clone());
+        let mut dialog =
+            rfd::FileDialog::new().add_filter("FEFW Save Files", &["sav", "bin", "dat", "*"]);
+        if let Some(dir) = last_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
             state.with(|s| {
-                s.load_file(path);
+                s.load_path(path);
                 status_text.set(s.status_message.clone());
                 let loaded = s.save_file.is_some();
                 has_save.set(loaded);
                 is_dirty.set(false);
+            });
+        }
+    });
+    // ⌘⇧O: Open folder
+    on_key("mod+shift+o", move |_| {
+        let last_dir = state.with(|s| s.config.last_game_folder.clone());
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(dir) = last_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(folder) = dialog.pick_folder() {
+            state.with(|s| {
+                s.load_path(folder);
+                status_text.set(s.status_message.clone());
+                let loaded = s.save_file.is_some();
+                has_save.set(loaded);
+                is_dirty.set(false);
+            });
+        }
+    });
+    // ⌘[: Previous slot in folder
+    on_key("mod+[", move |_| {
+        if has_save.get() {
+            state.with(|s| {
+                if s.prev_slot() {
+                    status_text.set(s.status_message.clone());
+                    is_dirty.set(false);
+                }
+            });
+        }
+    });
+    // ⌘]: Next slot in folder
+    on_key("mod+]", move |_| {
+        if has_save.get() {
+            state.with(|s| {
+                if s.next_slot() {
+                    status_text.set(s.status_message.clone());
+                    is_dirty.set(false);
+                }
             });
         }
     });

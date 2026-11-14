@@ -1,0 +1,4 @@
+*.rkyv binary
+*.sav binary
+*.bin binary
+*.snap binary

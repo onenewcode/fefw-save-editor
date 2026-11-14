@@ -161,7 +161,7 @@ pub(crate) fn splice_with_tree(
         }
     };
 
-    let mut want = HashSet::new();
+    let mut want = HashSet::with_capacity(tree.nodes.len());
     for (i, n) in tree.nodes.iter().enumerate() {
         if n.start < at || n.start >= stop {
             let end = if n.end > stop || (n.end == stop && tree.is_ancestor_or_self(i, owner)) {

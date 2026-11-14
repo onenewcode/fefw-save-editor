@@ -29,17 +29,19 @@ pub fn render_welcome_screen(
         .bg(colors::BG_APP)
         .child(dynamic(move || {
             let _ = lang_signal.get();
-            let (title, desc, open_lbl, g_title, g_atomic, g_snap, g_undo) = state.with(|s| {
-                (
-                    s.t("empty_state.title"),
-                    s.t("empty_state.desc"),
-                    s.t("empty_state.open_btn"),
-                    s.t("empty_state.guarantees_title"),
-                    s.t("empty_state.guarantee_atomic"),
-                    s.t("empty_state.guarantee_snapshot"),
-                    s.t("empty_state.guarantee_undo"),
-                )
-            });
+            let (title, desc, open_folder_lbl, open_file_lbl, g_title, g_atomic, g_snap, g_undo) =
+                state.with(|s| {
+                    (
+                        s.t("empty_state.title"),
+                        s.t("empty_state.desc"),
+                        s.t("empty_state.open_folder_btn"),
+                        s.t("empty_state.open_file_btn"),
+                        s.t("empty_state.guarantees_title"),
+                        s.t("empty_state.guarantee_atomic"),
+                        s.t("empty_state.guarantee_snapshot"),
+                        s.t("empty_state.guarantee_undo"),
+                    )
+                });
 
             view()
                 .flex_col()
@@ -87,26 +89,61 @@ pub fn render_welcome_screen(
                                 .text_center()
                                 .w(px(460.0)),
                         )
-                        // Action Button (Primary)
-                        .child(view().pt(px(8.0)).child(ui_button(
-                            open_lbl,
-                            ButtonVariant::Primary,
-                            ButtonSize::Lg,
-                            move || {
-                                if let Some(path) = rfd::FileDialog::new()
-                                    .add_filter("FEFW Save Files", &["sav", "bin", "dat", "*"])
-                                    .pick_file()
-                                {
-                                    state.with(|s| {
-                                        s.load_file(path);
-                                        status_text.set(s.status_message.clone());
-                                        let loaded = s.save_file.is_some();
-                                        has_save.set(loaded);
-                                        is_dirty.set(false);
-                                    });
-                                }
-                            },
-                        ))),
+                        // Action Buttons (Open Folder & Open File)
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(12.0))
+                                .pt(px(8.0))
+                                .child(ui_button(
+                                    open_folder_lbl,
+                                    ButtonVariant::Primary,
+                                    ButtonSize::Lg,
+                                    move || {
+                                        let last_dir =
+                                            state.with(|s| s.config.last_game_folder.clone());
+                                        let mut dialog = rfd::FileDialog::new();
+                                        if let Some(dir) = last_dir {
+                                            dialog = dialog.set_directory(dir);
+                                        }
+                                        if let Some(folder) = dialog.pick_folder() {
+                                            state.with(|s| {
+                                                s.load_path(folder);
+                                                status_text.set(s.status_message.clone());
+                                                let loaded = s.save_file.is_some();
+                                                has_save.set(loaded);
+                                                is_dirty.set(false);
+                                            });
+                                        }
+                                    },
+                                ))
+                                .child(ui_button(
+                                    open_file_lbl,
+                                    ButtonVariant::Secondary,
+                                    ButtonSize::Lg,
+                                    move || {
+                                        let last_dir =
+                                            state.with(|s| s.config.last_game_folder.clone());
+                                        let mut dialog = rfd::FileDialog::new().add_filter(
+                                            "FEFW Save Files",
+                                            &["sav", "bin", "dat", "*"],
+                                        );
+                                        if let Some(dir) = last_dir {
+                                            dialog = dialog.set_directory(dir);
+                                        }
+                                        if let Some(path) = dialog.pick_file() {
+                                            state.with(|s| {
+                                                s.load_path(path);
+                                                status_text.set(s.status_message.clone());
+                                                let loaded = s.save_file.is_some();
+                                                has_save.set(loaded);
+                                                is_dirty.set(false);
+                                            });
+                                        }
+                                    },
+                                )),
+                        ),
                 )
                 // 2. Safety & Engineering Highlights
                 .child(

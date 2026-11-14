@@ -14,16 +14,18 @@ pub const FNV1_64_PRIME: u64 = 0x0000_0100_0000_01B3;
 /// FNV-1a 32-bit (xor-then-multiply).
 /// Used by container header verification at offset 0x08.
 #[inline]
-pub fn fnv1a_32(data: &[u8]) -> u32 {
+pub const fn fnv1a_32(data: &[u8]) -> u32 {
     fnv1a_32_with_basis(data, FNV1_32_BASIS)
 }
 
 /// FNV-1a 32-bit with custom basis.
 #[inline]
-pub fn fnv1a_32_with_basis(data: &[u8], basis: u32) -> u32 {
+pub const fn fnv1a_32_with_basis(data: &[u8], basis: u32) -> u32 {
     let mut h = basis;
-    for &b in data {
-        h = (h ^ (b as u32)).wrapping_mul(FNV1_32_PRIME);
+    let mut i = 0;
+    while i < data.len() {
+        h = (h ^ (data[i] as u32)).wrapping_mul(FNV1_32_PRIME);
+        i += 1;
     }
     h
 }
@@ -31,16 +33,18 @@ pub fn fnv1a_32_with_basis(data: &[u8], basis: u32) -> u32 {
 /// FNV-1 32-bit (multiply-then-xor).
 /// Used by payload checksum at 0x10C and Block Table name hashing.
 #[inline]
-pub fn fnv1_32(data: &[u8]) -> u32 {
+pub const fn fnv1_32(data: &[u8]) -> u32 {
     fnv1_32_with_basis(data, FNV1_32_BASIS)
 }
 
 /// FNV-1 32-bit with custom basis.
 #[inline]
-pub fn fnv1_32_with_basis(data: &[u8], basis: u32) -> u32 {
+pub const fn fnv1_32_with_basis(data: &[u8], basis: u32) -> u32 {
     let mut h = basis;
-    for &b in data {
-        h = h.wrapping_mul(FNV1_32_PRIME) ^ (b as u32);
+    let mut i = 0;
+    while i < data.len() {
+        h = h.wrapping_mul(FNV1_32_PRIME) ^ (data[i] as u32);
+        i += 1;
     }
     h
 }
@@ -48,16 +52,18 @@ pub fn fnv1_32_with_basis(data: &[u8], basis: u32) -> u32 {
 /// FNV-1 64-bit (multiply-then-xor).
 /// Used for unit identifier hashing.
 #[inline]
-pub fn fnv1_64(data: &[u8]) -> u64 {
+pub const fn fnv1_64(data: &[u8]) -> u64 {
     fnv1_64_with_basis(data, FNV1_64_BASIS)
 }
 
 /// FNV-1 64-bit with custom basis.
 #[inline]
-pub fn fnv1_64_with_basis(data: &[u8], basis: u64) -> u64 {
+pub const fn fnv1_64_with_basis(data: &[u8], basis: u64) -> u64 {
     let mut h = basis;
-    for &b in data {
-        h = h.wrapping_mul(FNV1_64_PRIME) ^ (b as u64);
+    let mut i = 0;
+    while i < data.len() {
+        h = h.wrapping_mul(FNV1_64_PRIME) ^ (data[i] as u64);
+        i += 1;
     }
     h
 }

@@ -13,8 +13,8 @@ non-parallel work. Never share a worktree between sessions. Name branches
 
 ```bash
 git fetch origin
-git worktree add ../fefw-save-editor-<topic> -b <type>/<topic> origin/main
-cd ../fefw-save-editor-<topic>
+git worktree add .agents/worktrees/<topic> -b <type>/<topic> origin/main
+cd .agents/worktrees/<topic>
 ```
 
 ## Work
@@ -30,9 +30,3 @@ cd ../fefw-save-editor-<topic>
 - After committing, check `git show --stat HEAD` lists your files and only yours.
 - Integrate through a PR targeting `main`; do not merge it as an agent unless
   explicitly asked. Afterwards, `git pull --ff-only` in the main checkout.
-- Remove only your clean, merged worktree and branch.
-
-```bash
-git worktree remove ../fefw-save-editor-<topic>
-git branch -d <type>/<topic>
-```
