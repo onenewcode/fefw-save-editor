@@ -22,7 +22,6 @@ pub struct WorkspaceShellProps {
     pub is_dirty: Signal<bool>,
     pub selected_unit: Signal<usize>,
     pub lang_signal: Signal<String>,
-    pub file_revision: Signal<u64>,
 }
 
 pub fn render_workspace_shell(
@@ -36,7 +35,6 @@ pub fn render_workspace_shell(
         is_dirty,
         selected_unit,
         lang_signal,
-        file_revision,
     } = props;
 
     dynamic(move || match active_view.get() {
@@ -44,12 +42,7 @@ pub fn render_workspace_shell(
             .flex_1()
             .p(px(20.0))
             .bg(colors::BG_APP)
-            .child(files_list_pane(
-                state,
-                status_text,
-                active_view,
-                file_revision,
-            ))
+            .child(files_list_pane(state, status_text, active_view))
             .into_element(),
         ActiveView::FileContent => scroll()
             .flex_1()
@@ -132,17 +125,12 @@ pub fn render_workspace_shell(
                             ),
                     )
                     // Dynamic Tab Panes via NSH dynamic(...)
-                    .child(dynamic(move || {
-                        let _ = file_revision.get();
-                        match active_tab.get() {
-                            Tab::Units => {
-                                units_pane(state, status_text, selected_unit).into_element()
-                            }
-                            Tab::Convoy => convoy_pane(state, status_text).into_element(),
-                            Tab::Economy => economy_pane(state, status_text).into_element(),
-                            Tab::Supports => supports_pane(state, status_text).into_element(),
-                            Tab::Flags => flags_pane(state, status_text).into_element(),
-                        }
+                    .child(dynamic(move || match active_tab.get() {
+                        Tab::Units => units_pane(state, status_text, selected_unit).into_element(),
+                        Tab::Convoy => convoy_pane(state, status_text).into_element(),
+                        Tab::Economy => economy_pane(state, status_text).into_element(),
+                        Tab::Supports => supports_pane(state, status_text).into_element(),
+                        Tab::Flags => flags_pane(state, status_text).into_element(),
                     })),
             )
             .into_element(),

@@ -47,7 +47,6 @@ pub fn FefwSaveEditorApp(
     let theme_signal = signal(ThemeMode::System);
     let settings_open = signal(false);
     let close_confirm_open = signal(false);
-    let file_revision = signal(0u64);
 
     view()
         .flex_col()
@@ -66,7 +65,6 @@ pub fn FefwSaveEditorApp(
                 settings_open,
                 close_confirm_open,
                 lang_signal,
-                file_revision,
             },
         ))
         // 2. Main Workspace: Welcome Screen when no save, Full Workbench when save loaded
@@ -86,7 +84,6 @@ pub fn FefwSaveEditorApp(
                         is_dirty,
                         selected_unit,
                         lang_signal,
-                        file_revision,
                     },
                 )
             },

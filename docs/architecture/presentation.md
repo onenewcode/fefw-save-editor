@@ -89,12 +89,12 @@ mutation does not by itself notify every pane or shell signal.
 | `src/ui/icons.rs` | declarative macro loader (`define_svg_icons!`) for clean SVG icons |
 | `src/ui/input.rs` | reactive `search_input_box` and native multiline `text_area` with newline submission, caret/selection styling, and no input truncation |
 | `src/ui/language_switcher.rs` | supported UI localization definitions (`AVAILABLE_LOCALES`) |
-| `src/ui/number_input.rs` | bounded two-way numeric input (`ui_number_input`, `ui_number_input_with_draft`) with steppers, non-destructive draft lifecycle, clamp on submit/blur, and optional draft table tracking |
+| `src/ui/number_input.rs` | bounded two-way numeric input with steppers and range clamping |
 | `src/ui/segmented.rs` | segmented control (`segmented_container`, `segmented_item`) eliminating `BORDER_FOCUS` misuse |
 | `src/ui/settings_dialog.rs` | modal settings dialog with segmented theme & language pickers, static `GITHUB_REPO_URL`, and native `open_url` |
 | `src/ui/theme_switcher.rs` | supported appearance theme options (`AVAILABLE_THEMES`) |
-| `src/components/toolbar.rs` | workspace folder operations, slot navigation, file revision tracking, view switcher (Studio/Files/Changes/History/Recovery), save all, dirty indicator, close confirm dialog guard, and settings launcher |
-| `src/components/workspace_shell.rs` | main workbench viewport coordinating active views, center content, responsive sidebars, and file revision updates |
+| `src/components/toolbar.rs` | workspace folder operations, slot navigation, view switcher (Studio/Files/Changes/History/Recovery), save all, dirty indicator, and settings launcher |
+| `src/components/workspace_shell.rs` | main workbench viewport coordinating active views, center content, and responsive sidebars |
 | `src/components/welcome.rs` | empty state with reactive i18n, vector folder icon, open game folder action, and updated safety & version guarantees |
 | `src/components/sidebar.rs` | dynamic i18n tab buttons and active selection styling |
 | `src/components/status_bar.rs` | bottom-anchored latest-operation status and file path strip |

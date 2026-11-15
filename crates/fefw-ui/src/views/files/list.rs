@@ -16,7 +16,6 @@ pub fn files_list_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     active_view: Signal<ActiveView>,
-    file_revision: Signal<u64>,
 ) -> impl IntoElement {
     view()
         .flex_col()
@@ -190,7 +189,6 @@ pub fn files_list_pane(
                                                             false,
                                                         )));
                                                     });
-                                                    file_revision.update(|v| *v = v.wrapping_add(1));
                                                     active_view.set(ActiveView::Editor(Tab::Units));
                                                 },
                                             )

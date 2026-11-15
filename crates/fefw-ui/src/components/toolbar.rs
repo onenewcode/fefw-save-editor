@@ -23,7 +23,6 @@ pub struct ToolbarProps {
     pub settings_open: Signal<bool>,
     pub close_confirm_open: Signal<bool>,
     pub lang_signal: Signal<String>,
-    pub file_revision: Signal<u64>,
 }
 
 pub fn render_toolbar(
@@ -38,7 +37,6 @@ pub fn render_toolbar(
         settings_open,
         close_confirm_open,
         lang_signal,
-        file_revision,
     } = props;
 
     view()
@@ -116,9 +114,7 @@ pub fn render_toolbar(
                                                 state.with(|s| {
                                                     if s.prev_slot() {
                                                         status_text.set(s.status_message.clone());
-                                                        is_dirty.set(s.is_dirty());
-                                                        file_revision
-                                                            .update(|v| *v = v.wrapping_add(1));
+                                                        is_dirty.set(false);
                                                     }
                                                 });
                                             },
@@ -131,9 +127,7 @@ pub fn render_toolbar(
                                                 state.with(|s| {
                                                     if s.next_slot() {
                                                         status_text.set(s.status_message.clone());
-                                                        is_dirty.set(s.is_dirty());
-                                                        file_revision
-                                                            .update(|v| *v = v.wrapping_add(1));
+                                                        is_dirty.set(false);
                                                     }
                                                 });
                                             },
@@ -190,7 +184,6 @@ pub fn render_toolbar(
                                 let loaded = s.session.is_some();
                                 has_save.set(loaded);
                                 is_dirty.set(s.is_dirty());
-                                file_revision.update(|v| *v = v.wrapping_add(1));
                             });
                             active_view.set(ActiveView::Editor(Tab::Units));
                         }
