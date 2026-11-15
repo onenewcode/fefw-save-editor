@@ -14,6 +14,33 @@ pub fn file_content_pane(
     state: Stored<AppState>,
     active_view: Signal<ActiveView>,
 ) -> impl IntoElement {
+    let (
+        title,
+        unknown,
+        back,
+        no_file,
+        global_title,
+        global_subtitle,
+        global_desc,
+        metadata_only,
+        binary_view,
+        bytes_label,
+        empty_file_label,
+    ) = state.with(|s| {
+        (
+            s.t("files.content_title"),
+            s.t("files.unknown"),
+            s.t("files.back"),
+            s.t("files.no_file"),
+            s.t("files.global_title"),
+            s.t("files.global_subtitle"),
+            s.t("files.global_desc"),
+            s.t("files.global_metadata"),
+            s.t("files.binary_view"),
+            s.t("files.bytes_label"),
+            s.t("files.empty_file"),
+        )
+    });
     view()
         .flex_col()
         .gap(px(16.0))
@@ -27,7 +54,7 @@ pub fn file_content_pane(
                         .flex_col()
                         .gap(px(4.0))
                         .child(
-                            text("File Content Inspection")
+                            text(title)
                                 .text_xl()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(colors::TEXT_HEADING),
@@ -35,8 +62,7 @@ pub fn file_content_pane(
                         .child(
                             text(move || {
                                 state.with(|s| {
-                                    s.current_file_name()
-                                        .unwrap_or_else(|| "Unknown".to_string())
+                                    s.current_file_name().unwrap_or_else(|| unknown.clone())
                                 })
                             })
                             .text_xs()
@@ -44,7 +70,7 @@ pub fn file_content_pane(
                         ),
                 )
                 .child(ui_button(
-                    "← Back to Files",
+                    back,
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     move || {
@@ -58,7 +84,8 @@ pub fn file_content_pane(
                     && let Some(doc) = sess.get_document(fid)
                 {
                     let preview_len = doc.working_bytes.len().min(512);
-                    let preview = format_hex_dump(&doc.working_bytes[..preview_len]);
+                    let preview =
+                        format_hex_dump(&doc.working_bytes[..preview_len], &empty_file_label);
                     return (
                         doc.entry.path_key.as_str() == "Global",
                         doc.entry.display_path.clone(),
@@ -67,23 +94,23 @@ pub fn file_content_pane(
                         preview,
                     );
                 }
-                (false, "No File".to_string(), 0, String::new(), String::new())
+                (false, no_file.clone(), 0, String::new(), String::new())
             });
 
             if is_global {
                 return card_panel(
-                    "Root Entry 'Global' — Strictly Excluded",
-                    Some("Safety Policy Guarantee"),
+                    global_title.clone(),
+                    Some(global_subtitle.clone()),
                     view()
                         .flex_col()
                         .gap(px(8.0))
                         .child(
-                            text("Per the architectural invariant, root 'Global' is strictly excluded from reading, parsing, hex preview, and transactional backups.")
+                            text(global_desc.clone())
                                 .text_sm()
                                 .text_color(colors::STATUS_WARNING),
                         )
                         .child(
-                            text("Only filesystem metadata is recorded. Contents remain untouched.")
+                            text(metadata_only.clone())
                                 .text_xs()
                                 .text_color(colors::TEXT_MUTED),
                         ),
@@ -92,29 +119,26 @@ pub fn file_content_pane(
             }
 
             card_panel(
-                format!("Binary View: {display_path}"),
-                Some(format!("{byte_len} bytes · SHA: {sha}")),
-                view()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        view()
-                            .p(px(12.0))
-                            .bg(colors::BG_CARD_SUBTLE)
-                            .rounded_md()
-                            .child(
-                                text(bytes_preview)
-                                    .text_xs()
-                                    .font_family("monospace")
-                                    .text_color(colors::TEXT_PRIMARY),
-                            ),
-                    ),
+                format!("{binary_view}: {display_path}"),
+                Some(format!("{bytes_label}: {byte_len} · SHA-256: {sha}")),
+                view().flex_col().gap(px(8.0)).child(
+                    view()
+                        .p(px(12.0))
+                        .bg(colors::BG_CARD_SUBTLE)
+                        .rounded_md()
+                        .child(
+                            text(bytes_preview)
+                                .text_xs()
+                                .font_family("monospace")
+                                .text_color(colors::TEXT_PRIMARY),
+                        ),
+                ),
             )
             .into_element()
         }))
 }
 
-fn format_hex_dump(data: &[u8]) -> String {
+fn format_hex_dump(data: &[u8], empty_label: &str) -> String {
     let mut out = String::new();
     for (i, chunk) in data.chunks(16).enumerate() {
         use std::fmt::Write;
@@ -138,7 +162,8 @@ fn format_hex_dump(data: &[u8]) -> String {
         out.push_str("|\n");
     }
     if data.is_empty() {
-        out.push_str("<empty file>\n");
+        out.push_str(empty_label);
+        out.push('\n');
     }
     out
 }

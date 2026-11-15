@@ -16,6 +16,7 @@ pub fn render_unit_inventory(
     state: Stored<AppState>,
     _status_text: Signal<Option<(String, bool)>>,
     unit_idx: usize,
+    compact: bool,
 ) -> impl IntoElement {
     let empty_slot_lbl = state.with(|s| s.t("units.empty_slot"));
     let empty_lbl_clone = empty_slot_lbl.clone();
@@ -43,17 +44,28 @@ pub fn render_unit_inventory(
             .unwrap_or_default()
     });
 
-    let (title_text, desc_text) =
-        state.with(|s| (s.t("units.inventory_title"), s.t("units.inventory_desc")));
+    let (title_text, slot_template, forged_label, item_label) = state.with(|s| {
+        (
+            s.t("units.inventory_title"),
+            s.t("units.slot_number"),
+            s.t("units.forged_badge"),
+            s.t("catalog.item_id"),
+        )
+    });
+    let columns = if compact { 3 } else { 6 };
 
     card_panel(
         title_text,
-        Some(desc_text),
+        None::<String>,
         view()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(8.0))
+            .grid()
+            .grid_cols(columns)
+            .w_full()
+            .gap(px(6.0))
             .children((0..6).map(|slot_num| {
+                let slot_template = slot_template.clone();
+                let forged_label = forged_label.clone();
+                let item_label = item_label.clone();
                 let item_opt = items_data.iter().find(|(s, _, _, _)| *s == slot_num);
 
                 let (is_empty, is_forged, item_id) = match item_opt {
@@ -68,14 +80,14 @@ pub fn render_unit_inventory(
                 };
 
                 view()
-                    .w(px(220.0))
-                    .p(px(8.0))
+                    .min_w(px(0.0))
+                    .p(px(6.0))
                     .rounded_md()
                     .bg(colors::BG_CARD_SUBTLE)
                     .border(px(1.0))
                     .border_color(colors::BORDER_SUBTLE)
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(3.0))
                     // Header: Slot Badge + Forge Status
                     .child(
                         view()
@@ -83,12 +95,12 @@ pub fn render_unit_inventory(
                             .items_center()
                             .justify_between()
                             .child(ui_badge(
-                                format!("Slot #{}", slot_num + 1),
+                                slot_template.replace("{number}", &(slot_num + 1).to_string()),
                                 BadgeVariant::Default,
                             ))
                             .child(when(
                                 move || is_forged,
-                                move || ui_badge("FORGED", BadgeVariant::Accent),
+                                move || ui_badge(forged_label.clone(), BadgeVariant::Accent),
                             )),
                     )
                     // Item Name & ID
@@ -98,6 +110,8 @@ pub fn render_unit_inventory(
                             .gap(px(2.0))
                             .child(
                                 text(display_name)
+                                    .min_w(px(0.0))
+                                    .truncate()
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(if is_empty {
@@ -110,7 +124,7 @@ pub fn render_unit_inventory(
                                 text(if is_empty {
                                     "--".to_string()
                                 } else {
-                                    format!("IID: {item_id:#010x}")
+                                    item_label.replace("{id}", &format!("{item_id:#010x}"))
                                 })
                                 .text_xs()
                                 .text_color(colors::TEXT_MUTED),

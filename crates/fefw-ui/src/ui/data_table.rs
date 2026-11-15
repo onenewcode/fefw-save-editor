@@ -7,6 +7,7 @@
 //! - Dynamic page navigation controls, bounds checking, and item count badge
 //! - Empty-state fallback for zero results
 
+use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::theme::colors;
@@ -38,6 +39,19 @@ impl TableColumnDef {
 
 /// Type alias for row rendering function.
 pub type RowRenderer<T> = Box<dyn Fn(&T, usize) -> View>;
+/// Stable, domain-derived identity for a logical table row.
+pub type RowKey<T> = Box<dyn Fn(&T) -> String>;
+
+pub struct DataTableLabels {
+    pub empty_message: String,
+    pub summary_template: String,
+    pub rows: String,
+    pub page_template: String,
+    pub first: String,
+    pub previous: String,
+    pub next: String,
+    pub last: String,
+}
 
 /// Properties for `ui_data_table`.
 pub struct DataTableProps<T> {
@@ -45,12 +59,21 @@ pub struct DataTableProps<T> {
     pub items: Vec<T>,
     pub current_page: Signal<usize>,
     pub page_size: Signal<usize>,
-    pub empty_message: &'static str,
+    pub labels: DataTableLabels,
+    pub row_key: RowKey<T>,
     pub render_row: RowRenderer<T>,
 }
 
+fn fill_template(template: &str, values: &[(&str, String)]) -> String {
+    values
+        .iter()
+        .fold(template.to_string(), |output, (key, value)| {
+            output.replace(&format!("{{{key}}}"), value)
+        })
+}
+
 /// Renders a generic paginated data table with sticky header and bottom pager bar.
-pub fn ui_data_table<T: 'static>(props: DataTableProps<T>) -> impl IntoElement {
+pub fn ui_data_table<T: Clone + PartialEq + 'static>(props: DataTableProps<T>) -> impl IntoElement {
     let total_items = props.items.len();
     let size = props.page_size.get().max(1);
     let total_pages = if total_items == 0 {
@@ -95,39 +118,44 @@ pub fn ui_data_table<T: 'static>(props: DataTableProps<T>) -> impl IntoElement {
             .justify_center()
             .py(px(40.0))
             .child(
-                text(props.empty_message)
+                text(props.labels.empty_message.clone())
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(colors::TEXT_MUTED),
             )
+            .into_element()
     } else {
-        let page_slice = &props.items[start_idx..end_idx];
-        let mut list = view().flex_col();
-
-        for (offset, item) in page_slice.iter().enumerate() {
-            let global_idx = start_idx + offset;
-            let bg_color = if global_idx.is_multiple_of(2) {
-                colors::BG_CARD
-            } else {
-                colors::BG_CARD_SUBTLE
-            };
-
-            let row_content = (props.render_row)(item, global_idx);
-            let row = view()
-                .flex_row()
-                .items_center()
-                .px(px(10.0))
-                .py(px(5.0))
-                .bg(bg_color)
-                .hover(|s| s.bg(colors::BG_BTN_GHOST_HOVER))
-                .border_b(px(1.0))
-                .border_color(colors::BORDER_SUBTLE)
-                .gap(px(8.0))
-                .child(row_content);
-
-            list = list.child(row);
-        }
-        list
+        let page_items = props.items[start_idx..end_idx].to_vec();
+        let row_key = props.row_key;
+        let render_row = props.render_row;
+        scroll()
+            .flex_1()
+            .min_h(px(0.0))
+            .child(each(
+                move || page_items.clone(),
+                move |item| row_key(item),
+                move |item: ReadSignal<T>, local_idx: ReadSignal<usize>| {
+                    let global_idx = start_idx + local_idx.get_untracked();
+                    let bg_color = if global_idx.is_multiple_of(2) {
+                        colors::BG_CARD
+                    } else {
+                        colors::BG_CARD_SUBTLE
+                    };
+                    let row_content = render_row(&item.get_untracked(), global_idx);
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .bg(bg_color)
+                        .hover(|s| s.bg(colors::BG_BTN_GHOST_HOVER))
+                        .border_b(px(1.0))
+                        .border_color(colors::BORDER_SUBTLE)
+                        .gap(px(8.0))
+                        .child(row_content)
+                },
+            ))
+            .into_element()
     };
 
     // 3. Pagination controls footer
@@ -135,13 +163,26 @@ pub fn ui_data_table<T: 'static>(props: DataTableProps<T>) -> impl IntoElement {
     let page_size_signal = props.page_size;
 
     let display_start = if total_items == 0 { 0 } else { start_idx + 1 };
-    let summary_text = format!("Showing {display_start}–{end_idx} of {total_items} entries");
-    let page_info = format!("Page {} of {}", cur_page + 1, total_pages);
+    let summary_text = fill_template(
+        &props.labels.summary_template,
+        &[
+            ("start", display_start.to_string()),
+            ("end", end_idx.to_string()),
+            ("total", total_items.to_string()),
+        ],
+    );
+    let page_info = fill_template(
+        &props.labels.page_template,
+        &[
+            ("current", (cur_page + 1).to_string()),
+            ("total", total_pages.to_string()),
+        ],
+    );
 
     let page_sizes = [50usize, 100, 200];
     let mut size_selector = view().flex_row().items_center().gap(px(4.0));
     size_selector = size_selector.child(
-        text("Rows:")
+        text(props.labels.rows.clone())
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
             .text_color(colors::TEXT_MUTED),
@@ -149,7 +190,7 @@ pub fn ui_data_table<T: 'static>(props: DataTableProps<T>) -> impl IntoElement {
 
     for &ps in &page_sizes {
         let is_selected = size == ps;
-        let pill = view()
+        let pill = button()
             .px(px(6.0))
             .py(px(2.0))
             .rounded_sm()
@@ -164,6 +205,10 @@ pub fn ui_data_table<T: 'static>(props: DataTableProps<T>) -> impl IntoElement {
             } else {
                 colors::BG_CARD
             })
+            .hover(|style| style.bg(colors::BG_BTN_SECONDARY_HOVER))
+            .focus_visible(|style| style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
+            .selected(is_selected)
+            .role(AccessibilityRole::Radio)
             .child(
                 text(format!("{ps}"))
                     .text_xs()
@@ -183,6 +228,7 @@ pub fn ui_data_table<T: 'static>(props: DataTableProps<T>) -> impl IntoElement {
 
     let footer = view()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .px(px(10.0))
@@ -209,7 +255,7 @@ pub fn ui_data_table<T: 'static>(props: DataTableProps<T>) -> impl IntoElement {
                         .text_color(colors::TEXT_SECONDARY),
                 )
                 .child(ui_button(
-                    "« First",
+                    props.labels.first.clone(),
                     ButtonVariant::Ghost,
                     ButtonSize::Sm,
                     move || {
@@ -219,7 +265,7 @@ pub fn ui_data_table<T: 'static>(props: DataTableProps<T>) -> impl IntoElement {
                     },
                 ))
                 .child(ui_button(
-                    "‹ Prev",
+                    props.labels.previous.clone(),
                     ButtonVariant::Ghost,
                     ButtonSize::Sm,
                     move || {
@@ -229,7 +275,7 @@ pub fn ui_data_table<T: 'static>(props: DataTableProps<T>) -> impl IntoElement {
                     },
                 ))
                 .child(ui_button(
-                    "Next ›",
+                    props.labels.next.clone(),
                     ButtonVariant::Ghost,
                     ButtonSize::Sm,
                     move || {
@@ -239,7 +285,7 @@ pub fn ui_data_table<T: 'static>(props: DataTableProps<T>) -> impl IntoElement {
                     },
                 ))
                 .child(ui_button(
-                    "Last »",
+                    props.labels.last.clone(),
                     ButtonVariant::Ghost,
                     ButtonSize::Sm,
                     move || {
@@ -253,13 +299,16 @@ pub fn ui_data_table<T: 'static>(props: DataTableProps<T>) -> impl IntoElement {
     // Full table container
     view()
         .flex_col()
+        .flex_1()
+        .min_h(px(0.0))
+        .h_full()
         .w_full()
         .bg(colors::BG_CARD)
         .rounded_lg()
         .border(px(1.0))
         .border_color(colors::BORDER_DEFAULT)
         .child(header_row)
-        .child(scroll().flex_1().child(body_container))
+        .child(body_container)
         .child(footer)
 }
 

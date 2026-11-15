@@ -1,12 +1,12 @@
 //! Reusable UI layout and action components.
 
-pub mod sidebar;
+pub mod domain_nav;
 pub mod status_bar;
 pub mod toolbar;
 pub mod welcome;
 pub mod workspace_shell;
 
-pub use sidebar::render_sidebar;
+pub use domain_nav::render_domain_nav;
 pub use status_bar::render_status_bar;
 pub use toolbar::{ToolbarProps, render_toolbar};
 pub use welcome::render_welcome_screen;

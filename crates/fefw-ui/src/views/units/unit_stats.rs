@@ -2,27 +2,41 @@
 //!
 //! Follows NSH Design Guides:
 //! - Clear separation of base values vs gained increments
-//! - Bounded numeric inputs (0..=50) for each stat with immediate CQRS command dispatch
+//! - Bounded numeric inputs (0..=50) with stable-record batch publication
 //! - God Mode and Base Reset presets with guarded modal confirmation
 
-use fefw_core::app::commands::SetUnitStatsCommand;
-use fefw_core::domain::unit::UnitStats;
+use fefw_core::app::workspace::{NumericField, OpaqueRecordId, UnitStat};
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    ButtonSize, ButtonVariant, ConfirmDialogProps, DialogVariant, card_panel, confirm_dialog,
-    ui_button, ui_number_input,
+    ButtonSize, ButtonVariant, ConfirmDialogProps, DialogVariant, NumberInputProps, card_panel,
+    confirm_dialog, ui_button, ui_number_input,
 };
+use crate::views::number_input_labels;
 
 /// Renders the 9-dimensional gained battle stats panel for `unit_idx`.
 pub fn render_unit_stats(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
     unit_idx: usize,
+    compact: bool,
 ) -> impl IntoElement {
     let confirm_reset_open = signal(false);
+    let record_id = state.with(|s| s.unit_record_id(unit_idx));
+    let stat_fields = [
+        UnitStat::HpGained,
+        UnitStat::Strength,
+        UnitStat::Magic,
+        UnitStat::Dexterity,
+        UnitStat::Speed,
+        UnitStat::Luck,
+        UnitStat::Defense,
+        UnitStat::Resistance,
+        UnitStat::Charm,
+    ];
 
     let initial_stats = state.with(|s| {
         s.save_file
@@ -57,80 +71,77 @@ pub fn render_unit_stats(
             ("Cha", s.t("stats.cha")),
         ]
     });
+    let number_labels = number_input_labels(state);
 
-    let (
-        stats_title,
-        stats_desc,
-        god_mode_lbl,
-        reset_lbl,
-        reset_dlg_title,
-        reset_dlg_desc,
-        cancel_lbl,
-    ) = state.with(|s| {
-        (
-            s.t("units.stats_title"),
-            s.t("units.stats_desc"),
-            s.t("units.stats_god_mode"),
-            s.t("units.stats_reset_gained"),
-            s.t("units.stats_reset_dialog_title"),
-            s.t("units.stats_reset_dialog_desc"),
-            s.t("action.cancel"),
-        )
-    });
+    let (stats_title, god_mode_lbl, reset_lbl, reset_dlg_title, reset_dlg_desc, cancel_lbl) = state
+        .with(|s| {
+            (
+                s.t("units.stats_title"),
+                s.t("units.stats_god_mode"),
+                s.t("units.stats_reset_gained"),
+                s.t("units.stats_reset_dialog_title"),
+                s.t("units.stats_reset_dialog_desc"),
+                s.t("action.cancel"),
+            )
+        });
+    let columns = if compact { 3 } else { 2 };
 
     card_panel(
         stats_title,
-        Some(stats_desc),
+        None::<String>,
         view()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(8.0))
             // 1. Stats Grid
             .child(
-                view()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .children(stat_labels.iter().enumerate().map(
-                        |(stat_idx, (code, full_name))| {
+                view().grid().grid_cols(columns).gap(px(6.0)).children(
+                    stat_labels
+                        .iter()
+                        .enumerate()
+                        .map(|(stat_idx, (code, full_name))| {
                             let sig = stat_signals[stat_idx];
+                            let stat = stat_fields[stat_idx];
 
                             view()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .p(px(6.0))
+                                .flex_col()
+                                .min_w(px(0.0))
+                                .gap(px(4.0))
+                                .p(px(5.0))
                                 .rounded_md()
                                 .bg(colors::BG_CARD_SUBTLE)
                                 .border(px(1.0))
                                 .border_color(colors::BORDER_SUBTLE)
-                                // Stat Name
                                 .child(
                                     view()
                                         .flex_row()
                                         .items_center()
-                                        .gap(px(8.0))
+                                        .gap(px(6.0))
                                         .child(
                                             text(*code)
-                                                .w(px(32.0))
+                                                .w(px(28.0))
                                                 .text_xs()
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(colors::TEXT_ACCENT),
                                         )
                                         .child(
                                             text(full_name.clone())
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .truncate()
                                                 .text_xs()
                                                 .text_color(colors::TEXT_SECONDARY),
                                         ),
                                 )
-                                // Center Progress Bar
                                 .child(
                                     view()
                                         .flex_row()
                                         .items_center()
-                                        .gap(px(8.0))
+                                        .gap(px(6.0))
                                         .child(
                                             view()
-                                                .w(px(120.0))
-                                                .h(px(6.0))
+                                                .flex_1()
+                                                .min_w(px(24.0))
+                                                .h(px(4.0))
                                                 .bg(colors::BG_INPUT)
                                                 .rounded_full()
                                                 .child(
@@ -140,48 +151,36 @@ pub fn render_unit_stats(
                                                         .bg(colors::TEXT_ACCENT)
                                                         .w(move || {
                                                             let val = sig.get().clamp(0, 50) as f32;
-                                                            px((val / 50.0) * 120.0)
+                                                            relative(val / 50.0)
                                                         }),
                                                 ),
                                         )
-                                        .child(
-                                            text(move || format!("{}/50", sig.get()))
-                                                .w(px(40.0))
-                                                .text_xs()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(colors::TEXT_MUTED),
-                                        ),
+                                        .child(ui_number_input(
+                                            NumberInputProps::new(
+                                                sig,
+                                                0i16,
+                                                50i16,
+                                                1i16,
+                                                number_labels.clone(),
+                                                move |new_val: i16| {
+                                                    sig.set(new_val);
+                                                    let success_message =
+                                                        state.with(|s| s.t("units.stats_updated"));
+                                                    publish_unit_stat_batch(
+                                                        state,
+                                                        status_text,
+                                                        is_dirty,
+                                                        record_id,
+                                                        &[(stat, i64::from(new_val))],
+                                                        &success_message,
+                                                    );
+                                                },
+                                            )
+                                            .accessibility_label(full_name.clone()),
+                                        )),
                                 )
-                                // Right NumberInput
-                                .child(ui_number_input(
-                                    sig,
-                                    0i16,
-                                    50i16,
-                                    1i16,
-                                    None,
-                                    None,
-                                    move |new_val: i16| {
-                                        sig.set(new_val);
-                                        state.with(|s| {
-                                            let mut stats = s
-                                                .save_file
-                                                .as_ref()
-                                                .and_then(|f| f.unit_at(unit_idx).ok())
-                                                .map(|u| u.stats)
-                                                .unwrap_or_default();
-
-                                            let mut stats_arr = stats.to_array();
-                                            stats_arr[stat_idx] = new_val;
-                                            stats = UnitStats::from_slice(&stats_arr);
-
-                                            let cmd = SetUnitStatsCommand::new(unit_idx, stats);
-                                            let _ = s.dispatch_command(Box::new(cmd));
-                                            status_text.set(s.status_message.clone());
-                                        });
-                                    },
-                                ))
-                        },
-                    )),
+                        }),
+                ),
             )
             // 2. Presets Action Bar
             .child(
@@ -190,20 +189,26 @@ pub fn render_unit_stats(
                     .items_center()
                     .justify_end()
                     .gap(px(8.0))
-                    .pt(px(6.0))
+                    .pt(px(2.0))
                     .child(ui_button(
                         god_mode_lbl,
                         ButtonVariant::Primary,
                         ButtonSize::Sm,
                         move || {
-                            for sig in &stat_signals {
-                                sig.set(50);
+                            let values = stat_fields.map(|stat| (stat, 50));
+                            let success_message = state.with(|s| s.t("units.stats_all_max"));
+                            if publish_unit_stat_batch(
+                                state,
+                                status_text,
+                                is_dirty,
+                                record_id,
+                                &values,
+                                &success_message,
+                            ) {
+                                for signal in &stat_signals {
+                                    signal.set(50);
+                                }
                             }
-                            state.with(|s| {
-                                let cmd = SetUnitStatsCommand::new(unit_idx, UnitStats::all(50));
-                                let _ = s.dispatch_command(Box::new(cmd));
-                                status_text.set(s.status_message.clone());
-                            });
                         },
                     ))
                     .child(ui_button(
@@ -222,20 +227,66 @@ pub fn render_unit_stats(
                     title: reset_dlg_title,
                     message: reset_dlg_desc,
                     variant: DialogVariant::Danger,
+                    badge_text: state.with(|s| s.t("dialog.danger")),
                     confirm_text: reset_lbl,
                     cancel_text: cancel_lbl,
                 },
                 move || {
-                    for sig in &stat_signals {
-                        sig.set(0);
+                    let values = stat_fields.map(|stat| (stat, 0));
+                    let success_message = state.with(|s| s.t("units.stats_reset"));
+                    if publish_unit_stat_batch(
+                        state,
+                        status_text,
+                        is_dirty,
+                        record_id,
+                        &values,
+                        &success_message,
+                    ) {
+                        for signal in &stat_signals {
+                            signal.set(0);
+                        }
                     }
-                    state.with(|s| {
-                        let cmd = SetUnitStatsCommand::new(unit_idx, UnitStats::all(0));
-                        let _ = s.dispatch_command(Box::new(cmd));
-                        status_text.set(s.status_message.clone());
-                    });
                 },
                 move || {},
             )),
     )
+}
+
+fn publish_unit_stat_batch(
+    state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    record_id: Option<OpaqueRecordId>,
+    values: &[(UnitStat, i64)],
+    success_message: &str,
+) -> bool {
+    let result = state.with(|state| apply_unit_stat_batch(state, record_id, values));
+    is_dirty.set(state.with(|state| state.is_dirty()));
+    let succeeded = result.is_ok();
+    status_text.set(Some(match result {
+        Ok(()) => (success_message.to_string(), false),
+        Err(error) => {
+            tracing::warn!(%error, "failed to update gained stats");
+            (state.with(|state| state.t("units.stats_edit_failed")), true)
+        }
+    }));
+    succeeded
+}
+
+fn apply_unit_stat_batch(
+    state: &mut AppState,
+    record_id: Option<OpaqueRecordId>,
+    values: &[(UnitStat, i64)],
+) -> Result<(), String> {
+    let Some(record_id) = record_id else {
+        return Err(state.t("units.units_mutation_failed"));
+    };
+    let edits: Vec<_> = values
+        .iter()
+        .map(|&(stat, value)| (NumericField::UnitStat(stat), value))
+        .collect();
+    state
+        .apply_record_numeric_edits(record_id, &edits)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }

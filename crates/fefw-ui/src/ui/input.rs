@@ -5,6 +5,31 @@ use nsh_core::prelude::*;
 
 use crate::theme::colors;
 
+/// Single-line text editing with the app's shared field treatment.
+pub fn text_input(
+    label: impl IntoReactive<SharedString> + 'static,
+    placeholder: impl Into<String>,
+    value: Signal<String>,
+) -> Input {
+    let placeholder = placeholder.into();
+    input()
+        .label(label)
+        .placeholder(placeholder)
+        .value(move || value.get())
+        .on_change(move |text: &str| value.set(text.to_owned()))
+        .w_full()
+        .p(px(10.0))
+        .rounded_md()
+        .border(px(1.0))
+        .border_color(colors::BORDER_DEFAULT)
+        .focus(|s| s.border_color(colors::BORDER_FOCUS))
+        .bg(colors::BG_INPUT)
+        .text_sm()
+        .text_color(colors::TEXT_PRIMARY)
+        .caret_color(|| color(colors::TEXT_PRIMARY))
+        .selection_color(|| color(colors::BG_BTN_SECONDARY))
+}
+
 /// Multiline text editing with a native caret, selection, and newline behavior.
 /// Length validation belongs to the caller; the control never truncates user input.
 pub fn text_area(label: impl IntoReactive<SharedString> + 'static) -> Input {
@@ -51,6 +76,7 @@ pub fn search_input_box(
         .child(
             input()
                 .flex_1()
+                .label(ph.clone())
                 .placeholder(ph)
                 .text_sm()
                 .text_color(colors::TEXT_PRIMARY)

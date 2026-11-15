@@ -32,8 +32,9 @@ tempfile = "3"
 # NSH (Native Shell) UI dependencies
 nsh-core = "0.5.0"
 nsh-base = "0.5.0"
+nsh-engine = "0.5.0"
 nsh-macros = "0.5.0"
+nsh-testing = { version = "0.5.0", default-features = false }
 nsh-platform-macos = "0.5.0"
 nsh-platform-windows = "0.5.0"
 nsh-platform-linux = "0.5.0"
-rfd = "0.18.0"

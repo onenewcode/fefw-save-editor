@@ -14,10 +14,10 @@ use crate::ui::{BadgeVariant, ButtonSize, ButtonVariant, icon_folder, ui_badge, 
 
 pub fn render_welcome_screen(
     state: Stored<AppState>,
-    status_text: Signal<Option<(String, bool)>>,
-    has_save: Signal<bool>,
-    is_dirty: Signal<bool>,
     lang_signal: Signal<String>,
+    folder_dialog_open: Signal<bool>,
+    folder_dialog_path: Signal<String>,
+    folder_dialog_error: Signal<Option<String>>,
 ) -> impl IntoElement {
     view()
         .flex_1()
@@ -100,21 +100,15 @@ pub fn render_welcome_screen(
                                     ButtonVariant::Primary,
                                     ButtonSize::Lg,
                                     move || {
-                                        let last_dir =
-                                            state.with(|s| s.config.last_game_folder.clone());
-                                        let mut dialog = rfd::FileDialog::new();
-                                        if let Some(dir) = last_dir {
-                                            dialog = dialog.set_directory(dir);
-                                        }
-                                        if let Some(folder) = dialog.pick_folder() {
-                                            state.with(|s| {
-                                                s.load_path(folder);
-                                                status_text.set(s.status_message.clone());
-                                                let loaded = s.session.is_some();
-                                                has_save.set(loaded);
-                                                is_dirty.set(false);
-                                            });
-                                        }
+                                        folder_dialog_path.set(state.with(|s| {
+                                            s.config
+                                                .last_game_folder
+                                                .as_ref()
+                                                .map(|path| path.display().to_string())
+                                                .unwrap_or_default()
+                                        }));
+                                        folder_dialog_error.set(None);
+                                        folder_dialog_open.set(true);
                                     },
                                 )),
                         ),
@@ -135,7 +129,10 @@ pub fn render_welcome_screen(
                                 .flex_row()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(ui_badge("SAFETY", BadgeVariant::Success))
+                                .child(ui_badge(
+                                    state.with(|s| s.t("empty_state.safety_badge")),
+                                    BadgeVariant::Success,
+                                ))
                                 .child(
                                     text(g_title)
                                         .text_xs()

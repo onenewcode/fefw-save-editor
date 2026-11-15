@@ -44,7 +44,7 @@ impl WorkspaceCoordinator {
             )));
         }
 
-        let policy = CoveragePolicy::managed_files_v1();
+        let policy = CoveragePolicy::managed_files_v2();
         let reader = WorkspaceReader::with_default_config();
 
         // 1. Establish deterministic WorkspaceId based on canonical folder path
@@ -168,6 +168,7 @@ impl WorkspaceCoordinator {
             if identities_changed {
                 sess.session_revision += 1;
             }
+            state.is_dirty = false;
             return Ok(SaveOutcome::NoChange);
         }
 
@@ -242,7 +243,7 @@ impl WorkspaceCoordinator {
             });
         }
 
-        let policy = CoveragePolicy::managed_files_v1();
+        let policy = CoveragePolicy::managed_files_v2();
         let plan = SavePlan::new(
             tx_id,
             ws_id,
@@ -281,6 +282,7 @@ impl WorkspaceCoordinator {
         sess.baseline_manifest_hash = v_rec.manifest_hash;
         sess.session_revision += 1;
         state.sync_active_save_file();
+        state.is_dirty = false;
 
         Ok(SaveOutcome::Saved {
             version_id: v_rec.version_id,
@@ -402,7 +404,7 @@ impl WorkspaceCoordinator {
             });
         }
 
-        let policy = CoveragePolicy::managed_files_v1();
+        let policy = CoveragePolicy::managed_files_v2();
         let plan = SavePlan::new(
             tx_id,
             ws_id,

@@ -77,6 +77,14 @@ pub fn ui_button(
             _ => colors::BORDER_DEFAULT,
         })
         .bg(bg_normal)
+        .hover(move |style| {
+            style.bg(match variant {
+                ButtonVariant::Primary => colors::BG_BTN_PRIMARY_HOVER,
+                ButtonVariant::Secondary => colors::BG_BTN_SECONDARY_HOVER,
+                ButtonVariant::Danger => colors::BG_BTN_DANGER_HOVER,
+                ButtonVariant::Ghost => colors::BG_BTN_GHOST_HOVER,
+            })
+        })
         .active(move |s| s.bg(bg_active))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
         .disabled_style(|s| s.opacity(0.5))

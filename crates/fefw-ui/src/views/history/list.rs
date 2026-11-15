@@ -4,7 +4,7 @@ use nsh_base::input;
 use nsh_core::prelude::*;
 use std::time::Duration;
 
-use fefw_core::infra::history::version::{VersionRecord, VersionState};
+use fefw_core::infra::history::version::{VersionRecord, VersionSourceKind, VersionState};
 
 use crate::state::AppState;
 use crate::state::history::HistorySubMode;
@@ -13,6 +13,27 @@ use crate::ui::{BadgeVariant, ButtonSize, ButtonVariant, card_panel, ui_badge, u
 
 fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[derive(Debug)]
+enum HistoryMutation {
+    Success(String),
+    Failure(String),
+}
+
+fn apply_history_mutation(
+    state: &mut AppState,
+    mutate: impl FnOnce(&mut AppState) -> Result<(), String>,
+    success_message: impl FnOnce() -> String,
+) -> HistoryMutation {
+    match mutate(state) {
+        Ok(()) => {
+            state.history_view.catalog_revision =
+                state.history_view.catalog_revision.wrapping_add(1);
+            HistoryMutation::Success(success_message())
+        }
+        Err(error) => HistoryMutation::Failure(error),
+    }
 }
 
 pub fn history_list_pane(
@@ -71,13 +92,13 @@ pub fn history_list_pane(
                         .flex_col()
                         .gap(px(4.0))
                         .child(
-                            text("Version History Catalog")
+                            text(state.with(|s| s.t("history.title")))
                                 .text_xl()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(colors::TEXT_HEADING),
                         )
                         .child(
-                            text("Browse saved folder versions and add notes to help identify them.")
+                            text(state.with(|s| s.t("history.desc")))
                                 .text_xs()
                                 .text_color(colors::TEXT_MUTED),
                         ),
@@ -90,19 +111,21 @@ pub fn history_list_pane(
                         .child(ui_button(
                             move || {
                                 if trash_view.get() {
-                                    "View Active Versions"
+                                    state.with(|s| s.t("history.view_active"))
                                 } else {
-                                    "View Recycle Bin"
+                                    state.with(|s| s.t("history.view_trash"))
                                 }
                             },
                             ButtonVariant::Secondary,
                             ButtonSize::Sm,
                             move || {
-                                state.with(|s| {
-                                    s.history_view.is_trash_view = !s.history_view.is_trash_view;
+                                let is_trash = state.with(|s| {
+                                    s.history_view.is_trash_view =
+                                        !s.history_view.is_trash_view;
                                     s.history_view.batch_selected.clear();
-                                    trash_view.set(s.history_view.is_trash_view);
+                                    s.history_view.is_trash_view
                                 });
+                                trash_view.set(is_trash);
                             },
                         ).element_ref(&scope_button)),
                 ),
@@ -117,7 +140,7 @@ pub fn history_list_pane(
                     input()
                         .flex_1()
                         .text_sm()
-                        .placeholder("Filter versions by note, number or kind...")
+                        .placeholder(state.with(|s| s.t("history.filter_placeholder")))
                         .value(move || search_text.get())
                         .on_change(move |new_val: &str| {
                             let s = new_val.to_string();
@@ -129,9 +152,9 @@ pub fn history_list_pane(
                 .child(ui_button(
                     move || {
                         if sort_desc.get() {
-                            "Sort: Newest First ▼"
+                            state.with(|s| s.t("history.sort_newest"))
                         } else {
-                            "Sort: Oldest First ▲"
+                            state.with(|s| s.t("history.sort_oldest"))
                         }
                     },
                     ButtonVariant::Secondary,
@@ -165,9 +188,14 @@ pub fn history_list_pane(
                         .flex_row()
                         .items_center()
                         .gap(px(8.0))
-                        .child(ui_badge(format!("{selected_count} selected"), BadgeVariant::Accent))
+                        .child(ui_badge(
+                            state
+                                .with(|s| s.t("history.selected_count"))
+                                .replace("{count}", &selected_count.to_string()),
+                            BadgeVariant::Accent,
+                        ))
                         .child(ui_button(
-                            "Clear Selection",
+                            state.with(|s| s.t("history.clear_selection")),
                             ButtonVariant::Ghost,
                             ButtonSize::Sm,
                             move || {
@@ -183,49 +211,105 @@ pub fn history_list_pane(
                         .gap(px(8.0))
                         .child(if is_trash {
                             ui_button(
-                                "Restore Selected to Active",
+                                state.with(|s| s.t("history.restore_selected")),
                                 ButtonVariant::Secondary,
                                 ButtonSize::Sm,
                                 move || {
-                                    state.with(|s| {
+                                    let result = state.with(|s| {
                                         let ids: Vec<_> = s.history_view.batch_selected.iter().copied().collect();
-                                        if let Some(repo) = s.history_repo.as_mut() {
-                                            match repo.restore_from_trash(&ids) {
-                                                Ok(()) => {
-                                                    s.history_view.batch_selected.clear();
-                                                    s.history_view.catalog_revision = s.history_view.catalog_revision.wrapping_add(1);
-                                                    status_text.set(Some((format!("Restored {} version(s) to active history.", ids.len()), false)));
-                                                }
-                                                Err(e) => {
-                                                    status_text.set(Some((format!("Batch restore failed: {e}"), true)));
-                                                }
+                                        if ids.is_empty() {
+                                            HistoryMutation::Failure(
+                                                "No versions are selected.".to_string(),
+                                            )
+                                        } else {
+                                            let success_message = s
+                                                .t("history.batch_restored")
+                                                .replace("{count}", &ids.len().to_string());
+                                            let result = apply_history_mutation(
+                                                s,
+                                                |s| {
+                                                    s.history_repo
+                                                        .as_mut()
+                                                        .ok_or_else(|| {
+                                                            "No history folder is open.".to_string()
+                                                        })?
+                                                        .restore_from_trash(&ids)
+                                                        .map_err(|error| error.to_string())
+                                                },
+                                                || success_message,
+                                            );
+                                            if matches!(&result, HistoryMutation::Success(_)) {
+                                                s.history_view.batch_selected.clear();
                                             }
+                                            result
                                         }
                                     });
+                                    match result {
+                                        HistoryMutation::Success(message) => {
+                                            status_text.set(Some((message, false)));
+                                        }
+                                        HistoryMutation::Failure(error) => {
+                                            tracing::warn!(%error, "batch history restore failed");
+                                            status_text.set(Some((
+                                                state.with(|state| {
+                                                    state.t("history.action_failed")
+                                                }),
+                                                true,
+                                            )));
+                                        }
+                                    }
                                     revision.update(|v| *v = v.wrapping_add(1));
                                 },
                             )
                         } else {
                             ui_button(
-                                "Move Selected to Recycle Bin",
+                                state.with(|s| s.t("history.trash_selected")),
                                 ButtonVariant::Danger,
                                 ButtonSize::Sm,
                                 move || {
-                                    state.with(|s| {
+                                    let result = state.with(|s| {
                                         let ids: Vec<_> = s.history_view.batch_selected.iter().copied().collect();
-                                        if let Some(repo) = s.history_repo.as_mut() {
-                                            match repo.move_to_trash(&ids) {
-                                                Ok(()) => {
-                                                    s.history_view.batch_selected.clear();
-                                                    s.history_view.catalog_revision = s.history_view.catalog_revision.wrapping_add(1);
-                                                    status_text.set(Some((format!("Moved {} version(s) to recycle bin.", ids.len()), false)));
-                                                }
-                                                Err(e) => {
-                                                    status_text.set(Some((format!("Batch trash failed: {e}"), true)));
-                                                }
+                                        if ids.is_empty() {
+                                            HistoryMutation::Failure(
+                                                "No versions are selected.".to_string(),
+                                            )
+                                        } else {
+                                            let success_message = s
+                                                .t("history.batch_trashed")
+                                                .replace("{count}", &ids.len().to_string());
+                                            let result = apply_history_mutation(
+                                                s,
+                                                |s| {
+                                                    s.history_repo
+                                                        .as_mut()
+                                                        .ok_or_else(|| {
+                                                            "No history folder is open.".to_string()
+                                                        })?
+                                                        .move_to_trash(&ids)
+                                                        .map_err(|error| error.to_string())
+                                                },
+                                                || success_message,
+                                            );
+                                            if matches!(&result, HistoryMutation::Success(_)) {
+                                                s.history_view.batch_selected.clear();
                                             }
+                                            result
                                         }
                                     });
+                                    match result {
+                                        HistoryMutation::Success(message) => {
+                                            status_text.set(Some((message, false)));
+                                        }
+                                        HistoryMutation::Failure(error) => {
+                                            tracing::warn!(%error, "batch history trash failed");
+                                            status_text.set(Some((
+                                                state.with(|state| {
+                                                    state.t("history.action_failed")
+                                                }),
+                                                true,
+                                            )));
+                                        }
+                                    }
                                     revision.update(|v| *v = v.wrapping_add(1));
                                 },
                             )
@@ -240,7 +324,7 @@ pub fn history_list_pane(
             },
             move || {
                 ui_button(
-                    "Resume note editor",
+                    state.with(|s| s.t("history.resume_note")),
                     ButtonVariant::Secondary,
                     ButtonSize::Md,
                     move || sub_mode.set(HistorySubMode::Note),
@@ -258,8 +342,13 @@ pub fn history_list_pane(
                     .ok_or_else(|| "No history folder is open.".to_string())
                     .and_then(|repo| repo.list_versions(true).map_err(|error| error.to_string()))
             });
-            let versions = match result {
+            let (versions, current_display_number) = match result {
                 Ok(list) => {
+                    let current_display_number = list
+                        .iter()
+                        .filter(|version| version.state == VersionState::Active)
+                        .map(|version| version.display_number)
+                        .max();
                     let mut filtered: Vec<VersionRecord> = list
                         .into_iter()
                         .filter(|v| {
@@ -288,15 +377,21 @@ pub fn history_list_pane(
                             a.display_number.cmp(&b.display_number)
                         }
                     });
-                    filtered
+                    (filtered, current_display_number)
                 }
                 Err(error) => {
+                    tracing::warn!(%error, "failed to load history catalog");
                     return card_panel(
-                        "History could not be loaded",
-                        Some(error),
-                        ui_button("Retry", ButtonVariant::Secondary, ButtonSize::Md, move || {
-                            revision.update(|value| *value = value.wrapping_add(1));
-                        }),
+                        state.with(|s| s.t("history.load_error")),
+                        Some(state.with(|s| s.t("history.action_failed"))),
+                        ui_button(
+                            state.with(|s| s.t("history.retry")),
+                            ButtonVariant::Secondary,
+                            ButtonSize::Md,
+                            move || {
+                                revision.update(|value| *value = value.wrapping_add(1));
+                            },
+                        ),
                     ).into_element();
                 }
             };
@@ -310,13 +405,17 @@ pub fn history_list_pane(
 
             if versions.is_empty() {
                 let empty_msg = if is_trash {
-                    "Recycle bin is empty. No tombstoned versions."
+                    state.with(|s| s.t("history.recycle_empty"))
                 } else {
-                    "No committed versions in catalog."
+                    state.with(|s| s.t("history.catalog_empty"))
                 };
                 return card_panel(
-                    if is_trash { "Recycle Bin" } else { "Version Catalog" },
-                    Some("Catalog is empty"),
+                    if is_trash {
+                        state.with(|s| s.t("history.recycle_title"))
+                    } else {
+                        state.with(|s| s.t("history.catalog_title"))
+                    },
+                    Some(state.with(|s| s.t("history.catalog_empty_description"))),
                     view().p(px(8.0)).child(text(empty_msg).text_sm().text_color(colors::TEXT_MUTED)),
                 )
                 .into_element();
@@ -327,9 +426,28 @@ pub fn history_list_pane(
             for v in versions {
                 let v_id = v.version_id;
                 let v_num = v.display_number;
+                let is_baseline = v.source_kind == VersionSourceKind::InitialBaseline;
+                let is_current =
+                    !is_trash && current_display_number.is_some_and(|number| number == v_num);
+                let is_selectable = is_trash || (!is_baseline && !is_current);
+                let protection_label = if is_baseline {
+                    Some(state.with(|s| s.t("history.protected_baseline_version")))
+                } else if is_current {
+                    Some(state.with(|s| s.t("history.protected_current_version")))
+                } else {
+                    None
+                };
                 let raw_note = v.note.as_deref().unwrap_or_default();
-                let note_display = if raw_note.is_empty() { "No note" } else { raw_note }.to_owned();
-                let note_label = if raw_note.is_empty() { "Add note…" } else { "Edit note…" };
+                let note_display = if raw_note.is_empty() {
+                    state.with(|s| s.t("history.no_note"))
+                } else {
+                    raw_note.to_owned()
+                };
+                let note_label = if raw_note.is_empty() {
+                    state.with(|s| s.t("history.add_note"))
+                } else {
+                    state.with(|s| s.t("history.edit_note"))
+                };
                 let note_rev = v.annotation_revision;
                 let note_button = element_ref();
                 if focus_pending.get_untracked() == Some(v_id) {
@@ -340,11 +458,11 @@ pub fn history_list_pane(
                 }
                 let manifest_hex = to_hex(&v.manifest_hash);
                 let manifest_preview = if manifest_hex.len() >= 16 {
-                    format!("{}...", &manifest_hex[..16])
+                    format!("{}…", &manifest_hex[..16])
                 } else {
                     manifest_hex
                 };
-                let source_desc = format!("{:?}", v.source_kind);
+                let source_desc = state.with(|s| s.version_source_label(v.source_kind));
 
                 let is_selected = state.with(|s| s.history_view.batch_selected.contains(&v_id));
                 let card = view()
@@ -360,15 +478,30 @@ pub fn history_list_pane(
                             .child(
                                 view()
                                     .flex_row()
+                                    .flex_wrap()
                                     .items_center()
                                     .justify_between()
+                                    .gap(px(10.0))
                                     .child(
                                         view()
                                             .flex_row()
+                                            .flex_wrap()
                                             .items_center()
+                                            .flex_1()
+                                            .min_w(px(320.0))
                                             .gap(px(10.0))
                                             .child(ui_button(
-                                                if is_selected { "✓" } else { "○" },
+                                                if !is_selectable {
+                                                    state.with(|s| s.t("history.protected"))
+                                                } else {
+                                                    state.with(|s| {
+                                                        s.t(if is_selected {
+                                                            "history.selected"
+                                                        } else {
+                                                            "history.select"
+                                                        })
+                                                    })
+                                                },
                                                 if is_selected { ButtonVariant::Primary } else { ButtonVariant::Ghost },
                                                 ButtonSize::Sm,
                                                 move || {
@@ -381,16 +514,42 @@ pub fn history_list_pane(
                                                     });
                                                     revision.update(|val| *val = val.wrapping_add(1));
                                                 },
+                                            )
+                                            .disabled(move || !is_selectable)
+                                            .accessibility_label(
+                                                if let Some(label) = &protection_label {
+                                                    format!(
+                                                        "{}: {label}",
+                                                        state
+                                                            .with(|s| s.t("history.version_label"))
+                                                    )
+                                                } else {
+                                                    state
+                                                        .with(|s| s.t("history.select_version_entry"))
+                                                        .replace("{version}", &v_num.to_string())
+                                                },
                                             ))
                                             .child(ui_badge(format!("#{v_num}"), BadgeVariant::Accent))
+                                            .child(if let Some(label) = protection_label.clone() {
+                                                ui_badge(label, BadgeVariant::Warning)
+                                                    .into_element()
+                                            } else {
+                                                view().into_element()
+                                            })
                                             .child(
-                                                text(format!("Version #{v_num} ({source_desc})"))
+                                                text(format!(
+                                                    "{} #{v_num} ({source_desc})",
+                                                    state.with(|s| s.t("history.version_label"))
+                                                ))
                                                     .text_sm()
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(colors::TEXT_PRIMARY),
                                             )
                                             .child(
-                                                text(format!("Manifest: {manifest_preview}"))
+                                                text(format!(
+                                                    "{}: {manifest_preview}",
+                                                    state.with(|s| s.t("history.manifest_label"))
+                                                ))
                                                     .text_xs()
                                                     .font_family("monospace")
                                                     .text_color(colors::TEXT_MUTED),
@@ -399,14 +558,16 @@ pub fn history_list_pane(
                                     .child(
                                         view()
                                             .flex_row()
+                                            .flex_wrap()
                                             .items_center()
+                                            .justify_end()
                                             .gap(px(6.0))
                                             // Compare Button
                                             .child(when(
                                                 move || !is_trash,
                                                 move || {
                                                     ui_button(
-                                                        "Compare",
+                                                        state.with(|s| s.t("history.compare")),
                                                         ButtonVariant::Ghost,
                                                         ButtonSize::Sm,
                                                         move || {
@@ -423,7 +584,7 @@ pub fn history_list_pane(
                                                 move || !is_trash,
                                                 move || {
                                                     ui_button(
-                                                        "Restore",
+                                                        state.with(|s| s.t("history.restore")),
                                                         ButtonVariant::Secondary,
                                                         ButtonSize::Sm,
                                                         move || {
@@ -440,7 +601,7 @@ pub fn history_list_pane(
                                                 move || !is_trash,
                                                 move || {
                                                     ui_button(
-                                                        "Export...",
+                                                        state.with(|s| s.t("history.export")),
                                                         ButtonVariant::Ghost,
                                                         ButtonSize::Sm,
                                                         move || {
@@ -479,7 +640,18 @@ pub fn history_list_pane(
                                                     });
                                                     match opened {
                                                         Ok(_) => sub_mode.set(HistorySubMode::Note),
-                                                        Err(error) => status_text.set(Some((error, true))),
+                                                        Err(error) => {
+                                                            tracing::warn!(
+                                                                %error,
+                                                                "failed to open version note"
+                                                            );
+                                                            status_text.set(Some((
+                                                                state.with(|state| {
+                                                                    state.t("history.action_failed")
+                                                                }),
+                                                                true,
+                                                            )));
+                                                        }
                                                     }
                                                 },
                                             ).element_ref(&note_button))
@@ -490,27 +662,61 @@ pub fn history_list_pane(
                                                     .items_center()
                                                     .gap(px(6.0))
                                                     .child(ui_button(
-                                                        "Restore to Active",
+                                                        state.with(|s| s.t("history.restore_active")),
                                                         ButtonVariant::Secondary,
                                                         ButtonSize::Sm,
                                                         move || {
-                                                            state.with(|s| {
-                                                                let result = s.history_repo.as_mut()
-                                                                    .ok_or_else(|| "No history folder is open.".to_string())
-                                                                    .and_then(|repo| repo.restore_from_trash(&[v_id]).map_err(|error| error.to_string()));
-                                                                match result {
-                                                                    Ok(()) => {
-                                                                        s.history_view.catalog_revision = s.history_view.catalog_revision.wrapping_add(1);
-                                                                        revision.update(|value| *value = value.wrapping_add(1));
-                                                                        status_text.set(Some((format!("Version #{v_num} returned to active history."), false)));
-                                                                    }
-                                                                    Err(error) => status_text.set(Some((error, true))),
+                                                            let result = state.with(|s| {
+                                                                let success_message = s
+                                                                    .t("history.version_restored")
+                                                                    .replace(
+                                                                        "{version}",
+                                                                        &v_num.to_string(),
+                                                                    );
+                                                                apply_history_mutation(
+                                                                    s,
+                                                                    |s| {
+                                                                        s.history_repo
+                                                                            .as_mut()
+                                                                            .ok_or_else(|| {
+                                                                                "No history folder is open."
+                                                                                    .to_string()
+                                                                            })?
+                                                                            .restore_from_trash(&[v_id])
+                                                                            .map_err(|error| {
+                                                                                error.to_string()
+                                                                            })
+                                                                    },
+                                                                    || success_message,
+                                                                )
+                                                            });
+                                                            match result {
+                                                                HistoryMutation::Success(message) => {
+                                                                    status_text.set(Some((
+                                                                        message, false,
+                                                                    )));
                                                                 }
+                                                                HistoryMutation::Failure(error) => {
+                                                                    tracing::warn!(
+                                                                        %error,
+                                                                        version = v_num,
+                                                                        "history restore failed"
+                                                                    );
+                                                                    status_text.set(Some((
+                                                                        state.with(|state| {
+                                                                            state.t("history.action_failed")
+                                                                        }),
+                                                                        true,
+                                                                    )));
+                                                                }
+                                                            }
+                                                            revision.update(|value| {
+                                                                *value = value.wrapping_add(1)
                                                             });
                                                         },
                                                     ))
                                                     .child(ui_button(
-                                                        "Permanent Purge...",
+                                                        state.with(|s| s.t("history.purge")),
                                                         ButtonVariant::Danger,
                                                         ButtonSize::Sm,
                                                         move || {
@@ -523,25 +729,59 @@ pub fn history_list_pane(
                                                     .into_element()
                                             } else {
                                                 ui_button(
-                                                    "Move to Trash",
+                                                    state.with(|s| s.t("history.move_to_trash")),
                                                     ButtonVariant::Ghost,
                                                     ButtonSize::Sm,
                                                     move || {
-                                                        state.with(|s| {
-                                                            let result = s.history_repo.as_mut()
-                                                                .ok_or_else(|| "No history folder is open.".to_string())
-                                                                .and_then(|repo| repo.move_to_trash(&[v_id]).map_err(|error| error.to_string()));
-                                                            match result {
-                                                                Ok(()) => {
-                                                                    s.history_view.catalog_revision = s.history_view.catalog_revision.wrapping_add(1);
-                                                                    revision.update(|value| *value = value.wrapping_add(1));
-                                                                    status_text.set(Some((format!("Version #{v_num} moved to the recycle bin."), false)));
-                                                                }
-                                                                Err(error) => status_text.set(Some((error, true))),
+                                                        let result = state.with(|s| {
+                                                            let success_message = s
+                                                                .t("history.version_trashed")
+                                                                .replace(
+                                                                    "{version}",
+                                                                    &v_num.to_string(),
+                                                                );
+                                                            apply_history_mutation(
+                                                                s,
+                                                                |s| {
+                                                                    s.history_repo
+                                                                        .as_mut()
+                                                                        .ok_or_else(|| {
+                                                                            "No history folder is open."
+                                                                                .to_string()
+                                                                        })?
+                                                                        .move_to_trash(&[v_id])
+                                                                        .map_err(|error| {
+                                                                            error.to_string()
+                                                                        })
+                                                                },
+                                                                || success_message,
+                                                            )
+                                                        });
+                                                        match result {
+                                                            HistoryMutation::Success(message) => {
+                                                                status_text
+                                                                    .set(Some((message, false)));
                                                             }
+                                                            HistoryMutation::Failure(error) => {
+                                                                tracing::warn!(
+                                                                    %error,
+                                                                    version = v_num,
+                                                                    "history trash failed"
+                                                                );
+                                                                status_text.set(Some((
+                                                                    state.with(|state| {
+                                                                        state.t("history.action_failed")
+                                                                    }),
+                                                                    true,
+                                                                )));
+                                                            }
+                                                        }
+                                                        revision.update(|value| {
+                                                            *value = value.wrapping_add(1)
                                                         });
                                                     },
                                                 )
+                                                .disabled(move || !is_selectable)
                                                 .into_element()
                                             }),
                                     ),
@@ -549,15 +789,22 @@ pub fn history_list_pane(
                             .child(
                                 view()
                                     .flex_row()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap(px(12.0))
                                     .child(
-                                        text(format!("Note: {note_display}"))
+                                        text(format!(
+                                            "{}: {note_display}",
+                                            state.with(|s| s.t("history.note_label"))
+                                        ))
                                             .text_xs()
                                             .text_color(colors::TEXT_SECONDARY),
                                     )
                                     .child(
-                                        text(format!("Annotation rev: {note_rev}"))
+                                        text(format!(
+                                            "{}: {note_rev}",
+                                            state.with(|s| s.t("history.annotation_label"))
+                                        ))
                                             .text_xs()
                                             .text_color(colors::TEXT_MUTED),
                                     ),

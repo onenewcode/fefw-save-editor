@@ -45,31 +45,107 @@ macro_rules! impl_numeric {
 
 impl_numeric!(i8, u8, i16, u16, i32, u32, i64, usize);
 
-/// Props configuration for [`ui_number_input`].
-#[allow(dead_code)]
-pub struct NumberInputProps<T: Numeric> {
-    pub value: Signal<T>,
-    pub min: T,
-    pub max: T,
-    pub step: T,
-    pub label: Option<&'static str>,
-    pub suffix: Option<&'static str>,
-    pub on_draft: Option<DraftCallback>,
-    pub on_commit: Box<dyn Fn(T) + 'static>,
+/// Localized accessibility names shared by every numeric input.
+#[derive(Clone)]
+pub struct NumberInputLabels {
+    value: SharedString,
+    increase: SharedString,
+    decrease: SharedString,
 }
 
-/// Renders a two-way bounded numeric input field with stepper buttons and optional draft tracking.
-#[allow(clippy::too_many_arguments)]
-pub fn ui_number_input_with_draft<T: Numeric>(
+impl NumberInputLabels {
+    /// Creates the accessible names for a numeric input and its steppers.
+    pub fn new(
+        value: impl Into<SharedString>,
+        increase: impl Into<SharedString>,
+        decrease: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            value: value.into(),
+            increase: increase.into(),
+            decrease: decrease.into(),
+        }
+    }
+}
+
+/// Configuration for [`ui_number_input`].
+pub struct NumberInputProps<T: Numeric> {
     value: Signal<T>,
     min: T,
     max: T,
     step: T,
-    label: Option<&'static str>,
-    suffix: Option<&'static str>,
+    display_label: Option<SharedString>,
+    accessibility_label: Option<SharedString>,
+    suffix: Option<SharedString>,
+    labels: NumberInputLabels,
     on_draft: Option<DraftCallback>,
-    on_commit: impl Fn(T) + 'static,
-) -> impl IntoElement {
+    on_commit: Box<dyn Fn(T) + 'static>,
+}
+
+impl<T: Numeric> NumberInputProps<T> {
+    pub fn new(
+        value: Signal<T>,
+        min: T,
+        max: T,
+        step: T,
+        labels: NumberInputLabels,
+        on_commit: impl Fn(T) + 'static,
+    ) -> Self {
+        Self {
+            value,
+            min,
+            max,
+            step,
+            display_label: None,
+            accessibility_label: None,
+            suffix: None,
+            labels,
+            on_draft: None,
+            on_commit: Box::new(on_commit),
+        }
+    }
+
+    pub fn display_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.display_label = Some(label.into());
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
+    pub fn suffix(mut self, suffix: impl Into<SharedString>) -> Self {
+        self.suffix = Some(suffix.into());
+        self
+    }
+
+    pub fn on_draft(mut self, callback: DraftCallback) -> Self {
+        self.on_draft = Some(callback);
+        self
+    }
+}
+
+/// Renders a bounded numeric input with localized stepper controls.
+pub fn ui_number_input<T: Numeric>(props: NumberInputProps<T>) -> impl IntoElement {
+    let NumberInputProps {
+        value,
+        min,
+        max,
+        step,
+        display_label,
+        accessibility_label,
+        suffix,
+        labels,
+        on_draft,
+        on_commit,
+    } = props;
+    let input_label = accessibility_label
+        .or_else(|| display_label.clone())
+        .unwrap_or_else(|| labels.value.clone());
+    let has_display_label = display_label.clone();
+    let increase_label = labels.increase;
+    let decrease_label = labels.decrease;
     let commit_cb = Rc::new(on_commit);
     let draft_cb: Option<SharedDraftCallback> =
         on_draft.map(|cb| Rc::new(cb) as SharedDraftCallback);
@@ -88,9 +164,7 @@ pub fn ui_number_input_with_draft<T: Numeric>(
             let t = text_val.get();
             let trimmed = t.trim();
             if let Ok(parsed) = trimmed.parse::<i64>() {
-                let mn = min.to_i64();
-                let mx = max.to_i64();
-                let clamped = parsed.clamp(mn, mx);
+                let clamped = parsed.clamp(min.to_i64(), max.to_i64());
                 let typed = T::from_i64(clamped);
                 is_drafting.set(false);
                 is_warning.set(false);
@@ -101,7 +175,6 @@ pub fn ui_number_input_with_draft<T: Numeric>(
                 }
                 commit_cb(typed);
             } else {
-                // Invalid text: retain draft, keep visual warning, do not commit
                 is_warning.set(true);
             }
         }
@@ -119,17 +192,15 @@ pub fn ui_number_input_with_draft<T: Numeric>(
         .flex_row()
         .items_center()
         .gap(px(6.0))
-        // Optional prefix label
         .child(when(
-            move || label.is_some(),
+            move || has_display_label.is_some(),
             move || {
-                text(label.unwrap_or_default())
+                text(display_label.clone().unwrap_or_default())
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(colors::TEXT_SECONDARY)
             },
         ))
-        // Input container with steppers
         .child(
             view()
                 .flex_row()
@@ -147,10 +218,10 @@ pub fn ui_number_input_with_draft<T: Numeric>(
                 .px(px(8.0))
                 .py(px(3.0))
                 .gap(px(4.0))
-                // Text input
                 .child(
                     input()
                         .w(px(56.0))
+                        .label(input_label)
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(colors::TEXT_PRIMARY)
@@ -165,55 +236,48 @@ pub fn ui_number_input_with_draft<T: Numeric>(
                             is_drafting.set(true);
                             text_val.set(new_str.to_string());
                             let trimmed = new_str.trim();
-                            let is_err = if trimmed.is_empty() {
-                                true
-                            } else {
-                                match trimmed.parse::<i64>() {
-                                    Ok(parsed) => {
-                                        let mn = min.to_i64();
-                                        let mx = max.to_i64();
-                                        parsed < mn || parsed > mx
-                                    }
-                                    Err(_) => true,
-                                }
-                            };
+                            let is_err = trimmed.is_empty()
+                                || trimmed.parse::<i64>().map_or(true, |parsed| {
+                                    parsed < min.to_i64() || parsed > max.to_i64()
+                                });
                             is_warning.set(is_err);
-                            if let Some(ref cb) = on_draft_change {
+                            if let Some(cb) = &on_draft_change {
                                 cb(Some(new_str), is_err);
                             }
                         })
-                        .on_submit(move |_: &str| {
-                            try_commit_submit();
-                        })
-                        .on_blur(move |_: &()| {
-                            try_commit_blur();
-                        }),
+                        .on_submit(move |_: &str| try_commit_submit())
+                        .on_blur(move |_: &()| try_commit_blur()),
                 )
-                // Optional suffix
                 .child(when(
-                    move || suffix.is_some(),
+                    {
+                        let has_suffix = suffix.clone();
+                        move || has_suffix.is_some()
+                    },
                     move || {
-                        text(suffix.unwrap_or_default())
+                        text(suffix.clone().unwrap_or_default())
                             .text_xs()
                             .text_color(colors::TEXT_MUTED)
                     },
                 ))
-                // Stepper column (▲ / ▼)
                 .child(
                     view()
                         .flex_col()
                         .items_center()
                         .gap(px(1.0))
-                        // Increment button
                         .child(
                             button()
                                 .px(px(3.0))
                                 .py(px(1.0))
                                 .rounded_sm()
                                 .bg(colors::BG_BTN_SECONDARY)
+                                .hover(|style| style.bg(colors::BG_BTN_SECONDARY_HOVER))
                                 .active(move |s| s.bg(colors::BG_BTN_SECONDARY_ACTIVE))
+                                .focus_visible(|style| {
+                                    style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS)
+                                })
+                                .accessibility_label(increase_label)
                                 .on_press(move |_: &()| {
-                                    let cur = if is_drafting.get() {
+                                    let current = if is_drafting.get() {
                                         text_val
                                             .get()
                                             .trim()
@@ -223,29 +287,33 @@ pub fn ui_number_input_with_draft<T: Numeric>(
                                         value.get().to_i64()
                                     };
                                     let next =
-                                        (cur + step.to_i64()).clamp(min.to_i64(), max.to_i64());
+                                        (current + step.to_i64()).clamp(min.to_i64(), max.to_i64());
                                     let typed = T::from_i64(next);
                                     is_drafting.set(false);
                                     is_warning.set(false);
                                     value.set(typed);
                                     text_val.set(typed.to_string());
-                                    if let Some(ref cb) = draft_cb_inc {
+                                    if let Some(cb) = &draft_cb_inc {
                                         cb(None, false);
                                     }
                                     commit_cb_inc(typed);
                                 })
                                 .child(text("▲").text_xs().text_color(colors::TEXT_MUTED)),
                         )
-                        // Decrement button
                         .child(
                             button()
                                 .px(px(3.0))
                                 .py(px(1.0))
                                 .rounded_sm()
                                 .bg(colors::BG_BTN_SECONDARY)
+                                .hover(|style| style.bg(colors::BG_BTN_SECONDARY_HOVER))
                                 .active(move |s| s.bg(colors::BG_BTN_SECONDARY_ACTIVE))
+                                .focus_visible(|style| {
+                                    style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS)
+                                })
+                                .accessibility_label(decrease_label)
                                 .on_press(move |_: &()| {
-                                    let cur = if is_drafting.get() {
+                                    let current = if is_drafting.get() {
                                         text_val
                                             .get()
                                             .trim()
@@ -255,13 +323,13 @@ pub fn ui_number_input_with_draft<T: Numeric>(
                                         value.get().to_i64()
                                     };
                                     let next =
-                                        (cur - step.to_i64()).clamp(min.to_i64(), max.to_i64());
+                                        (current - step.to_i64()).clamp(min.to_i64(), max.to_i64());
                                     let typed = T::from_i64(next);
                                     is_drafting.set(false);
                                     is_warning.set(false);
                                     value.set(typed);
                                     text_val.set(typed.to_string());
-                                    if let Some(ref cb) = draft_cb_dec {
+                                    if let Some(cb) = &draft_cb_dec {
                                         cb(None, false);
                                     }
                                     commit_cb_dec(typed);
@@ -270,20 +338,6 @@ pub fn ui_number_input_with_draft<T: Numeric>(
                         ),
                 ),
         )
-}
-
-/// Renders a two-way bounded numeric input field with stepper buttons.
-#[allow(dead_code)]
-pub fn ui_number_input<T: Numeric>(
-    value: Signal<T>,
-    min: T,
-    max: T,
-    step: T,
-    label: Option<&'static str>,
-    suffix: Option<&'static str>,
-    on_commit: impl Fn(T) + 'static,
-) -> impl IntoElement {
-    ui_number_input_with_draft(value, min, max, step, label, suffix, None, on_commit)
 }
 
 #[cfg(test)]

@@ -22,17 +22,17 @@ use fefw_core::domain::support_matrix::SupportMatrixAggregate;
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    BadgeVariant, ButtonSize, ButtonVariant, DataTableProps, TableColumnDef, card_panel,
-    category_filter_bar, search_input_box, ui_badge, ui_button, ui_data_table,
+    BadgeVariant, ButtonSize, ButtonVariant, DataTableLabels, DataTableProps, TableColumnDef,
+    card_panel, category_filter_bar, search_input_box, ui_badge, ui_button, ui_data_table,
 };
 
 /// Presentation model for a single relationship pair.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct SupportPairDisplay {
     pair_hash: u32,
     title: String,
     points: u32,
-    rank_label: &'static str,
+    rank_label: String,
     rank_variant: BadgeVariant,
     conv_c_unlocked: bool,
     conv_b_unlocked: bool,
@@ -43,6 +43,7 @@ struct SupportPairDisplay {
 pub fn supports_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
+    compact: bool,
 ) -> impl IntoElement {
     let supports_rev = signal(0usize);
     let search_query = signal(String::new());
@@ -85,7 +86,7 @@ pub fn supports_pane(
             s.t("supports.max_all_points"),
             s.t("supports.unlock_all_conversations"),
             s.t("supports.col_hash"),
-            s.t("supports.col_unit_a"),
+            s.t("supports.col_pair"),
             s.t("supports.col_points"),
             s.t("supports.col_rank"),
             s.t("supports.col_conv_status"),
@@ -93,6 +94,16 @@ pub fn supports_pane(
             s.t("supports.max_points_btn"),
             s.t("supports.reset_btn"),
         )
+    });
+    let table_labels = state.with(|s| DataTableLabels {
+        empty_message: s.t("supports.empty_filter"),
+        summary_template: s.t("table.summary"),
+        rows: s.t("table.rows"),
+        page_template: s.t("table.page"),
+        first: s.t("table.first"),
+        previous: s.t("table.previous"),
+        next: s.t("table.next"),
+        last: s.t("table.last"),
     });
 
     let top_panel = card_panel(
@@ -117,7 +128,7 @@ pub fn supports_pane(
                                 ButtonVariant::Primary,
                                 ButtonSize::Sm,
                                 move || {
-                                    state.with(|s| {
+                                    let status = state.with(|s| {
                                         let maybe_cmd = {
                                             let cat = s.catalog.read().ok();
                                             cat.map(|c| {
@@ -129,9 +140,10 @@ pub fn supports_pane(
                                         };
                                         if let Some(cmd) = maybe_cmd {
                                             let _ = s.dispatch_command(Box::new(cmd));
-                                            status_text.set(s.status_message.clone());
                                         }
+                                        s.status_message.clone()
                                     });
+                                    status_text.set(status);
                                     supports_rev.set(supports_rev.get().wrapping_add(1));
                                 },
                             ))
@@ -140,7 +152,7 @@ pub fn supports_pane(
                                 ButtonVariant::Secondary,
                                 ButtonSize::Sm,
                                 move || {
-                                    state.with(|s| {
+                                    let status = state.with(|s| {
                                         let maybe_cmd = {
                                             let cat = s.catalog.read().ok();
                                             if let (Some(save), Some(catalog)) =
@@ -189,9 +201,10 @@ pub fn supports_pane(
                                         };
                                         if let Some(cmd) = maybe_cmd {
                                             let _ = s.dispatch_command(Box::new(cmd));
-                                            status_text.set(s.status_message.clone());
                                         }
+                                        s.status_message.clone()
                                     });
+                                    status_text.set(status);
                                     supports_rev.set(supports_rev.get().wrapping_add(1));
                                 },
                             )),
@@ -212,7 +225,7 @@ pub fn supports_pane(
                                     let hashes = catalog.support_point_hashes();
                                     let count =
                                         save.supports(hashes).map(|m| m.entries.len()).unwrap_or(0);
-                                    format!("Total pairs: {count}")
+                                    format!("{}: {count}", s.t("supports.total_pairs"))
                                 } else {
                                     String::new()
                                 }
@@ -234,6 +247,7 @@ pub fn supports_pane(
 
         // 1. Read real support entries from save file & catalog resolver
         let (pairs_meta, known_hashes) = state.with(|s| {
+            let unknown = s.t("supports.unknown");
             let cat = s.catalog.read().ok();
             if let (Some(save), Some(catalog)) = (&s.save_file, &cat) {
                 let hashes = catalog.support_point_hashes().clone();
@@ -258,12 +272,14 @@ pub fn supports_pane(
                         if let Some(entry) = mat.entries.get(&pair_hash) {
                             let (raw_a, raw_b) = catalog
                                 .support_pair_chars(pair_hash)
-                                .unwrap_or(("Unknown", "Unknown"));
-                            let name_a = catalog.support_char_name(raw_a);
-                            let name_b = catalog.support_char_name(raw_b);
+                                .unwrap_or((&unknown, &unknown));
+                            let name_a =
+                                s.catalog_text_or(catalog.support_char_name(raw_a).as_ref(), raw_a);
+                            let name_b =
+                                s.catalog_text_or(catalog.support_char_name(raw_b).as_ref(), raw_b);
                             let title = format!("{name_a} & {name_b}");
 
-                            let (rank_label, rank_variant) = support_rank_badge(entry.points);
+                            let (rank_label, rank_variant) = support_rank_badge(s, entry.points);
 
                             let h_c =
                                 SupportMatrixAggregate::conversation_flag_hash(raw_a, raw_b, "C");
@@ -351,25 +367,41 @@ pub fn supports_pane(
             .collect();
 
         // Columns specification for DataTable
+        let (index_width, pair_width, points_width, rank_width, conversation_width) = if compact {
+            (48.0, 190.0, 110.0, 95.0, 135.0)
+        } else {
+            (60.0, 240.0, 140.0, 120.0, 180.0)
+        };
         let columns = vec![
-            TableColumnDef::fixed(col_pair.clone(), 60.0),
-            TableColumnDef::fixed(col_bond.clone(), 240.0),
-            TableColumnDef::fixed(col_points.clone(), 140.0),
-            TableColumnDef::fixed(col_rank.clone(), 120.0),
-            TableColumnDef::fixed(col_conv.clone(), 180.0),
+            TableColumnDef::fixed(col_pair.clone(), index_width),
+            TableColumnDef::fixed(col_bond.clone(), pair_width),
+            TableColumnDef::fixed(col_points.clone(), points_width),
+            TableColumnDef::fixed(col_rank.clone(), rank_width),
+            TableColumnDef::fixed(col_conv.clone(), conversation_width),
             TableColumnDef::flex(col_action.clone()),
         ];
 
         let known_hashes_for_rows = known_hashes.clone();
         let max_btn_text_clone = max_btn_text.clone();
         let reset_btn_text_clone = reset_btn_text.clone();
+        let labels = DataTableLabels {
+            empty_message: table_labels.empty_message.clone(),
+            summary_template: table_labels.summary_template.clone(),
+            rows: table_labels.rows.clone(),
+            page_template: table_labels.page_template.clone(),
+            first: table_labels.first.clone(),
+            previous: table_labels.previous.clone(),
+            next: table_labels.next.clone(),
+            last: table_labels.last.clone(),
+        };
 
         ui_data_table(DataTableProps {
             columns,
             items: filtered_pairs,
             current_page,
             page_size,
-            empty_message: "No support pairs match current filter or search criteria.",
+            labels,
+            row_key: Box::new(|pair| format!("support-pair:{:08X}", pair.pair_hash)),
             render_row: Box::new(move |pair: &SupportPairDisplay, row_idx: usize| {
                 let pair_hash = pair.pair_hash;
                 let cur_pts = pair.points;
@@ -391,7 +423,7 @@ pub fn supports_pane(
                     .items_center()
                     .gap(px(8.0))
                     .child(
-                        view().w(px(60.0)).child(
+                        view().w(px(index_width)).child(
                             text(format!("#{:02}", row_idx + 1))
                                 .text_xs()
                                 .font_family("monospace")
@@ -399,7 +431,7 @@ pub fn supports_pane(
                         ),
                     )
                     .child(
-                        view().w(px(240.0)).child(
+                        view().w(px(pair_width)).child(
                             text(pair.title.clone())
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
@@ -407,7 +439,7 @@ pub fn supports_pane(
                         ),
                     )
                     .child(
-                        view().w(px(140.0)).child(
+                        view().w(px(points_width)).child(
                             text(format!("{} pts", cur_pts))
                                 .text_xs()
                                 .font_family("monospace")
@@ -417,11 +449,11 @@ pub fn supports_pane(
                     )
                     .child(
                         view()
-                            .w(px(120.0))
-                            .child(ui_badge(pair.rank_label, pair.rank_variant)),
+                            .w(px(rank_width))
+                            .child(ui_badge(pair.rank_label.clone(), pair.rank_variant)),
                     )
                     .child(
-                        view().w(px(180.0)).child(
+                        view().w(px(conversation_width)).child(
                             text(conv_summary)
                                 .text_xs()
                                 .font_family("monospace")
@@ -438,15 +470,16 @@ pub fn supports_pane(
                                     ButtonVariant::Primary,
                                     ButtonSize::Sm,
                                     move || {
-                                        state.with(|s| {
+                                        let status = state.with(|s| {
                                             let cmd = SetSupportPairPointsCommand::new(
                                                 pair_hash,
                                                 3200,
                                                 known.clone(),
                                             );
                                             let _ = s.dispatch_command(Box::new(cmd));
-                                            status_text.set(s.status_message.clone());
+                                            s.status_message.clone()
                                         });
+                                        status_text.set(status);
                                         supports_rev.set(supports_rev.get().wrapping_add(1));
                                     },
                                 ))
@@ -455,15 +488,16 @@ pub fn supports_pane(
                                     ButtonVariant::Secondary,
                                     ButtonSize::Sm,
                                     move || {
-                                        state.with(|s| {
+                                        let status = state.with(|s| {
                                             let cmd = SetSupportPairPointsCommand::new(
                                                 pair_hash,
                                                 0,
                                                 known_for_reset.clone(),
                                             );
                                             let _ = s.dispatch_command(Box::new(cmd));
-                                            status_text.set(s.status_message.clone());
+                                            s.status_message.clone()
                                         });
+                                        status_text.set(status);
                                         supports_rev.set(supports_rev.get().wrapping_add(1));
                                     },
                                 )),
@@ -475,21 +509,23 @@ pub fn supports_pane(
 
     view()
         .flex_col()
+        .flex_1()
+        .min_h(px(0.0))
         .gap(px(14.0))
         .child(top_panel)
-        .child(data_table_container)
+        .child(view().flex_1().min_h(px(0.0)).child(data_table_container))
 }
 
-fn support_rank_badge(points: u32) -> (&'static str, BadgeVariant) {
+fn support_rank_badge(state: &AppState, points: u32) -> (String, BadgeVariant) {
     if points >= 3200 {
-        ("S Rank (Max)", BadgeVariant::Accent)
+        (state.t("supports.rank_s_max"), BadgeVariant::Accent)
     } else if points >= 2400 {
-        ("A Rank", BadgeVariant::Warning)
+        (state.t("supports.rank_a"), BadgeVariant::Warning)
     } else if points >= 1600 {
-        ("B Rank", BadgeVariant::Info)
+        (state.t("supports.rank_b"), BadgeVariant::Info)
     } else if points >= 800 {
-        ("C Rank", BadgeVariant::Success)
+        (state.t("supports.rank_c"), BadgeVariant::Success)
     } else {
-        ("None (0 pts)", BadgeVariant::Default)
+        (state.t("supports.rank_none"), BadgeVariant::Default)
     }
 }

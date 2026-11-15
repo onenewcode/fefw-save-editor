@@ -14,8 +14,6 @@ pub struct AppConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_game_folder: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_save_file: Option<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub current_language: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme_mode: Option<String>,
@@ -73,16 +71,6 @@ impl AppConfig {
         self.last_game_folder = Some(folder.as_ref().to_path_buf());
         self.save();
     }
-
-    /// Remember the most recently opened save file and its parent folder.
-    pub fn set_last_save_file(&mut self, file: impl AsRef<Path>) {
-        let file_path = file.as_ref().to_path_buf();
-        if let Some(parent) = file_path.parent() {
-            self.last_game_folder = Some(parent.to_path_buf());
-        }
-        self.last_save_file = Some(file_path);
-        self.save();
-    }
 }
 
 #[cfg(test)]
@@ -98,11 +86,6 @@ mod tests {
             Some(PathBuf::from("/tmp/fefw_test_game_folder"))
         );
 
-        cfg.set_last_save_file("/tmp/fefw_test_game_folder/Auto");
-        assert_eq!(
-            cfg.last_save_file,
-            Some(PathBuf::from("/tmp/fefw_test_game_folder/Auto"))
-        );
         assert_eq!(
             cfg.last_game_folder,
             Some(PathBuf::from("/tmp/fefw_test_game_folder"))

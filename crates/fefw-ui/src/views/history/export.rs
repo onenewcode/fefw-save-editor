@@ -7,14 +7,14 @@ use crate::state::AppState;
 use crate::state::history::HistorySubMode;
 use crate::state::operations::WorkspaceCoordinator;
 use crate::theme::colors;
-use crate::ui::{ButtonSize, ButtonVariant, card_panel, ui_button};
+use crate::ui::{ButtonSize, ButtonVariant, card_panel, text_input, ui_button};
 
 pub fn history_export_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     sub_mode: Signal<HistorySubMode>,
 ) -> impl IntoElement {
-    let dest_path = signal(None::<PathBuf>);
+    let destination = signal(String::new());
 
     view()
         .flex_col()
@@ -29,19 +29,19 @@ pub fn history_export_pane(
                         .flex_col()
                         .gap(px(4.0))
                         .child(
-                            text("Export Managed Version Package")
+                            text(state.with(|s| s.t("history.export_title")))
                                 .text_xl()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(colors::TEXT_HEADING),
                         )
                         .child(
-                            text("Packages managed files, manifest.json, coverage.json (noting Global excluded), and export.json into an atomic folder.")
+                            text(state.with(|s| s.t("history.export_desc")))
                                 .text_xs()
                                 .text_color(colors::TEXT_MUTED),
                         ),
                 )
                 .child(ui_button(
-                    "Cancel",
+                    state.with(|s| s.t("action.cancel")),
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     move || {
@@ -62,9 +62,13 @@ pub fn history_export_pane(
 
             if target_id.is_none() {
                 return card_panel(
-                    "No Version Selected",
-                    Some("Notice"),
-                    view().p(px(8.0)).child(text("Please select a version to export.").text_sm().text_color(colors::TEXT_MUTED)),
+                    state.with(|s| s.t("history.no_version_selected")),
+                    Some(state.with(|s| s.t("history.notice"))),
+                    view().p(px(8.0)).child(
+                        text(state.with(|s| s.t("history.select_version")))
+                            .text_sm()
+                            .text_color(colors::TEXT_MUTED),
+                    ),
                 )
                 .into_element();
             }
@@ -72,70 +76,61 @@ pub fn history_export_pane(
             let vid = target_id.unwrap();
 
             card_panel(
-                format!("Export Package for Version #{version_num}"),
-                Some("Atomic package generation"),
+                state
+                    .with(|s| s.t("history.export_version_package"))
+                    .replace("{version}", &version_num.to_string()),
+                Some(state.with(|s| s.t("history.export_desc"))),
                 view()
                     .flex_col()
                     .gap(px(12.0))
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(ui_button(
-                                "Choose Destination Directory...",
-                                ButtonVariant::Secondary,
-                                ButtonSize::Sm,
-                                move || {
-                                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                        dest_path.set(Some(folder));
+                    .child(text_input(
+                        state.with(|s| s.t("history.export_destination")),
+                        state.with(|s| s.t("history.export_destination_placeholder")),
+                        destination,
+                    ))
+                    .child(view().flex_row().justify_end().child(ui_button(
+                        state.with(|s| s.t("history.generate_export")),
+                        ButtonVariant::Primary,
+                        ButtonSize::Sm,
+                        move || {
+                            let destination = destination.get();
+                            if destination.trim().is_empty() {
+                                status_text.set(Some((
+                                    state.with(|s| s.t("history.export_select_destination")),
+                                    true,
+                                )));
+                            } else {
+                                let dest = PathBuf::from(destination.trim());
+                                let message = state.with(|s| {
+                                    let display_name = format!("Version #{version_num}");
+                                    match WorkspaceCoordinator::export_version(
+                                        s,
+                                        vid,
+                                        dest,
+                                        &display_name,
+                                    ) {
+                                        Ok(pkg_path) => {
+                                            tracing::info!(
+                                                package = %pkg_path.display(),
+                                                version = version_num,
+                                                "history version exported"
+                                            );
+                                            s.status_message =
+                                                Some((s.t("history.export_succeeded"), false));
+                                        }
+                                        Err(error) => {
+                                            tracing::warn!(%error, "history export failed");
+                                            s.status_message =
+                                                Some((s.t("history.export_failed"), true));
+                                        }
                                     }
-                                },
-                            ))
-                            .child(
-                                text(move || {
-                                    dest_path
-                                        .get()
-                                        .map(|p| p.display().to_string())
-                                        .unwrap_or_else(|| "No folder selected".to_string())
-                                })
-                                .text_xs()
-                                .text_color(colors::TEXT_MUTED),
-                            ),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .justify_end()
-                            .child(ui_button(
-                                "Generate Export Package",
-                                ButtonVariant::Primary,
-                                ButtonSize::Sm,
-                                move || {
-                                    if let Some(dest) = dest_path.get() {
-                                        state.with(|s| {
-                                            let display_name = format!("Version #{version_num}");
-                                            match WorkspaceCoordinator::export_version(s, vid, dest, &display_name) {
-                                                Ok(pkg_path) => {
-                                                    s.status_message = Some((
-                                                        format!("Exported package successfully to {}", pkg_path.display()),
-                                                        false,
-                                                    ));
-                                                    status_text.set(s.status_message.clone());
-                                                }
-                                                Err(e) => {
-                                                    s.status_message = Some((format!("Export failed: {e}"), true));
-                                                    status_text.set(s.status_message.clone());
-                                                }
-                                            }
-                                        });
-                                        sub_mode.set(HistorySubMode::List);
-                                    } else {
-                                        status_text.set(Some(("Please select a destination folder first.".to_string(), true)));
-                                    }
-                                },
-                            )),
-                    ),
+                                    s.status_message.clone()
+                                });
+                                status_text.set(message);
+                                sub_mode.set(HistorySubMode::List);
+                            }
+                        },
+                    ))),
             )
             .into_element()
         }))

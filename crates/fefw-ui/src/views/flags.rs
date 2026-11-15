@@ -5,7 +5,7 @@
 //! - High-speed fuzzy search powered by Nucleo matcher + hex substring matching
 //! - Dynamic category filter pills (Recruited, Met, Supports, Unlocks, General)
 //! - Generic paginated DataTable integration (50 / 100 / 200 per page)
-//! - Safe state toggles routed through CQRS `SetFlagCommand` with transactional undo/redo
+//! - Safe state toggles routed through typed workspace flag intents
 //! - Clear semantic badges for flag states and categories
 
 use std::collections::HashSet;
@@ -18,13 +18,14 @@ use fefw_core::app::search::{SearchEngine, SearchResultType};
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    BadgeVariant, ButtonSize, ButtonVariant, DataTableProps, TableColumnDef, card_panel,
-    category_filter_bar, search_input_box, ui_badge, ui_button, ui_data_table,
+    BadgeVariant, ButtonSize, ButtonVariant, DataTableLabels, DataTableProps, TableColumnDef,
+    card_panel, category_filter_bar, search_input_box, ui_badge, ui_button, ui_data_table,
 };
 
 /// Presentation model for a single flag entry.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct FlagItemDisplay {
+    row_key: String,
     hash: u32,
     hex_str: String,
     name: String,
@@ -33,9 +34,40 @@ struct FlagItemDisplay {
     is_wide: bool,
 }
 
+fn contains_cjk(value: &str) -> bool {
+    value.chars().any(|character| {
+        matches!(
+            character as u32,
+            0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
+        )
+    })
+}
+
+fn contains_kana(value: &str) -> bool {
+    value
+        .chars()
+        .any(|character| matches!(character as u32, 0x3040..=0x30FF))
+}
+
+fn display_flag_name(name: &str, label: &str, hash: u32, language: &str) -> String {
+    let display_name = if label.is_empty() || name == label {
+        name.to_string()
+    } else {
+        format!("{name} ({label})")
+    };
+    if (language == "en-US" && contains_cjk(&display_name))
+        || (language == "zh-CN" && contains_kana(&display_name))
+    {
+        format!("Flag 0x{hash:08X}")
+    } else {
+        display_name
+    }
+}
+
 pub fn flags_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
+    compact: bool,
 ) -> impl IntoElement {
     let flags_rev = signal(0usize);
     let search_query = signal(state.with(|s| s.flag_search.clone()));
@@ -79,6 +111,16 @@ pub fn flags_pane(
             s.t("action.toggle"),
         )
     });
+    let table_labels = state.with(|s| DataTableLabels {
+        empty_message: s.t("flags.empty_filter"),
+        summary_template: s.t("table.summary"),
+        rows: s.t("table.rows"),
+        page_template: s.t("table.page"),
+        first: s.t("table.first"),
+        previous: s.t("table.previous"),
+        next: s.t("table.next"),
+        last: s.t("table.last"),
+    });
 
     // Top control bar
     let top_panel = card_panel(
@@ -117,7 +159,10 @@ pub fn flags_pane(
                                         registry.maps.iter().map(|m| m.flags.len()).sum::<usize>();
                                     let inactive = total.saturating_sub(active);
                                     format!(
-                                        "Active: {active} | Inactive: {inactive} | Total: {total}"
+                                        "{} {active} | {} {inactive} | {} {total}",
+                                        s.t("flags.active_flags"),
+                                        s.t("flags.inactive_flags"),
+                                        s.t("flags.total_flags")
                                     )
                                 } else {
                                     String::new()
@@ -140,9 +185,9 @@ pub fn flags_pane(
                                         .flat_map(|m| &m.flags)
                                         .filter(|f| f.value != 0)
                                         .count();
-                                    format!("{count} Active")
+                                    format!("{count} {}", s.t("flags.active_flags"))
                                 } else {
-                                    "0 Active".to_string()
+                                    format!("0 {}", s.t("flags.active_flags"))
                                 }
                             })
                         },
@@ -165,24 +210,26 @@ pub fn flags_pane(
                 let registry = save.flags();
                 let mut meta = Vec::new();
 
-                for map in &registry.maps {
-                    for entry in &map.flags {
+                for (map_idx, map) in registry.maps.iter().enumerate() {
+                    for (entry_idx, entry) in map.flags.iter().enumerate() {
                         let info = cat.as_ref().and_then(|c| c.flag_info(entry.hash));
                         let (name, category) = if let Some(fi) = info {
-                            let display_name = if fi.label.is_empty() {
-                                fi.name.to_string()
-                            } else if fi.name == fi.label {
-                                fi.label.to_string()
-                            } else {
-                                format!("{} ({})", fi.name, fi.label)
-                            };
-                            (display_name, fi.category.to_string())
+                            (
+                                display_flag_name(
+                                    fi.name,
+                                    fi.label,
+                                    entry.hash,
+                                    &s.current_language,
+                                ),
+                                fi.category.to_string(),
+                            )
                         } else {
                             let fallback_name = format!("Flag_0x{:08X}", entry.hash);
-                            (fallback_name, "General".to_string())
+                            (fallback_name, "general".to_string())
                         };
 
                         meta.push(FlagItemDisplay {
+                            row_key: format!("flag:{map_idx}:{entry_idx}:{:08X}", entry.hash),
                             hash: entry.hash,
                             hex_str: format!("0x{:08X}", entry.hash),
                             name,
@@ -270,22 +317,38 @@ pub fn flags_pane(
             .collect();
 
         // Columns specification for DataTable
+        let (hash_width, name_width, category_width, value_width) = if compact {
+            (90.0, 230.0, 90.0, 110.0)
+        } else {
+            (110.0, 340.0, 110.0, 130.0)
+        };
         let columns = vec![
-            TableColumnDef::fixed(col_hash.clone(), 110.0),
-            TableColumnDef::fixed(col_name.clone(), 340.0),
-            TableColumnDef::fixed(col_category.clone(), 110.0),
-            TableColumnDef::fixed(col_value.clone(), 130.0),
+            TableColumnDef::fixed(col_hash.clone(), hash_width),
+            TableColumnDef::fixed(col_name.clone(), name_width),
+            TableColumnDef::fixed(col_category.clone(), category_width),
+            TableColumnDef::fixed(col_value.clone(), value_width),
             TableColumnDef::flex(col_action.clone()),
         ];
 
         let toggle_lbl_clone = toggle_lbl.clone();
+        let labels = DataTableLabels {
+            empty_message: table_labels.empty_message.clone(),
+            summary_template: table_labels.summary_template.clone(),
+            rows: table_labels.rows.clone(),
+            page_template: table_labels.page_template.clone(),
+            first: table_labels.first.clone(),
+            previous: table_labels.previous.clone(),
+            next: table_labels.next.clone(),
+            last: table_labels.last.clone(),
+        };
 
         ui_data_table(DataTableProps {
             columns,
             items: filtered_flags,
             current_page,
             page_size,
-            empty_message: "No flag entries match the current filter or search criteria.",
+            labels,
+            row_key: Box::new(|flag| flag.row_key.clone()),
             render_row: Box::new(move |flag: &FlagItemDisplay, _row_idx: usize| {
                 let hash = flag.hash;
                 let current_val = flag.value;
@@ -301,13 +364,16 @@ pub fn flags_pane(
                 };
 
                 let state_label = if is_active {
-                    if is_wide {
-                        format!("True ({current_val})")
-                    } else {
-                        "True (Active)".to_string()
-                    }
+                    state.with(|s| {
+                        let label = s.t("flags.value_active");
+                        if is_wide {
+                            format!("{label} ({current_val})")
+                        } else {
+                            label
+                        }
+                    })
                 } else {
-                    "False".to_string()
+                    state.with(|s| s.t("flags.value_inactive"))
                 };
                 let state_badge = ui_badge(
                     state_label,
@@ -328,11 +394,12 @@ pub fn flags_pane(
                     ButtonSize::Sm,
                     move || {
                         let next_val = if is_active { 0 } else { 1 };
-                        state.with(|s| {
+                        let status = state.with(|s| {
                             let cmd = SetFlagCommand::new(hash, next_val);
                             let _ = s.dispatch_command(Box::new(cmd));
-                            status_text.set(s.status_message.clone());
+                            s.status_message.clone()
                         });
+                        status_text.set(status);
                         flags_rev.set(flags_rev.get().wrapping_add(1));
                     },
                 );
@@ -342,7 +409,7 @@ pub fn flags_pane(
                     .items_center()
                     .gap(px(8.0))
                     .child(
-                        view().w(px(110.0)).child(
+                        view().w(px(hash_width)).child(
                             text(flag.hex_str.clone())
                                 .text_xs()
                                 .font_family("monospace")
@@ -350,19 +417,18 @@ pub fn flags_pane(
                         ),
                     )
                     .child(
-                        view().w(px(340.0)).child(
+                        view().w(px(name_width)).child(
                             text(flag.name.clone())
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors::TEXT_PRIMARY),
                         ),
                     )
-                    .child(
-                        view()
-                            .w(px(110.0))
-                            .child(ui_badge(flag.category.clone(), cat_variant)),
-                    )
-                    .child(view().w(px(130.0)).child(state_badge))
+                    .child(view().w(px(category_width)).child(ui_badge(
+                        state.with(|s| s.t(&format!("flags.categories.{}", flag.category))),
+                        cat_variant,
+                    )))
+                    .child(view().w(px(value_width)).child(state_badge))
                     .child(view().flex_1().child(toggle_btn))
             }),
         })
@@ -370,7 +436,41 @@ pub fn flags_pane(
 
     view()
         .flex_col()
+        .flex_1()
+        .min_h(px(0.0))
         .gap(px(14.0))
         .child(top_panel)
-        .child(data_table_container)
+        .child(view().flex_1().min_h(px(0.0)).child(data_table_container))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{contains_cjk, contains_kana, display_flag_name};
+
+    #[test]
+    fn english_flag_display_rejects_cjk_game_text() {
+        assert_eq!(
+            display_flag_name("機能開放_市場", "機能開放_市場", 0x8244_B3EA, "en-US"),
+            "Flag 0x8244B3EA"
+        );
+        assert_eq!(
+            display_flag_name("Market unlocked", "", 0x8244_B3EA, "en-US"),
+            "Market unlocked"
+        );
+    }
+
+    #[test]
+    fn localized_flag_display_keeps_cjk_game_text() {
+        assert_eq!(
+            display_flag_name("機能開放_市場", "機能開放_市場", 0x8244_B3EA, "ja-JP"),
+            "機能開放_市場"
+        );
+        assert!(contains_cjk("功能开放_市场"));
+        assert!(!contains_cjk("Market unlocked"));
+        assert!(contains_kana("機能開放_アイテム"));
+        assert_eq!(
+            display_flag_name("機能開放_アイテム", "", 0x8244_B3EA, "zh-CN"),
+            "Flag 0x8244B3EA"
+        );
+    }
 }

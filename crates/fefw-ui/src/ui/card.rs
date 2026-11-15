@@ -11,9 +11,8 @@ pub fn card_panel(
 ) -> impl IntoElement {
     let t = title.into();
     let mut header = view()
-        .flex_row()
-        .items_center()
-        .justify_between()
+        .flex_col()
+        .gap(px(2.0))
         .pb(px(8.0))
         .border_b(px(1.0))
         .border_color(colors::BORDER_SUBTLE)

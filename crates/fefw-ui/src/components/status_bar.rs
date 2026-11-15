@@ -12,6 +12,9 @@ use crate::theme::colors;
 
 pub fn render_status_bar(
     status_text: Signal<Option<(String, bool)>>,
+    has_save: Signal<bool>,
+    lang_signal: Signal<String>,
+    file_revision: Signal<u64>,
     state: Stored<AppState>,
 ) -> impl IntoElement {
     view()
@@ -34,7 +37,14 @@ pub fn render_status_bar(
                             format!("✓ {msg}")
                         }
                     } else {
-                        "Ready. Load a save file (.sav) to begin.".to_string()
+                        let workspace_loaded = has_save.get();
+                        state.with(|s| {
+                            s.t(if workspace_loaded {
+                                "status.workspace_ready"
+                            } else {
+                                "status.no_workspace"
+                            })
+                        })
                     }
                 })
                 .text_xs()
@@ -59,18 +69,18 @@ pub fn render_status_bar(
                 .gap(px(12.0))
                 .child(
                     text(move || {
+                        let _ = lang_signal.get();
+                        let _ = file_revision.get();
                         state.with(|s| {
-                            if let Some(save) = &s.save_file {
-                                if let Some(path) = &save.container().path {
-                                    format!("File: {}", path.display())
-                                } else {
-                                    "File: [In-Memory Save]".to_string()
-                                }
-                            } else {
-                                "No File Loaded".to_string()
-                            }
+                            let label = s.t("status.file_label");
+                            let path = s
+                                .active_file_display_path()
+                                .unwrap_or_else(|| s.t("status.no_file"));
+                            format!("{label}: {path}")
                         })
                     })
+                    .max_w(px(420.0))
+                    .truncate()
                     .text_xs()
                     .text_color(colors::TEXT_MUTED),
                 )

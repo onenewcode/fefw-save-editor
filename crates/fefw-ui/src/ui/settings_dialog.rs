@@ -15,10 +15,7 @@ use crate::theme::{ThemeMode, colors};
 use crate::ui::icons::{icon_gear, icon_monitor, icon_moon, icon_shield, icon_sun};
 use crate::ui::language_switcher::AVAILABLE_LOCALES;
 use crate::ui::theme_switcher::AVAILABLE_THEMES;
-use crate::ui::{
-    BadgeVariant, ButtonSize, ButtonVariant, segmented_container, segmented_item, ui_badge,
-    ui_button,
-};
+use crate::ui::{ButtonSize, ButtonVariant, segmented_container, segmented_item, ui_button};
 
 /// Canonical repository URL for the project.
 pub const GITHUB_REPO_URL: &str = "https://github.com/fefw/fefw-save-editor";
@@ -31,18 +28,19 @@ pub fn render_settings_dialog(
     lang_signal: Signal<String>,
     theme_signal: Signal<ThemeMode>,
 ) -> impl IntoElement {
+    let close_button = element_ref();
     when(
         move || is_open.get(),
         move || {
-            view()
-                .absolute()
-                .inset_0()
-                .bg(Hsla {
-                    h: 0.0,
-                    s: 0.0,
-                    l: 0.0,
-                    a: 0.65,
-                })
+            nsh_base::dialog()
+                .label(move || state.with(|s| s.t("settings.title")))
+                .close_on_escape(true)
+                .close_on_backdrop_press(true)
+                .close_on_swipe(false)
+                .on_cancel(move |_: &()| is_open.set(false))
+                .on_open(move |_: &()| close_button.focus())
+                .flex_1()
+                .bg(colors::BACKDROP.opacity(0.65))
                 .flex_col()
                 .items_center()
                 .justify_center()
@@ -80,17 +78,20 @@ pub fn render_settings_dialog(
                                                 .text_lg()
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(colors::TEXT_HEADING),
-                                        )
-                                        .child(ui_badge("SETTINGS", BadgeVariant::Accent)),
+                                        ),
                                 )
-                                .child(ui_button(
-                                    "✕",
-                                    ButtonVariant::Ghost,
-                                    ButtonSize::Sm,
-                                    move || {
-                                        is_open.set(false);
-                                    },
-                                )),
+                                .child(
+                                    ui_button(
+                                        "✕",
+                                        ButtonVariant::Ghost,
+                                        ButtonSize::Sm,
+                                        move || {
+                                            is_open.set(false);
+                                        },
+                                    )
+                                    .accessibility_label(close_dialog_lbl.clone())
+                                    .element_ref(&close_button),
+                                ),
                         )
                         // Section 1: Appearance Theme
                         .child(render_appearance_section(theme_signal, state, status_text))
@@ -151,6 +152,7 @@ fn render_appearance_section(
                     text(label_text)
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
+                        .number_of_lines(1u32)
                         .text_color(move || {
                             if is_selected() {
                                 colors::TEXT_HEADING
@@ -162,10 +164,11 @@ fn render_appearance_section(
             move || {
                 if theme_signal.get() != mode {
                     theme_signal.set(mode);
-                    state.with(|s| {
+                    let status = state.with(|s| {
                         s.set_theme_mode(mode);
-                        status_text.set(s.status_message.clone());
+                        s.status_message.clone()
                     });
+                    status_text.set(status);
                 }
             },
         ));
@@ -203,8 +206,9 @@ fn render_language_section(
 ) -> impl IntoElement {
     let mut options_row = segmented_container();
 
-    for &(code, code_badge, label) in &AVAILABLE_LOCALES {
+    for &(code, code_badge, label_key) in &AVAILABLE_LOCALES {
         let is_selected = move || lang_signal.get() == code;
+        let label = state.with(|s| s.t(label_key));
 
         options_row = options_row.child(segmented_item(
             is_selected,
@@ -228,6 +232,7 @@ fn render_language_section(
                     text(label)
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
+                        .number_of_lines(1u32)
                         .text_color(move || {
                             if is_selected() {
                                 colors::TEXT_HEADING
@@ -238,11 +243,12 @@ fn render_language_section(
                 ),
             move || {
                 if lang_signal.get() != code {
-                    lang_signal.set(code.to_string());
-                    state.with(|s| {
-                        s.set_app_language(code);
-                        status_text.set(s.status_message.clone());
-                    });
+                    let (changed, status) =
+                        state.with(|s| (s.set_app_language(code), s.status_message.clone()));
+                    status_text.set(status);
+                    if changed {
+                        lang_signal.set(code.to_string());
+                    }
                 }
             },
         ));

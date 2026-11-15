@@ -26,19 +26,19 @@ pub fn history_compare_pane(
                         .flex_col()
                         .gap(px(4.0))
                         .child(
-                            text("Version Comparison")
+                            text(state.with(|s| s.t("history.compare_title")))
                                 .text_xl()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(colors::TEXT_HEADING),
                         )
                         .child(
-                            text("Comparing file manifests and SHA-256 digests across versions.")
+                            text(state.with(|s| s.t("history.compare_desc")))
                                 .text_xs()
                                 .text_color(colors::TEXT_MUTED),
                         ),
                 )
                 .child(ui_button(
-                    "← Back to Versions",
+                    state.with(|s| s.t("history.back_to_versions")),
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     move || {
@@ -53,10 +53,7 @@ pub fn history_compare_pane(
                 {
                     let versions = repo.list_versions(false).unwrap_or_default();
                     if versions.len() < 2 {
-                        return (
-                            None,
-                            Some("Need at least two committed versions to compare.".to_string()),
-                        );
+                        return (None, Some(s.t("history.compare_need_two")));
                     }
                     // Compare right_id against previous version or first version
                     let left_id = versions
@@ -67,20 +64,20 @@ pub fn history_compare_pane(
 
                     match repo.compare_versions(left_id, right_id) {
                         Ok(comp) => (Some(comp), None),
-                        Err(e) => (None, Some(format!("Failed to compare versions: {e}"))),
+                        Err(error) => {
+                            tracing::warn!(%error, "version comparison failed");
+                            (None, Some(s.t("history.compare_failed")))
+                        }
                     }
                 } else {
-                    (
-                        None,
-                        Some("No versions selected for comparison.".to_string()),
-                    )
+                    (None, Some(s.t("history.compare_no_selection")))
                 }
             });
 
             if let Some(err) = error_msg {
                 return card_panel(
-                    "Comparison Unavailable",
-                    Some("Notice"),
+                    state.with(|s| s.t("history.compare_unavailable")),
+                    Some(state.with(|s| s.t("history.notice"))),
                     view()
                         .p(px(8.0))
                         .child(text(err).text_sm().text_color(colors::TEXT_MUTED)),
@@ -100,12 +97,12 @@ pub fn history_compare_pane(
                     .items_center()
                     .gap(px(8.0))
                     .child(ui_badge(
-                        format!("Left: #{left_num}"),
+                        format!("{}: #{left_num}", state.with(|s| s.t("history.left"))),
                         BadgeVariant::Default,
                     ))
-                    .child(text("vs").text_xs().text_color(colors::TEXT_MUTED))
+                    .child(text("↔").text_xs().text_color(colors::TEXT_MUTED))
                     .child(ui_badge(
-                        format!("Right: #{right_num}"),
+                        format!("{}: #{right_num}", state.with(|s| s.t("history.right"))),
                         BadgeVariant::Accent,
                     )),
             );
@@ -113,11 +110,24 @@ pub fn history_compare_pane(
             for entry in comp.entries {
                 let path = entry.display_path.clone();
                 let status_badge = match entry.status {
-                    FileDiffStatus::Added => ui_badge("ADDED", BadgeVariant::Success),
-                    FileDiffStatus::Modified => ui_badge("MODIFIED", BadgeVariant::Warning),
-                    FileDiffStatus::Removed => ui_badge("REMOVED", BadgeVariant::Danger),
-                    FileDiffStatus::Unchanged => ui_badge("UNCHANGED", BadgeVariant::Default),
-                    FileDiffStatus::Excluded => ui_badge("EXCLUDED", BadgeVariant::Default),
+                    FileDiffStatus::Added => {
+                        ui_badge(state.with(|s| s.t("history.added")), BadgeVariant::Success)
+                    }
+                    FileDiffStatus::Modified => ui_badge(
+                        state.with(|s| s.t("history.modified")),
+                        BadgeVariant::Warning,
+                    ),
+                    FileDiffStatus::Removed => {
+                        ui_badge(state.with(|s| s.t("history.removed")), BadgeVariant::Danger)
+                    }
+                    FileDiffStatus::Unchanged => ui_badge(
+                        state.with(|s| s.t("history.unchanged")),
+                        BadgeVariant::Default,
+                    ),
+                    FileDiffStatus::Excluded => ui_badge(
+                        state.with(|s| s.t("history.excluded")),
+                        BadgeVariant::Default,
+                    ),
                 };
 
                 let card = view()
@@ -151,7 +161,8 @@ pub fn history_compare_pane(
                                     .gap(px(8.0))
                                     .child(
                                         text(format!(
-                                            "Left: {} bytes",
+                                            "{}: {} B",
+                                            state.with(|s| s.t("history.left")),
                                             entry
                                                 .left_len
                                                 .map(|l| l.to_string())
@@ -163,7 +174,8 @@ pub fn history_compare_pane(
                                     .child(text("→").text_xs().text_color(colors::TEXT_MUTED))
                                     .child(
                                         text(format!(
-                                            "Right: {} bytes",
+                                            "{}: {} B",
+                                            state.with(|s| s.t("history.right")),
                                             entry
                                                 .right_len
                                                 .map(|l| l.to_string())

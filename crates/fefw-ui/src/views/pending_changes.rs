@@ -15,6 +15,42 @@ pub fn pending_changes_pane(
     is_dirty: Signal<bool>,
     _active_view: Signal<ActiveView>,
 ) -> impl IntoElement {
+    let changes_revision = signal(0usize);
+    let (
+        title,
+        no_workspace,
+        discard_all,
+        save_all,
+        empty_title,
+        empty_desc,
+        empty_body,
+        summary_fields,
+        summary_files,
+        summary_drafts,
+        baseline_label,
+        modified_label,
+        discard_field,
+        modified_fields,
+        discard_file,
+    ) = state.with(|s| {
+        (
+            s.t("pending.title"),
+            s.t("pending.no_workspace"),
+            s.t("pending.discard_all"),
+            s.t("pending.save_all"),
+            s.t("pending.empty_title"),
+            s.t("pending.empty_desc"),
+            s.t("pending.empty_body"),
+            s.t("pending.summary_fields"),
+            s.t("pending.summary_files"),
+            s.t("pending.summary_drafts"),
+            s.t("pending.baseline"),
+            s.t("pending.modified"),
+            s.t("pending.discard_field"),
+            s.t("pending.modified_fields"),
+            s.t("pending.discard_file"),
+        )
+    });
     view()
         .flex_col()
         .gap(px(16.0))
@@ -29,24 +65,26 @@ pub fn pending_changes_pane(
                         .flex_col()
                         .gap(px(4.0))
                         .child(
-                            text("Pending Changes & Scoped Discard")
+                            text(title)
                                 .text_xl()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(colors::TEXT_HEADING),
                         )
                         .child(
                             text(move || {
+                                let _ = changes_revision.get();
                                 state.with(|s| {
                                     if let Some(sess) = &s.session {
                                         let changes = sess.compute_pending_changes();
                                         format!(
-                                            "{} modified fields across {} files · {} in-flight drafts",
+                                            "{summary_fields}: {} · {summary_files}: {} · \
+                                             {summary_drafts}: {}",
                                             changes.len(),
                                             changes.affected_file_count(),
                                             s.drafts.drafts.len()
                                         )
                                     } else {
-                                        "No workspace loaded.".to_string()
+                                        no_workspace.clone()
                                     }
                                 })
                             })
@@ -61,27 +99,35 @@ pub fn pending_changes_pane(
                         .gap(px(8.0))
                         // Discard All
                         .child(ui_button(
-                            "Discard All",
+                            discard_all,
                             ButtonVariant::Danger,
                             ButtonSize::Sm,
                             move || {
-                                state.with(|s| {
+                                let (message, dirty) = state.with(|s| {
                                     s.discard_scope(DiscardScope::Workspace);
-                                    status_text.set(s.status_message.clone());
-                                    is_dirty.set(s.is_dirty());
+                                    (s.status_message.clone(), s.is_dirty())
+                                });
+                                status_text.set(message);
+                                is_dirty.set(dirty);
+                                changes_revision.update(|value| {
+                                    *value = value.wrapping_add(1);
                                 });
                             },
                         ))
                         // Save All
                         .child(ui_button(
-                            "Save All (Create Version)",
+                            save_all,
                             ButtonVariant::Primary,
                             ButtonSize::Sm,
                             move || {
-                                state.with(|s| {
+                                let (message, dirty) = state.with(|s| {
                                     s.save_all();
-                                    status_text.set(s.status_message.clone());
-                                    is_dirty.set(s.is_dirty());
+                                    (s.status_message.clone(), s.is_dirty())
+                                });
+                                status_text.set(message);
+                                is_dirty.set(dirty);
+                                changes_revision.update(|value| {
+                                    *value = value.wrapping_add(1);
                                 });
                             },
                         )),
@@ -89,6 +135,7 @@ pub fn pending_changes_pane(
         )
         // Grouped Pending Diffs
         .child(dynamic(move || {
+            let _ = changes_revision.get();
             let (diffs, is_empty) = state.with(|s| {
                 if let Some(sess) = &s.session {
                     let c = sess.compute_pending_changes();
@@ -101,15 +148,13 @@ pub fn pending_changes_pane(
 
             if is_empty {
                 return card_panel(
-                    "No Pending Changes",
-                    Some("All working files match disk baseline"),
-                    view()
-                        .p(px(8.0))
-                        .child(
-                            text("There are no unsaved modifications in the active workspace session.")
-                                .text_sm()
-                                .text_color(colors::TEXT_MUTED),
-                        ),
+                    empty_title.clone(),
+                    Some(empty_desc.clone()),
+                    view().p(px(8.0)).child(
+                        text(empty_body.clone())
+                            .text_sm()
+                            .text_color(colors::TEXT_MUTED),
+                    ),
                 )
                 .into_element();
             }
@@ -167,32 +212,36 @@ pub fn pending_changes_pane(
                                             .text_color(colors::TEXT_PRIMARY),
                                     )
                                     .child(
-                                        text(format!("Baseline: {base_val}"))
+                                        text(format!("{baseline_label}: {base_val}"))
                                             .text_xs()
                                             .text_color(colors::TEXT_MUTED),
                                     )
                                     .child(text("→").text_xs().text_color(colors::TEXT_MUTED))
                                     .child(
-                                        text(format!("Modified: {curr_val}"))
+                                        text(format!("{modified_label}: {curr_val}"))
                                             .text_xs()
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(colors::STATUS_SUCCESS),
                                     ),
                             )
                             .child(ui_button(
-                                "Discard Field",
+                                discard_field.clone(),
                                 ButtonVariant::Ghost,
                                 ButtonSize::Sm,
                                 move || {
                                     let f_id = fid_for_discard.clone();
-                                    state.with(|s| {
+                                    let (message, dirty) = state.with(|s| {
                                         s.discard_scope(DiscardScope::Field {
                                             file_id: fid,
                                             field_id: f_id,
                                             record_id,
                                         });
-                                        status_text.set(s.status_message.clone());
-                                        is_dirty.set(s.is_dirty());
+                                        (s.status_message.clone(), s.is_dirty())
+                                    });
+                                    status_text.set(message);
+                                    is_dirty.set(dirty);
+                                    changes_revision.update(|value| {
+                                        *value = value.wrapping_add(1);
                                     });
                                 },
                             )),
@@ -201,27 +250,26 @@ pub fn pending_changes_pane(
 
                 let file_card = card_panel(
                     format!("📁 {}", path_str),
-                    Some(format!("{count} modified fields")),
+                    Some(format!("{count} {modified_fields}")),
                     view()
                         .flex_col()
                         .gap(px(8.0))
-                        .child(
-                            view()
-                                .flex_row()
-                                .justify_end()
-                                .child(ui_button(
-                                    format!("Discard Changes in {p_str}"),
-                                    ButtonVariant::Secondary,
-                                    ButtonSize::Sm,
-                                    move || {
-                                        state.with(|s| {
-                                            s.discard_scope(DiscardScope::Document { file_id: fid });
-                                            status_text.set(s.status_message.clone());
-                                            is_dirty.set(s.is_dirty());
-                                        });
-                                    },
-                                )),
-                        )
+                        .child(view().flex_row().justify_end().child(ui_button(
+                            format!("{discard_file} {p_str}"),
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            move || {
+                                let (message, dirty) = state.with(|s| {
+                                    s.discard_scope(DiscardScope::Document { file_id: fid });
+                                    (s.status_message.clone(), s.is_dirty())
+                                });
+                                status_text.set(message);
+                                is_dirty.set(dirty);
+                                changes_revision.update(|value| {
+                                    *value = value.wrapping_add(1);
+                                });
+                            },
+                        )))
                         .child(rows),
                 );
 

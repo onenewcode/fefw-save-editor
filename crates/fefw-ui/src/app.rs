@@ -5,6 +5,8 @@
 //! - Responsive Main Workspace: Sidebar + Scrollable Domain Pane + Sliding Diff Drawer
 //! - Proper Bottom Status Strip anchored to window bottom
 
+use std::path::PathBuf;
+
 use nsh_core::prelude::*;
 
 use crate::components::{
@@ -12,8 +14,11 @@ use crate::components::{
     render_workspace_shell,
 };
 use crate::state::{ActiveView, AppState, Tab};
-use crate::theme::{ThemeMode, colors};
-use crate::ui::{ConfirmDialogProps, DialogVariant, confirm_dialog, render_settings_dialog};
+use crate::theme::colors;
+use crate::ui::{
+    ConfirmDialogProps, DialogVariant, DirectoryDialogProps, confirm_dialog, directory_dialog,
+    render_settings_dialog,
+};
 
 #[derive(Debug, Clone, PartialEq, Props)]
 pub struct FefwSaveEditorAppProps {}
@@ -44,10 +49,45 @@ pub fn FefwSaveEditorApp(
     let status_text = signal(initial_status);
     let selected_unit = signal(0usize);
     let lang_signal = signal(state.with(|s| s.current_language.clone()));
-    let theme_signal = signal(ThemeMode::System);
+    let theme_signal = signal(state.with(|s| s.theme_mode));
     let settings_open = signal(false);
     let close_confirm_open = signal(false);
+    let folder_dialog_open = signal(false);
+    let folder_dialog_path = signal(state.with(|s| {
+        s.config
+            .last_game_folder
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default()
+    }));
+    let folder_dialog_error = signal(None::<String>);
     let file_revision = signal(0u64);
+    effect(move || set_color_scheme(theme_signal.get().into()));
+    let confirm_folder = move || {
+        let raw_path = folder_dialog_path.get();
+        let folder = PathBuf::from(raw_path.trim());
+        if raw_path.trim().is_empty() || !folder.is_dir() {
+            folder_dialog_error.set(Some(state.with(|s| s.t("directory_dialog.invalid_path"))));
+            return;
+        }
+
+        let (loaded, status, dirty) = state.with(|s| {
+            s.load_folder(folder);
+            (s.session.is_some(), s.status_message.clone(), s.is_dirty())
+        });
+        status_text.set(status.clone());
+        if !loaded {
+            folder_dialog_error.set(status.map(|(message, _)| message));
+            return;
+        }
+        folder_dialog_error.set(None);
+        folder_dialog_open.set(false);
+        has_save.set(true);
+        is_dirty.set(dirty);
+        active_tab.set(Tab::Units);
+        active_view.set(ActiveView::Editor(Tab::Units));
+        file_revision.update(|value| *value = value.wrapping_add(1));
+    };
 
     view()
         .flex_col()
@@ -63,8 +103,12 @@ pub fn FefwSaveEditorApp(
                 has_save,
                 is_dirty,
                 active_view,
+                active_tab,
                 settings_open,
                 close_confirm_open,
+                folder_dialog_open,
+                folder_dialog_path,
+                folder_dialog_error,
                 lang_signal,
                 file_revision,
             },
@@ -72,7 +116,15 @@ pub fn FefwSaveEditorApp(
         // 2. Main Workspace: Welcome Screen when no save, Full Workbench when save loaded
         .child(when(
             move || !has_save.get(),
-            move || render_welcome_screen(state, status_text, has_save, is_dirty, lang_signal),
+            move || {
+                render_welcome_screen(
+                    state,
+                    lang_signal,
+                    folder_dialog_open,
+                    folder_dialog_path,
+                    folder_dialog_error,
+                )
+            },
         ))
         .child(when(
             move || has_save.get(),
@@ -92,7 +144,13 @@ pub fn FefwSaveEditorApp(
             },
         ))
         // 3. Bottom Status Strip (proper desktop status bar)
-        .child(render_status_bar(status_text, state))
+        .child(render_status_bar(
+            status_text,
+            has_save,
+            lang_signal,
+            file_revision,
+            state,
+        ))
         // 4. Modals & Overlays
         .child(render_settings_dialog(
             settings_open,
@@ -109,18 +167,41 @@ pub fn FefwSaveEditorApp(
                     title: state.with(|s| s.t("settings.close_confirm_title")),
                     message: state.with(|s| s.t("settings.close_confirm_desc")),
                     variant: DialogVariant::Warning,
+                    badge_text: state.with(|s| s.t("dialog.warning")),
                     confirm_text: state.with(|s| s.t("settings.discard_close")),
                     cancel_text: state.with(|s| s.t("action.cancel")),
                 }
             },
             move || {
-                state.with(|s| {
+                let status = state.with(|s| {
                     s.close_file();
-                    status_text.set(s.status_message.clone());
+                    s.status_message.clone()
                 });
+                status_text.set(status);
                 has_save.set(false);
                 is_dirty.set(false);
             },
             move || {},
+        ))
+        .child(directory_dialog(
+            folder_dialog_open,
+            folder_dialog_path,
+            folder_dialog_error,
+            move || {
+                let _ = lang_signal.get();
+                DirectoryDialogProps {
+                    title: state.with(|s| s.t("directory_dialog.title")),
+                    description: state.with(|s| s.t("directory_dialog.description")),
+                    path_label: state.with(|s| s.t("directory_dialog.path_label")),
+                    placeholder: state.with(|s| s.t("directory_dialog.placeholder")),
+                    confirm_text: state.with(|s| s.t("directory_dialog.confirm")),
+                    cancel_text: state.with(|s| s.t("action.cancel")),
+                }
+            },
+            confirm_folder,
+            move || {
+                folder_dialog_open.set(false);
+                folder_dialog_error.set(None);
+            },
         ))
 }

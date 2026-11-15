@@ -15,12 +15,25 @@ use crate::ui::{
     search_input_box, ui_badge, ui_button,
 };
 
+#[derive(Debug)]
+enum RosterMutationResult {
+    Applied {
+        message: String,
+        selected_index: usize,
+    },
+    Failed {
+        message: String,
+    },
+}
+
 /// Renders the left Master roster list column (fixed width 280px).
 pub fn render_roster_list(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     selected_unit: Signal<usize>,
     search_text: Signal<String>,
+    is_dirty: Signal<bool>,
+    compact: bool,
 ) -> impl IntoElement {
     let roster_rev = signal(0usize);
     let confirm_delete_open = signal(false);
@@ -34,6 +47,7 @@ pub fn render_roster_list(
         del_dlg_title,
         del_dlg_desc,
         cancel_lbl,
+        units_template,
     ) = state.with(|s| {
         (
             s.t("units.roster_title"),
@@ -44,19 +58,24 @@ pub fn render_roster_list(
             s.t("units.delete_dialog_title"),
             s.t("units.delete_dialog_desc"),
             s.t("action.cancel"),
+            s.t("units.units_count"),
         )
     });
 
-    view()
+    let mut panel = view()
         .flex_col()
-        .w(px(280.0))
-        .h_full()
         .bg(colors::BG_CARD)
         .rounded_lg()
         .border(px(1.0))
         .border_color(colors::BORDER_DEFAULT)
         .p(px(12.0))
-        .gap(px(10.0))
+        .gap(px(10.0));
+    panel = if compact {
+        panel.w_full().h(px(230.0))
+    } else {
+        panel.w(px(280.0)).h_full()
+    };
+    panel
         // 1. Header & Unit Count
         .child(
             view()
@@ -74,7 +93,7 @@ pub fn render_roster_list(
                         let _ = roster_rev.get();
                         state.with(|s| {
                             let count = s.save_file.as_ref().map_or(0, |f| f.unit_count());
-                            format!("{count} Units")
+                            units_template.replace("{count}", &count.to_string())
                         })
                     },
                     BadgeVariant::Default,
@@ -140,7 +159,17 @@ pub fn render_roster_list(
                                 colors::BG_CARD
                             }
                         })
+                        .hover(move |style| {
+                            if selected_unit.get() == idx {
+                                style
+                            } else {
+                                style.bg(colors::BG_BTN_GHOST_HOVER)
+                            }
+                        })
                         .active(move |s| s.bg(colors::BG_BTN_GHOST_HOVER))
+                        .focus_visible(|style| {
+                            style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS)
+                        })
                         .on_press(move |_: &()| {
                             selected_unit.set(idx);
                             state.with(|s| s.selected_unit_idx = idx);
@@ -191,24 +220,38 @@ pub fn render_roster_list(
                                                 .items_center()
                                                 .gap(px(6.0))
                                                 .child(
-                                                    text(format!("Lv.{level} {class_name}"))
-                                                        .text_xs()
-                                                        .text_color(colors::TEXT_MUTED),
+                                                    text(
+                                                        state
+                                                            .with(|s| s.t("units.level_class"))
+                                                            .replace("{level}", &level.to_string())
+                                                            .replace("{class}", &class_name),
+                                                    )
+                                                    .text_xs()
+                                                    .text_color(colors::TEXT_MUTED),
                                                 )
                                                 .child(when(
                                                     move || is_fallen,
                                                     move || {
-                                                        ui_badge("FALLEN", BadgeVariant::Danger)
+                                                        ui_badge(
+                                                            move || {
+                                                                state.with(|s| s.t("units.fallen"))
+                                                            },
+                                                            BadgeVariant::Danger,
+                                                        )
                                                     },
                                                 )),
                                         ),
                                 )
                                 .child(
-                                    text(if is_fallen {
-                                        format!("HP 0/{max_hp}")
-                                    } else {
-                                        format!("HP {hp}/{max_hp}")
-                                    })
+                                    text(state.with(|s| {
+                                        if max_hp == 0 {
+                                            s.t("units.hp_only").replace("{hp}", &hp.to_string())
+                                        } else {
+                                            s.t("units.hp_pair")
+                                                .replace("{hp}", &hp.to_string())
+                                                .replace("{max}", &max_hp.to_string())
+                                        }
+                                    }))
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(
@@ -227,8 +270,8 @@ pub fn render_roster_list(
         // 4. Action Cluster: New Unit / Clone Selected / Delete Unit
         .child(
             view()
-                .flex_row()
-                .items_center()
+                .flex_col()
+                .items_stretch()
                 .gap(px(6.0))
                 .pt(px(6.0))
                 .border_t(px(1.0))
@@ -239,31 +282,31 @@ pub fn render_roster_list(
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     move || {
-                        state.with(|s| {
-                            if let Some(save) = &mut s.save_file {
-                                let tmpl_idx = s.selected_unit_idx;
-                                match save.new_unit(tmpl_idx, 0x12345678, 0x87654321) {
-                                    Ok(()) => {
-                                        s.is_dirty = true;
-                                        let new_count = save.unit_count();
-                                        let new_idx = new_count.saturating_sub(1);
-                                        s.selected_unit_idx = new_idx;
-                                        selected_unit.set(new_idx);
-                                        status_text.set(Some((
-                                            format!("Created new unit #{new_count}"),
-                                            false,
-                                        )));
+                        let (result, dirty) = state.with(|s| {
+                            let success_message = s.t("units.units_created");
+                            let result =
+                                match s.create_unit(s.selected_unit_idx, 0x12345678, 0x87654321) {
+                                    Ok(selected_index) => RosterMutationResult::Applied {
+                                        message: success_message,
+                                        selected_index,
+                                    },
+                                    Err(error) => {
+                                        tracing::warn!(%error, "failed to create unit");
+                                        RosterMutationResult::Failed {
+                                            message: s.t("units.units_mutation_failed"),
+                                        }
                                     }
-                                    Err(e) => {
-                                        status_text.set(Some((
-                                            format!("Failed to create unit: {e}"),
-                                            true,
-                                        )));
-                                    }
-                                }
-                            }
+                                };
+                            (result, s.is_dirty())
                         });
-                        roster_rev.set(roster_rev.get().wrapping_add(1));
+                        publish_roster_mutation(
+                            result,
+                            dirty,
+                            selected_unit,
+                            status_text,
+                            is_dirty,
+                            roster_rev,
+                        );
                     },
                 ))
                 // Clone Selected Unit
@@ -272,31 +315,34 @@ pub fn render_roster_list(
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     move || {
-                        state.with(|s| {
-                            if let Some(save) = &mut s.save_file {
-                                let idx = s.selected_unit_idx;
-                                match save.copy_unit_within(idx, None) {
-                                    Ok(()) => {
-                                        s.is_dirty = true;
-                                        let new_count = save.unit_count();
-                                        let new_idx = new_count.saturating_sub(1);
-                                        s.selected_unit_idx = new_idx;
-                                        selected_unit.set(new_idx);
-                                        status_text.set(Some((
-                                            format!("Cloned unit #{} to #{}", idx + 1, new_count),
-                                            false,
-                                        )));
-                                    }
-                                    Err(e) => {
-                                        status_text.set(Some((
-                                            format!("Failed to clone unit: {e}"),
-                                            true,
-                                        )));
+                        let (result, dirty) = state.with(|s| {
+                            let success_message = s.t("units.units_cloned");
+                            let result = s
+                                .unit_record_id(s.selected_unit_idx)
+                                .ok_or_else(|| s.t("units.units_mutation_failed"))
+                                .and_then(|record_id| s.clone_unit(record_id));
+                            let result = match result {
+                                Ok(selected_index) => RosterMutationResult::Applied {
+                                    message: success_message,
+                                    selected_index,
+                                },
+                                Err(error) => {
+                                    tracing::warn!(%error, "failed to clone unit");
+                                    RosterMutationResult::Failed {
+                                        message: s.t("units.units_mutation_failed"),
                                     }
                                 }
-                            }
+                            };
+                            (result, s.is_dirty())
                         });
-                        roster_rev.set(roster_rev.get().wrapping_add(1));
+                        publish_roster_mutation(
+                            result,
+                            dirty,
+                            selected_unit,
+                            status_text,
+                            is_dirty,
+                            roster_rev,
+                        );
                     },
                 ))
                 // Delete Selected Unit
@@ -316,31 +362,64 @@ pub fn render_roster_list(
                 title: del_dlg_title,
                 message: del_dlg_desc,
                 variant: DialogVariant::Danger,
+                badge_text: state.with(|s| s.t("dialog.danger")),
                 confirm_text: del_unit_lbl,
                 cancel_text: cancel_lbl,
             },
             move || {
-                state.with(|s| {
-                    if let Some(save) = &mut s.save_file {
-                        let idx = s.selected_unit_idx;
-                        match save.remove_unit(idx) {
-                            Ok(()) => {
-                                s.is_dirty = true;
-                                let new_idx = idx.saturating_sub(1);
-                                s.selected_unit_idx = new_idx;
-                                selected_unit.set(new_idx);
-                                status_text
-                                    .set(Some((format!("Deleted unit #{}", idx + 1), false)));
-                            }
-                            Err(e) => {
-                                status_text
-                                    .set(Some((format!("Failed to delete unit: {e}"), true)));
+                let (result, dirty) = state.with(|s| {
+                    let success_message = s.t("units.units_deleted");
+                    let result = s
+                        .unit_record_id(s.selected_unit_idx)
+                        .ok_or_else(|| s.t("units.units_mutation_failed"))
+                        .and_then(|record_id| s.delete_unit(record_id));
+                    let result = match result {
+                        Ok(selected_index) => RosterMutationResult::Applied {
+                            message: success_message,
+                            selected_index,
+                        },
+                        Err(error) => {
+                            tracing::warn!(%error, "failed to delete unit");
+                            RosterMutationResult::Failed {
+                                message: s.t("units.units_mutation_failed"),
                             }
                         }
-                    }
+                    };
+                    (result, s.is_dirty())
                 });
-                roster_rev.set(roster_rev.get().wrapping_add(1));
+                publish_roster_mutation(
+                    result,
+                    dirty,
+                    selected_unit,
+                    status_text,
+                    is_dirty,
+                    roster_rev,
+                );
             },
             move || {},
         ))
+}
+
+fn publish_roster_mutation(
+    result: RosterMutationResult,
+    dirty: bool,
+    selected_unit: Signal<usize>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    roster_rev: Signal<usize>,
+) {
+    match result {
+        RosterMutationResult::Applied {
+            message,
+            selected_index,
+        } => {
+            selected_unit.set(selected_index);
+            status_text.set(Some((message, false)));
+        }
+        RosterMutationResult::Failed { message } => {
+            status_text.set(Some((message, true)));
+        }
+    }
+    is_dirty.set(dirty);
+    roster_rev.update(|revision| *revision = revision.wrapping_add(1));
 }

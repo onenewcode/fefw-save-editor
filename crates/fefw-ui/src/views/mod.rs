@@ -1,5 +1,10 @@
 //! Domain feature screens, file registry, pending changes, and history panes.
 
+use nsh_core::prelude::Stored;
+
+use crate::state::AppState;
+use crate::ui::NumberInputLabels;
+
 pub mod convoy;
 pub mod economy;
 pub mod files;
@@ -19,3 +24,13 @@ pub use pending_changes::pending_changes_pane;
 pub use recovery::recovery_pane;
 pub use supports::supports_pane;
 pub use units::units_pane;
+
+pub(crate) fn number_input_labels(state: Stored<AppState>) -> NumberInputLabels {
+    state.with(|state| {
+        NumberInputLabels::new(
+            state.t("number_input.value"),
+            state.t("number_input.increase"),
+            state.t("number_input.decrease"),
+        )
+    })
+}

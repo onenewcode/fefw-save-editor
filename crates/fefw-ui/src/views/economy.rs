@@ -4,20 +4,24 @@
 //! - Complete i18n localization loaded dynamically from YAML bundles
 //! - Gold (0..9,999,999), Renown (0..999,999), Karma Shards (0..999,999) with direct numeric inputs
 //! - Dynamic campaign settings: Difficulty (Normal/Hard/Maddening), Mode (Casual/Classic), Playthrough
-//! - All mutations dispatched through CQRS commands with full Undo/Redo integration
+//! - Numeric commits validate and publish through the active workspace session
 
-use fefw_core::app::workspace::identity::FieldId;
+use fefw_core::app::workspace::NumericField;
+use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    ButtonSize, ButtonVariant, DraftCallback, card_panel, ui_button, ui_number_input_with_draft,
+    ButtonSize, ButtonVariant, DraftCallback, NumberInputProps, card_panel, ui_button,
+    ui_number_input,
 };
+use crate::views::number_input_labels;
 
 pub fn economy_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
 ) -> impl IntoElement {
     let (cur_gold, cur_renown, cur_karma, cur_diff, cur_mode, cur_playthrough) = state.with(|s| {
         let (gold, renown, karma) = s
@@ -56,6 +60,9 @@ pub fn economy_pane(
         diff_lbl,
         mode_lbl,
         pt_lbl,
+        gold_suffix,
+        points_suffix,
+        shards_suffix,
     ) = state.with(|s| {
         (
             s.t("economy.treasury_title"),
@@ -68,6 +75,9 @@ pub fn economy_pane(
             s.t("economy.difficulty"),
             s.t("economy.mode"),
             s.t("economy.playthrough"),
+            s.t("economy.suffix_gold"),
+            s.t("economy.suffix_points"),
+            s.t("economy.suffix_shards"),
         )
     });
 
@@ -84,66 +94,75 @@ pub fn economy_pane(
                 // Gold Treasury
                 .child(currency_control_row(
                     "gold",
+                    NumericField::Gold,
                     gold_lbl,
                     gold_sig,
                     9_999_999,
                     1000,
-                    "G",
-                    &[("+50,000 G", 50_000), ("+500,000 G", 500_000)],
+                    gold_suffix,
+                    &[50_000, 500_000],
                     state,
                     status_text,
-                    |s, v| s.set_gold(v),
+                    is_dirty,
                     |s| s.current_gold(),
                 ))
                 // Renown
                 .child(currency_control_row(
                     "renown",
+                    NumericField::Renown,
                     renown_lbl,
                     renown_sig,
                     999_999,
                     500,
-                    "pts",
-                    &[("+10,000", 10_000)],
+                    points_suffix,
+                    &[10_000],
                     state,
                     status_text,
-                    |s, v| s.set_renown(v),
+                    is_dirty,
                     |s| s.current_renown(),
                 ))
                 // Karma Shards
                 .child(currency_control_row(
                     "karma",
+                    NumericField::Karma,
                     karma_lbl,
                     karma_sig,
                     999_999,
                     100,
-                    "shards",
-                    &[("+5,000", 5_000)],
+                    shards_suffix,
+                    &[5_000],
                     state,
                     status_text,
-                    |s, v| s.set_karma(v),
+                    is_dirty,
                     |s| s.current_karma(),
                 ))
                 // Quick Max All Preset
                 .child(view().flex_row().justify_end().pt(px(6.0)).child(ui_button(
-                    "Max All Currencies",
+                    state.with(|s| s.t("economy.max_all_currencies")),
                     ButtonVariant::Primary,
                     ButtonSize::Sm,
                     move || {
-                        gold_sig.set(9_999_999);
-                        renown_sig.set(999_999);
-                        karma_sig.set(999_999);
                         state.with(|s| {
                             s.drafts.remove("economy:gold");
                             s.drafts.remove("economy:renown");
                             s.drafts.remove("economy:karma");
-                            s.set_gold(9_999_999);
-                            s.set_renown(999_999);
-                            s.set_karma(999_999);
-                            status_text.set(Some((
-                                "Maxed all currencies (Gold, Renown, Karma)".to_string(),
-                                false,
-                            )));
                         });
+                        let applied = publish_numeric_edits(
+                            state,
+                            status_text,
+                            is_dirty,
+                            &[
+                                (NumericField::Gold, 9_999_999),
+                                (NumericField::Renown, 999_999),
+                                (NumericField::Karma, 999_999),
+                            ],
+                            &state.with(|s| s.t("status.command_succeeded")),
+                        );
+                        if applied {
+                            gold_sig.set(9_999_999);
+                            renown_sig.set(999_999);
+                            karma_sig.set(999_999);
+                        }
                     },
                 ))),
         ))
@@ -166,6 +185,7 @@ pub fn economy_pane(
                             diff_sig,
                             state,
                             status_text,
+                            is_dirty,
                         ))
                         .child(segmented_btn(
                             "economy.diff_hard",
@@ -173,6 +193,7 @@ pub fn economy_pane(
                             diff_sig,
                             state,
                             status_text,
+                            is_dirty,
                         ))
                         .child(segmented_btn(
                             "economy.diff_maddening",
@@ -180,6 +201,7 @@ pub fn economy_pane(
                             diff_sig,
                             state,
                             status_text,
+                            is_dirty,
                         )),
                 ))
                 // Permadeath Mode
@@ -195,6 +217,7 @@ pub fn economy_pane(
                             mode_sig,
                             state,
                             status_text,
+                            is_dirty,
                         ))
                         .child(mode_toggle_btn(
                             "economy.mode_classic",
@@ -202,48 +225,61 @@ pub fn economy_pane(
                             mode_sig,
                             state,
                             status_text,
+                            is_dirty,
                         )),
                 ))
                 // Playthrough Count
                 .child(setting_row(
-                    pt_lbl,
-                    view().flex_row().items_center().gap(px(8.0)).child(
-                        ui_number_input_with_draft(
-                            playthrough_sig,
-                            1u8,
-                            99u8,
-                            1u8,
-                            None,
-                            None,
-                            Some(Box::new(move |opt_text, is_invalid| {
-                                state.with(|s| {
-                                    if let Some(text) = opt_text {
-                                        s.drafts.set_text(
-                                            "economy:playthrough",
-                                            FieldId::new("playthrough"),
-                                            text.to_string(),
-                                            false,
-                                        );
-                                        if let (true, Some(d)) = (
-                                            is_invalid,
-                                            s.drafts.drafts.get_mut("economy:playthrough"),
-                                        ) {
-                                            d.validation_error =
-                                                Some("Invalid playthrough count".to_string());
+                    pt_lbl.clone(),
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(ui_number_input(
+                            NumberInputProps::new(
+                                playthrough_sig,
+                                1u8,
+                                99u8,
+                                1u8,
+                                number_input_labels(state),
+                                move |new_pt| {
+                                    publish_numeric_edits(
+                                        state,
+                                        status_text,
+                                        is_dirty,
+                                        &[(NumericField::Playthrough, i64::from(new_pt))],
+                                        &state.with(|s| s.t("status.command_succeeded")),
+                                    );
+                                },
+                            )
+                            .accessibility_label(pt_lbl)
+                            .on_draft(Box::new(
+                                move |opt_text, is_invalid| {
+                                    let dirty = state.with(|s| {
+                                        if let Some(text) = opt_text {
+                                            s.drafts.set_text(
+                                                "economy:playthrough",
+                                                NumericField::Playthrough.field_id(),
+                                                text.to_string(),
+                                                false,
+                                            );
+                                            let validation_error = is_invalid
+                                                .then(|| s.t("economy.invalid_playthrough"));
+                                            if let (true, Some(d)) = (
+                                                is_invalid,
+                                                s.drafts.drafts.get_mut("economy:playthrough"),
+                                            ) {
+                                                d.validation_error = validation_error;
+                                            }
+                                        } else {
+                                            s.drafts.remove("economy:playthrough");
                                         }
-                                    } else {
-                                        s.drafts.remove("economy:playthrough");
-                                    }
-                                });
-                            })),
-                            move |new_pt| {
-                                state.with(|s| {
-                                    s.set_playthrough(new_pt);
-                                    status_text.set(s.status_message.clone());
-                                });
-                            },
-                        ),
-                    ),
+                                        s.is_dirty()
+                                    });
+                                    is_dirty.set(dirty);
+                                },
+                            )),
+                        )),
                 )),
         ))
 }
@@ -251,59 +287,73 @@ pub fn economy_pane(
 #[allow(clippy::too_many_arguments)]
 fn currency_control_row(
     field_id_str: &'static str,
+    field: NumericField,
     label: impl Into<String>,
     sig: Signal<u32>,
     max_val: u32,
     step: u32,
-    suffix: &'static str,
-    presets: &[(&'static str, u32)],
+    suffix: String,
+    presets: &[u32],
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
-    apply_fn: impl Fn(&mut AppState, u32) + Copy + 'static,
+    is_dirty: Signal<bool>,
     query_fn: impl Fn(&AppState) -> u32 + Copy + 'static,
 ) -> impl IntoElement {
+    let setting_label = label.into();
+    let input_label = setting_label.clone();
     let draft_key = format!("economy:{field_id_str}");
     let draft_key_clone = draft_key.clone();
-    let on_draft: Option<DraftCallback> = Some(Box::new(move |opt_text, is_invalid| {
-        state.with(|s| {
+    let draft_field_id = field.field_id();
+    let on_draft: DraftCallback = Box::new(move |opt_text, is_invalid| {
+        let dirty = state.with(|s| {
             if let Some(text) = opt_text {
                 s.drafts.set_text(
                     &draft_key_clone,
-                    FieldId::new(field_id_str),
+                    draft_field_id.clone(),
                     text.to_string(),
                     false,
                 );
+                let validation_error = is_invalid.then(|| s.t("economy.invalid_numeric"));
                 if let (true, Some(d)) = (is_invalid, s.drafts.drafts.get_mut(&draft_key_clone)) {
-                    d.validation_error = Some("Invalid numeric value".to_string());
+                    d.validation_error = validation_error;
                 }
             } else {
                 s.drafts.remove(&draft_key_clone);
             }
+            s.is_dirty()
         });
-    }));
+        is_dirty.set(dirty);
+    });
 
-    let mut row_view =
-        view()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .child(ui_number_input_with_draft(
+    let mut row_view = view()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(ui_number_input(
+            NumberInputProps::new(
                 sig,
                 0u32,
                 max_val,
                 step,
-                None,
-                Some(suffix),
-                on_draft,
+                number_input_labels(state),
                 move |val| {
-                    state.with(|s| {
-                        apply_fn(s, val);
-                        status_text.set(s.status_message.clone());
-                    });
+                    let success_message = state.with(|s| s.t("status.command_succeeded"));
+                    publish_numeric_edits(
+                        state,
+                        status_text,
+                        is_dirty,
+                        &[(field, i64::from(val))],
+                        &success_message,
+                    );
                 },
-            ));
+            )
+            .accessibility_label(input_label)
+            .suffix(suffix.clone())
+            .on_draft(on_draft),
+        ));
 
-    for &(btn_label, add_amount) in presets {
+    for &add_amount in presets {
+        let btn_label = format!("+{add_amount}");
         let draft_key_preset = draft_key.clone();
         row_view = row_view.child(ui_button(
             btn_label,
@@ -312,31 +362,75 @@ fn currency_control_row(
             move || {
                 state.with(|s| {
                     s.drafts.remove(&draft_key_preset);
-                    let next = (query_fn(s) + add_amount).min(max_val);
-                    apply_fn(s, next);
-                    sig.set(next);
-                    status_text.set(s.status_message.clone());
                 });
+                let next = state.with(|s| (query_fn(s) + add_amount).min(max_val));
+                let success_message = state.with(|s| s.t("status.command_succeeded"));
+                if publish_numeric_edits(
+                    state,
+                    status_text,
+                    is_dirty,
+                    &[(field, i64::from(next))],
+                    &success_message,
+                ) {
+                    sig.set(next);
+                }
             },
         ));
     }
 
     let draft_key_max = draft_key;
+    let max_label = state.with(|s| {
+        s.t("economy.set_max")
+            .replace("{max}", &max_val.to_string())
+            .replace("{suffix}", &suffix)
+    });
     row_view = row_view.child(ui_button(
-        format!("= {max_val} {suffix} (MAX)"),
+        max_label,
         ButtonVariant::Primary,
         ButtonSize::Sm,
         move || {
             state.with(|s| {
                 s.drafts.remove(&draft_key_max);
-                apply_fn(s, max_val);
-                sig.set(max_val);
-                status_text.set(s.status_message.clone());
             });
+            let success_message = state.with(|s| s.t("status.command_succeeded"));
+            if publish_numeric_edits(
+                state,
+                status_text,
+                is_dirty,
+                &[(field, i64::from(max_val))],
+                &success_message,
+            ) {
+                sig.set(max_val);
+            }
         },
     ));
 
-    setting_row(label, row_view)
+    setting_row(setting_label, row_view)
+}
+
+fn publish_numeric_edits(
+    state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    edits: &[(NumericField, i64)],
+    success_message: &str,
+) -> bool {
+    let (result, dirty) = state.with(|state| {
+        (
+            state.apply_numeric_edits(edits).map(|_| ()),
+            state.is_dirty(),
+        )
+    });
+    is_dirty.set(dirty);
+    let succeeded = result.is_ok();
+    status_text.set(Some(match result {
+        Ok(()) => (success_message.to_string(), false),
+        Err(error) => {
+            tracing::warn!(%error, "numeric edit failed");
+            (state.with(|state| state.t("status.command_failed")), true)
+        }
+    }));
+    succeeded
 }
 
 fn setting_row(label: impl Into<String>, controls: impl IntoElement) -> impl IntoElement {
@@ -364,7 +458,7 @@ fn selectable_btn(
     active_bg: nsh_core::element::AdaptiveColor,
     on_select: impl Fn(u8) + 'static,
 ) -> impl IntoElement {
-    view()
+    button()
         .px(px(10.0))
         .py(px(4.0))
         .rounded_md()
@@ -384,6 +478,9 @@ fn selectable_btn(
             }
         })
         .active(|s| s.bg(colors::BG_BTN_PRIMARY_ACTIVE))
+        .role(AccessibilityRole::Radio)
+        .selected(move || active.get() == val)
+        .focus_visible(|style| style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
         .child(
             text(label_fn)
                 .text_xs()
@@ -408,17 +505,22 @@ fn segmented_btn(
     active: Signal<u8>,
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
 ) -> impl IntoElement {
+    let field = NumericField::Difficulty;
     selectable_btn(
         move || state.with(|s| s.t(label_key)),
         val,
         active,
         colors::BG_BTN_PRIMARY,
         move |v| {
-            state.with(|s| {
-                s.set_difficulty(v);
-                status_text.set(s.status_message.clone());
-            });
+            publish_numeric_edits(
+                state,
+                status_text,
+                is_dirty,
+                &[(field, i64::from(v))],
+                &state.with(|s| s.t("status.command_succeeded")),
+            );
         },
     )
 }
@@ -429,7 +531,9 @@ fn mode_toggle_btn(
     active: Signal<u8>,
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
 ) -> impl IntoElement {
+    let field = NumericField::Mode;
     let active_bg = if val == 1 {
         colors::BG_BTN_DANGER
     } else {
@@ -441,10 +545,13 @@ fn mode_toggle_btn(
         active,
         active_bg,
         move |v| {
-            state.with(|s| {
-                s.set_mode(v);
-                status_text.set(s.status_message.clone());
-            });
+            publish_numeric_edits(
+                state,
+                status_text,
+                is_dirty,
+                &[(field, i64::from(v))],
+                &state.with(|s| s.t("status.command_succeeded")),
+            );
         },
     )
 }
