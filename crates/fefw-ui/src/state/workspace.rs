@@ -5,17 +5,21 @@ use std::sync::{Arc, RwLock};
 
 use tracing::{error, info, warn};
 
-use fefw_assets::CatalogResolver;
+use fefw_assets::{CatalogResolver, ItemKind};
 use fefw_core::app::commands::{
     Command, MaxAllConvoyCommand, RepairConvoyCommand, SetGameSettingsCommand, SetGoldCommand,
     SetKarmaCommand, SetRenownCommand,
 };
 use fefw_core::app::workspace::changes::DiscardScope;
-use fefw_core::app::workspace::identity::{FileId, SessionId, WorkspaceId};
+use fefw_core::app::workspace::identity::{FileId, OpaqueRecordId, SessionId, WorkspaceId};
 use fefw_core::app::workspace::session::WorkspaceSession;
+use fefw_core::app::workspace::{
+    EditIntent, EditResult, NumericBatchOutcome, NumericEdit, NumericField, StructureChangeInfo,
+};
 use fefw_core::domain::preset::UnitPreset;
 use fefw_core::domain::{Difficulty, GameMode, SaveFile};
 use fefw_core::infra::history::HistoryRepository;
+use fefw_core::infra::history::version::VersionSourceKind;
 use fefw_core::infra::sniffer::SlotInfo;
 
 use crate::config::AppConfig;
@@ -72,13 +76,20 @@ impl Default for AppState {
 #[allow(dead_code)]
 impl AppState {
     pub fn new() -> Self {
+        let config = AppConfig::load();
         let i18n = Arc::new(UiI18n::new());
-        let current_language = i18n.current_locale();
         let mut status_message = if i18n.list_locales().is_empty() {
             Some((NO_UI_LOCALES_MESSAGE.to_string(), true))
         } else {
             None
         };
+        if let Some(requested) = config.current_language.as_deref()
+            && !i18n.set_locale(requested)
+        {
+            warn!(locale = requested, "configured UI locale is unavailable");
+            status_message = Some((i18n.t("status.language_switch_failed").to_string(), true));
+        }
+        let current_language = i18n.current_locale();
 
         let mut catalog = CatalogResolver::new();
         if let Some(locale) = i18n.active_locale()
@@ -90,10 +101,14 @@ impl AppState {
                 error = %error,
                 "failed to load the initial language catalog"
             );
-            status_message = Some((format!("Failed to load language catalog: {error}"), true));
+            status_message = Some((i18n.t("status.language_catalog_failed").to_string(), true));
         }
 
-        let config = AppConfig::load();
+        let theme_mode = config
+            .theme_mode
+            .as_deref()
+            .and_then(ThemeMode::from_config)
+            .unwrap_or_default();
 
         Self {
             workspace_root: None,
@@ -114,7 +129,7 @@ impl AppState {
             i18n,
             catalog: Arc::new(RwLock::new(catalog)),
             current_language,
-            theme_mode: ThemeMode::System,
+            theme_mode,
             game_folder: None,
             available_slots: Vec::new(),
             active_slot_idx: 0,
@@ -132,11 +147,6 @@ impl AppState {
             && last_folder.is_dir()
         {
             return self.load_folder(last_folder);
-        } else if let Some(last_file) = self.config.last_save_file.clone()
-            && let Some(parent) = last_file.parent()
-            && parent.is_dir()
-        {
-            return self.load_folder(parent.to_path_buf());
         }
         false
     }
@@ -157,8 +167,7 @@ impl AppState {
                     error = %error,
                     "failed to switch language catalog"
                 );
-                self.status_message =
-                    Some((format!("Failed to switch language catalog: {error}"), true));
+                self.status_message = Some((self.t("status.language_switch_failed"), true));
             } else {
                 info!(
                     locale = %code,
@@ -174,14 +183,7 @@ impl AppState {
 
     pub fn set_theme_mode(&mut self, mode: ThemeMode) {
         self.theme_mode = mode;
-        self.config.theme_mode = Some(
-            match mode {
-                ThemeMode::System => "system",
-                ThemeMode::Light => "light",
-                ThemeMode::Dark => "dark",
-            }
-            .to_string(),
-        );
+        self.config.theme_mode = Some(mode.config_value().to_string());
         self.config.save();
     }
 
@@ -190,38 +192,115 @@ impl AppState {
     }
 
     pub fn unit_name(&self, person_id: u32, fallback_idx: Option<usize>) -> String {
-        if let Ok(cat) = self.catalog.read() {
-            cat.unit_name(person_id).to_string()
-        } else if let Some(idx) = fallback_idx {
-            format!("Unit #{}", idx + 1)
-        } else {
-            format!("Unit 0x{person_id:08X}")
-        }
+        let fallback = fallback_idx.map_or_else(
+            || {
+                self.t("catalog.unit_id")
+                    .replace("{id}", &format!("0x{person_id:08X}"))
+            },
+            |index| {
+                self.t("catalog.unit_number")
+                    .replace("{number}", &(index + 1).to_string())
+            },
+        );
+        self.catalog
+            .read()
+            .ok()
+            .map(|catalog| catalog.unit_name(person_id).into_owned())
+            .filter(|name| self.catalog_text_is_compatible(name))
+            .unwrap_or(fallback)
     }
 
     pub fn item_name(&self, item_id: u32) -> String {
-        if let Ok(cat) = self.catalog.read() {
-            cat.item_name(item_id).to_string()
-        } else {
-            format!("Item 0x{item_id:08X}")
-        }
+        self.catalog
+            .read()
+            .ok()
+            .map(|catalog| catalog.item_name(item_id).into_owned())
+            .filter(|name| self.catalog_text_is_compatible(name))
+            .unwrap_or_else(|| {
+                self.t("catalog.item_id")
+                    .replace("{id}", &format!("0x{item_id:08X}"))
+            })
     }
 
-    pub fn item_kind(&self, item_id: u32) -> &'static str {
-        if let Ok(cat) = self.catalog.read() {
-            cat.item_info(item_id)
-                .map(|info| info.item_kind().as_str())
-                .unwrap_or("Item")
-        } else {
-            "Item"
-        }
+    pub fn item_kind(&self, item_id: u32) -> ItemKind {
+        self.catalog
+            .read()
+            .ok()
+            .and_then(|catalog| catalog.item_info(item_id).map(|info| info.item_kind()))
+            .unwrap_or_default()
+    }
+
+    pub fn item_kind_label(&self, kind: ItemKind) -> String {
+        let key = match kind {
+            ItemKind::Sword => "catalog.item_sword",
+            ItemKind::Lance => "catalog.item_lance",
+            ItemKind::Axe => "catalog.item_axe",
+            ItemKind::Bow => "catalog.item_bow",
+            ItemKind::BlackMagic | ItemKind::DarkMagic => "catalog.item_tome",
+            ItemKind::WhiteMagic => "catalog.item_staff",
+            ItemKind::Consumable => "catalog.item_consumable",
+            ItemKind::Fist | ItemKind::Shield | ItemKind::Accessory | ItemKind::Other => {
+                "catalog.item_other"
+            }
+        };
+        self.t(key)
+    }
+
+    pub fn version_source_label(&self, kind: VersionSourceKind) -> String {
+        let key = match kind {
+            VersionSourceKind::InitialBaseline => "history.source_initial_baseline",
+            VersionSourceKind::Save => "history.source_save",
+            VersionSourceKind::ExternalObservation => "history.source_external_observation",
+            VersionSourceKind::Restore => "history.source_restore",
+        };
+        self.t(key)
     }
 
     pub fn job_name(&self, job_id: u32) -> String {
-        if let Ok(cat) = self.catalog.read() {
-            cat.job_name(job_id).to_string()
+        self.catalog
+            .read()
+            .ok()
+            .map(|catalog| catalog.job_name(job_id).into_owned())
+            .filter(|name| self.catalog_text_is_compatible(name))
+            .unwrap_or_else(|| {
+                self.t("catalog.class_id")
+                    .replace("{id}", &format!("0x{job_id:08X}"))
+            })
+    }
+
+    pub fn support_char_name(&self, canonical_id: &str) -> String {
+        self.catalog
+            .read()
+            .ok()
+            .map(|catalog| catalog.support_char_name(canonical_id).into_owned())
+            .filter(|name| self.catalog_text_is_compatible(name))
+            .unwrap_or_else(|| canonical_id.to_string())
+    }
+
+    pub(crate) fn catalog_text_or(&self, value: &str, fallback: &str) -> String {
+        if self.catalog_text_is_compatible(value) {
+            value.to_string()
         } else {
-            format!("Class 0x{job_id:08X}")
+            fallback.to_string()
+        }
+    }
+
+    fn catalog_text_is_compatible(&self, value: &str) -> bool {
+        match self.current_language.as_str() {
+            "en-US" => !value.chars().any(|character| {
+                matches!(
+                    character as u32,
+                    0x3040..=0x30FF
+                        | 0x3400..=0x4DBF
+                        | 0x4E00..=0x9FFF
+                        | 0xF900..=0xFAFF
+                        | 0xAC00..=0xD7AF
+                )
+            }),
+            "zh-CN" => !value
+                .chars()
+                .any(|character| matches!(character as u32, 0x3040..=0x30FF)),
+            _ => true,
         }
     }
 
@@ -236,45 +315,6 @@ impl AppState {
         }
     }
 
-    pub fn history_depth(&self) -> (usize, usize) {
-        // Application-level Undo/Redo is removed in redesign.
-        (0, 0)
-    }
-
-    pub fn undo(&mut self) -> Result<Option<String>, String> {
-        // Redesign contract: Undo is replaced by Scoped Discard.
-        Err(
-            "Application-level Undo is replaced by Scoped Discard in the interaction redesign."
-                .to_string(),
-        )
-    }
-
-    pub fn redo(&mut self) -> Result<Option<String>, String> {
-        // Redesign contract: Redo is replaced by Version History Restore.
-        Err("Application-level Redo is replaced by Version History Restore in the interaction redesign.".to_string())
-    }
-
-    pub fn load_path(&mut self, path: PathBuf) {
-        if path.is_dir() {
-            self.load_folder(path);
-        } else if let Some(parent) = path.parent() {
-            // Open parent directory as workspace folder, then focus on this file
-            if self.load_folder(parent.to_path_buf())
-                && let Some(fname) = path.file_name().and_then(|n| n.to_str())
-            {
-                let matching_id = self.session.as_ref().and_then(|sess| {
-                    sess.documents
-                        .iter()
-                        .find(|d| d.entry.display_path == fname)
-                        .map(|d| d.entry.file_id)
-                });
-                if let Some(fid) = matching_id {
-                    self.switch_file(fid);
-                }
-            }
-        }
-    }
-
     pub fn load_folder(&mut self, folder: PathBuf) -> bool {
         match WorkspaceCoordinator::open_folder(self, folder.clone()) {
             Ok(_) => {
@@ -283,7 +323,51 @@ impl AppState {
                 true
             }
             Err(e) => {
-                self.status_message = Some((format!("Failed to open folder: {}", e), true));
+                error!(error = %e, "failed to open save folder");
+                self.status_message = Some((self.t("status.open_failed"), true));
+                false
+            }
+        }
+    }
+
+    /// Rescan the current save folder while preserving a clean session's file selection.
+    pub fn refresh_workspace(&mut self) -> bool {
+        if self.is_dirty() {
+            self.status_message = Some((self.t("status.refresh_dirty"), true));
+            return false;
+        }
+        let Some(root) = self.workspace_root.clone() else {
+            self.status_message = Some((self.t("status.no_workspace"), true));
+            return false;
+        };
+        let selected_path = self
+            .session
+            .as_ref()
+            .zip(self.current_file_id)
+            .and_then(|(session, file_id)| session.get_document(file_id))
+            .map(|document| document.entry.path_key.clone());
+
+        match WorkspaceCoordinator::open_folder(self, root) {
+            Ok(()) => {
+                if let Some(path_key) = selected_path
+                    && let Some((index, document)) = self.session.as_ref().and_then(|session| {
+                        session
+                            .documents
+                            .iter()
+                            .enumerate()
+                            .find(|(_, document)| document.entry.path_key == path_key)
+                    })
+                {
+                    self.active_slot_idx = index;
+                    self.current_file_id = Some(document.entry.file_id);
+                    self.sync_active_save_file();
+                }
+                self.status_message = Some((self.t("status.refresh_succeeded"), false));
+                true
+            }
+            Err(error) => {
+                error!(%error, "failed to rescan save folder");
+                self.status_message = Some((self.t("status.refresh_failed"), true));
                 false
             }
         }
@@ -340,9 +424,9 @@ impl AppState {
                 .as_ref()
                 .and_then(|s| s.get_document(fid))
                 .map(|d| d.entry.display_path.clone())
-                .unwrap_or_else(|| "Unknown".to_string())
+                .unwrap_or_else(|| self.t("files.unknown"))
         } else {
-            "No File".to_string()
+            self.t("status.no_file")
         }
     }
 
@@ -367,6 +451,10 @@ impl AppState {
         Some(doc.entry.display_path.clone())
     }
 
+    pub fn active_file_display_path(&self) -> Option<String> {
+        self.current_file_name()
+    }
+
     pub fn save_current(&mut self) {
         self.save_all();
     }
@@ -375,14 +463,19 @@ impl AppState {
         match WorkspaceCoordinator::save_all(self) {
             Ok(SaveOutcome::Saved { display_number, .. }) => {
                 self.is_dirty = false;
-                self.status_message = Some((format!("Saved version #{display_number}."), false));
+                self.status_message = Some((
+                    self.t("status.saved_version")
+                        .replace("{number}", &display_number.to_string()),
+                    false,
+                ));
             }
             Ok(SaveOutcome::NoChange) => {
                 self.is_dirty = false;
-                self.status_message = Some(("No pending changes to save.".to_string(), false));
+                self.status_message = Some((self.t("status.no_pending_changes"), false));
             }
             Err(e) => {
-                self.status_message = Some((format!("Save failed: {}", e), true));
+                error!(error = %e, "failed to save workspace");
+                self.status_message = Some((self.t("status.save_failed"), true));
             }
         }
     }
@@ -391,10 +484,11 @@ impl AppState {
         match WorkspaceCoordinator::discard_scope(self, scope) {
             Ok(_) => {
                 self.is_dirty = false;
-                self.status_message = Some(("Pending changes discarded.".to_string(), false));
+                self.status_message = Some((self.t("status.pending_discarded"), false));
             }
             Err(e) => {
-                self.status_message = Some((format!("Discard failed: {}", e), true));
+                error!(error = %e, "failed to discard pending changes");
+                self.status_message = Some((self.t("status.discard_failed"), true));
             }
         }
     }
@@ -421,56 +515,205 @@ impl AppState {
         }
     }
 
+    pub fn apply_numeric_edits(
+        &mut self,
+        edits: &[(NumericField, i64)],
+    ) -> std::result::Result<NumericBatchOutcome, String> {
+        self.apply_numeric_field_edits(None, edits)
+    }
+
+    pub fn apply_record_numeric_edits(
+        &mut self,
+        record_id: OpaqueRecordId,
+        edits: &[(NumericField, i64)],
+    ) -> std::result::Result<NumericBatchOutcome, String> {
+        self.apply_numeric_field_edits(Some(record_id), edits)
+    }
+
+    pub fn unit_record_id(&self, unit_idx: usize) -> Option<OpaqueRecordId> {
+        let file_id = self.current_file_id?;
+        self.session
+            .as_ref()?
+            .get_document(file_id)?
+            .record_index
+            .get_record_id(unit_idx)
+    }
+
+    pub fn create_unit(
+        &mut self,
+        template_idx: usize,
+        person_id: u32,
+        class_id: u32,
+    ) -> Result<usize, String> {
+        let file_id = self.active_file_id()?;
+        let result = WorkspaceCoordinator::apply_intent(
+            self,
+            EditIntent::CreateUnit {
+                file_id,
+                template_idx,
+                pid: person_id,
+                class_jid: class_id,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        self.select_structural_result(result)
+    }
+
+    pub fn clone_unit(&mut self, record_id: OpaqueRecordId) -> Result<usize, String> {
+        let file_id = self.active_file_id()?;
+        let result =
+            WorkspaceCoordinator::apply_intent(self, EditIntent::CloneUnit { file_id, record_id })
+                .map_err(|error| error.to_string())?;
+        self.select_structural_result(result)
+    }
+
+    pub fn delete_unit(&mut self, record_id: OpaqueRecordId) -> Result<usize, String> {
+        let file_id = self.active_file_id()?;
+        let previous_index = self.selected_unit_idx;
+        let result =
+            WorkspaceCoordinator::apply_intent(self, EditIntent::DeleteUnit { file_id, record_id })
+                .map_err(|error| error.to_string())?;
+        self.capture_structural_dirty_state(&result);
+
+        if !matches!(result, EditResult::Applied { .. }) {
+            return Err("Deleting the unit did not change the save.".to_string());
+        }
+
+        let remaining = self.save_file.as_ref().map_or(0, SaveFile::unit_count);
+        let selected_index = previous_index.min(remaining.saturating_sub(1));
+        self.selected_unit_idx = selected_index;
+        Ok(selected_index)
+    }
+
+    fn active_file_id(&self) -> Result<FileId, String> {
+        self.current_file_id
+            .ok_or_else(|| self.t("status.no_file_open"))
+    }
+
+    fn select_structural_result(&mut self, result: EditResult) -> Result<usize, String> {
+        self.capture_structural_dirty_state(&result);
+        let added_record_id = match result {
+            EditResult::Applied {
+                structure_change:
+                    Some(StructureChangeInfo {
+                        added_record_id: Some(record_id),
+                        ..
+                    }),
+                ..
+            } => record_id,
+            _ => return Err("Creating the unit did not produce a stable record.".to_string()),
+        };
+        let file_id = self.active_file_id()?;
+        let selected_index = self
+            .session
+            .as_ref()
+            .and_then(|session| session.get_document(file_id))
+            .and_then(|document| document.record_index.get_idx(added_record_id))
+            .ok_or_else(|| "The new unit is missing from the record index.".to_string())?;
+        self.selected_unit_idx = selected_index;
+        Ok(selected_index)
+    }
+
+    fn capture_structural_dirty_state(&mut self, result: &EditResult) {
+        if matches!(result, EditResult::Applied { .. }) {
+            self.is_dirty = true;
+        }
+    }
+
+    fn apply_numeric_field_edits(
+        &mut self,
+        record_id: Option<OpaqueRecordId>,
+        edits: &[(NumericField, i64)],
+    ) -> std::result::Result<NumericBatchOutcome, String> {
+        let file_id = self
+            .current_file_id
+            .ok_or_else(|| "No save file open.".to_string())?;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| "No active workspace session.".to_string())?;
+
+        let mut prepared_edits = Vec::with_capacity(edits.len());
+        for &(field, value) in edits {
+            let target = match record_id {
+                Some(record_id) => session.record_numeric_target(file_id, record_id, field),
+                None => session.numeric_target(file_id, field),
+            }
+            .map_err(|error| error.to_string())?;
+            let snapshot = session
+                .read_numeric(&target)
+                .map_err(|error| error.to_string())?;
+            prepared_edits.push(NumericEdit {
+                target,
+                expected_value: snapshot.value,
+                value,
+            });
+        }
+
+        let prepared = session
+            .prepare_numeric_edits(&prepared_edits)
+            .map_err(|error| error.to_string())?;
+        let outcome = session
+            .publish_numeric_edits(prepared)
+            .map_err(|error| error.to_string())?;
+        self.sync_active_save_file();
+        self.is_dirty = self
+            .session
+            .as_ref()
+            .is_some_and(WorkspaceSession::has_pending_changes);
+        Ok(outcome)
+    }
+
     pub fn dispatch_command(&mut self, mut cmd: Box<dyn Command>) -> Result<String, String> {
         let desc = cmd.describe();
+        let success_message = self.t("status.command_succeeded");
+        let failure_message = self.t("status.command_failed");
         if let Some(save) = &mut self.save_file {
             match cmd.execute(save) {
                 Ok(()) => {
                     self.is_dirty = true;
                     self.sync_from_active_save_file();
-                    let msg = format!("✓ {desc}");
-                    self.status_message = Some((msg.clone(), false));
+                    self.status_message = Some((success_message.clone(), false));
                     info!(command = %desc, "executed command successfully");
-                    Ok(msg)
+                    Ok(success_message)
                 }
                 Err(e) => {
-                    let err = format!("Command execution failed: {e}");
-                    self.status_message = Some((err.clone(), true));
+                    self.status_message = Some((failure_message.clone(), true));
                     error!(command = %desc, error = %e, "command execution failed");
-                    Err(err)
+                    Err(failure_message)
                 }
             }
         } else {
-            let err = "No save file open.".to_string();
-            self.status_message = Some((err.clone(), true));
-            Err(err)
+            let message = self.t("status.no_file_open");
+            self.status_message = Some((message.clone(), true));
+            Err(message)
         }
     }
 
     fn run_command<C: Command + 'static>(
         &mut self,
         mut cmd: C,
-        ok_msg: impl FnOnce() -> String,
+        _ok_msg: impl FnOnce() -> String,
         action_name: &'static str,
     ) {
         let desc = cmd.describe();
+        let success_message = self.t("status.command_succeeded");
+        let failure_message = self.t("status.command_failed");
         if let Some(save) = &mut self.save_file {
             match cmd.execute(save) {
                 Ok(()) => {
                     self.is_dirty = true;
                     self.sync_from_active_save_file();
-                    let msg = ok_msg();
-                    self.status_message = Some((msg, false));
+                    self.status_message = Some((success_message, false));
                     info!(action = action_name, command = %desc, "executed action successfully");
                 }
                 Err(e) => {
-                    self.status_message =
-                        Some((format!("Failed to execute {action_name}: {e}"), true));
+                    self.status_message = Some((failure_message, true));
                     error!(action = action_name, command = %desc, error = %e, "action execution failed");
                 }
             }
         } else {
-            self.status_message = Some(("No save file open.".to_string(), true));
+            self.status_message = Some((self.t("status.no_file_open"), true));
         }
     }
 

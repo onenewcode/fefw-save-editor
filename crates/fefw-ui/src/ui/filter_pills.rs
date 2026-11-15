@@ -11,7 +11,7 @@ pub fn category_filter_bar<S: AsRef<str>>(
     active_cat: Signal<usize>,
     page_sig: Option<Signal<usize>>,
 ) -> impl IntoElement {
-    let mut bar = segmented_container();
+    let mut bar = segmented_container().flex_1().min_w(px(0.0));
     for (idx, cat) in categories.iter().enumerate() {
         let label = cat.as_ref().to_string();
         let is_selected = move || active_cat.get() == idx;
@@ -20,6 +20,7 @@ pub fn category_filter_bar<S: AsRef<str>>(
             text(label)
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1u32)
                 .text_color(move || {
                     if is_selected() {
                         colors::TEXT_HEADING

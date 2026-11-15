@@ -6,6 +6,7 @@
 //! - Avoids misusing focus ring (`BORDER_FOCUS`) for selection state
 //! - Fluid hover and active feedback
 
+use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::theme::colors;
@@ -14,6 +15,7 @@ use crate::theme::colors;
 pub fn segmented_container() -> View {
     view()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap(px(4.0))
         .p(px(3.0))
@@ -29,7 +31,7 @@ pub fn segmented_item(
     content: impl IntoElement + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    view()
+    button()
         .flex_1()
         .flex_row()
         .items_center()
@@ -37,6 +39,7 @@ pub fn segmented_item(
         .gap(px(6.0))
         .px(px(12.0))
         .py(px(6.0))
+        .min_w(px(72.0))
         .rounded_md()
         .border(px(1.0))
         .border_color(move || {
@@ -53,7 +56,11 @@ pub fn segmented_item(
                 colors::TRANSPARENT
             }
         })
+        .hover(|style| style.bg(colors::BG_BTN_SECONDARY_HOVER))
         .active(|s| s.bg(colors::BG_BTN_PRIMARY_ACTIVE))
+        .focus_visible(|style| style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
+        .selected(is_selected)
+        .role(AccessibilityRole::Radio)
         .child(content)
         .on_press(move |_: &()| on_press())
 }

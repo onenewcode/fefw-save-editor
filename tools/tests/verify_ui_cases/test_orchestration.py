@@ -1,0 +1,6 @@
+"""Compatibility imports for orchestration regression groups."""
+
+from .test_orchestration_filesystem import OrchestrationFilesystemTests
+from .test_orchestration_lifecycle import OrchestrationLifecycleTests
+from .test_orchestration_sessions import OrchestrationSessionTests
+from .test_orchestration_visual import OrchestrationVisualTests

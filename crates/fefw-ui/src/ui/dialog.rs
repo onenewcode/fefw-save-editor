@@ -51,20 +51,9 @@ pub struct ConfirmDialogProps {
     pub title: String,
     pub message: String,
     pub variant: DialogVariant,
+    pub badge_text: String,
     pub confirm_text: String,
     pub cancel_text: String,
-}
-
-impl Default for ConfirmDialogProps {
-    fn default() -> Self {
-        Self {
-            title: "Confirm Action".to_string(),
-            message: "Are you sure you want to proceed?".to_string(),
-            variant: DialogVariant::Warning,
-            confirm_text: "Confirm".to_string(),
-            cancel_text: "Cancel".to_string(),
-        }
-    }
 }
 
 /// Trait allowing either static props or dynamic closures for confirmation dialogs.
@@ -95,17 +84,16 @@ pub fn confirm_dialog(
     let confirm_cb = std::rc::Rc::new(on_confirm);
     let cancel_cb = std::rc::Rc::new(on_cancel);
     let provider = std::rc::Rc::new(props);
+    let cancel_button = element_ref();
 
     when(move || is_open.get(), {
         let provider = provider.clone();
         move || {
             let props = provider.get_props();
-            let (badge_label, badge_variant, primary_btn_variant) = match props.variant {
-                DialogVariant::Danger => ("DANGER", BadgeVariant::Danger, ButtonVariant::Danger),
-                DialogVariant::Warning => {
-                    ("WARNING", BadgeVariant::Warning, ButtonVariant::Primary)
-                }
-                DialogVariant::Info => ("CONFIRM", BadgeVariant::Info, ButtonVariant::Primary),
+            let (badge_variant, primary_btn_variant) = match props.variant {
+                DialogVariant::Danger => (BadgeVariant::Danger, ButtonVariant::Danger),
+                DialogVariant::Warning => (BadgeVariant::Warning, ButtonVariant::Primary),
+                DialogVariant::Info => (BadgeVariant::Info, ButtonVariant::Primary),
             };
             let cancel_action = {
                 let cb = cancel_cb.clone();
@@ -122,15 +110,16 @@ pub fn confirm_dialog(
                 }
             };
 
-            view()
-                .absolute()
-                .inset_0()
-                .bg(Hsla {
-                    h: 0.0,
-                    s: 0.0,
-                    l: 0.0,
-                    a: 0.65,
-                })
+            let dismissed = cancel_action.clone();
+            nsh_base::dialog()
+                .label(props.title.clone())
+                .close_on_escape(true)
+                .close_on_backdrop_press(true)
+                .close_on_swipe(false)
+                .on_cancel(move |_: &()| dismissed())
+                .on_open(move |_: &()| cancel_button.focus())
+                .flex_1()
+                .bg(colors::BACKDROP.opacity(0.65))
                 .flex_col()
                 .items_center()
                 .justify_center()
@@ -162,14 +151,17 @@ pub fn confirm_dialog(
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(colors::TEXT_HEADING),
                                         )
-                                        .child(ui_badge(badge_label, badge_variant)),
+                                        .child(ui_badge(props.badge_text.clone(), badge_variant)),
                                 )
-                                .child(ui_button(
-                                    "✕",
-                                    ButtonVariant::Ghost,
-                                    ButtonSize::Sm,
-                                    cancel_action.clone(),
-                                )),
+                                .child(
+                                    ui_button(
+                                        "✕",
+                                        ButtonVariant::Ghost,
+                                        ButtonSize::Sm,
+                                        cancel_action.clone(),
+                                    )
+                                    .accessibility_label(props.cancel_text.clone()),
+                                ),
                         )
                         // Body: Message description
                         .child(
@@ -184,12 +176,15 @@ pub fn confirm_dialog(
                                 .items_center()
                                 .justify_end()
                                 .gap(px(8.0))
-                                .child(ui_button(
-                                    props.cancel_text.clone(),
-                                    ButtonVariant::Secondary,
-                                    ButtonSize::Md,
-                                    cancel_action,
-                                ))
+                                .child(
+                                    ui_button(
+                                        props.cancel_text.clone(),
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Md,
+                                        cancel_action,
+                                    )
+                                    .element_ref(&cancel_button),
+                                )
                                 .child(ui_button(
                                     props.confirm_text.clone(),
                                     primary_btn_variant,

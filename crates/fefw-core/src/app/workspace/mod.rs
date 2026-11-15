@@ -11,14 +11,14 @@ pub mod session;
 
 pub use changes::{DiscardPreview, DiscardScope, PendingChangeSet, PendingDiff};
 pub use coverage::{
-    CoveragePolicy, ExcludedObservation, MANAGED_FILES_V1_DESCRIPTION, MANAGED_FILES_V1_POLICY_ID,
+    CoveragePolicy, ExcludedObservation, MANAGED_FILES_V2_DESCRIPTION, MANAGED_FILES_V2_POLICY_ID,
     VersionCoverage,
 };
 pub use document::{DocumentBuffer, DocumentEntry, DocumentRevision, RecordIndex};
 pub use editing::{EditIntent, EditResult, StructureChangeInfo};
 pub use fields::{
     FieldTarget, NumericBatchOutcome, NumericEdit, NumericEditError, NumericField, NumericSnapshot,
-    PreparedNumericEdits,
+    PreparedNumericEdits, UnitStat,
 };
 pub use identity::{
     DocumentGeneration, FieldId, FileId, FolderGeneration, OpaqueRecordId, PathKey, ScanGeneration,

@@ -97,18 +97,13 @@ fn main() -> impl std::process::Termination {
         "starting FEFW Save Editor Longbridge NSH desktop application"
     );
 
-    // 3. Inspect command line arguments for save folder or file
+    // 3. Inspect the optional workspace-folder command line argument.
     if let Some(arg) = std::env::args().nth(1) {
         let path = PathBuf::from(arg);
-        if path.exists() {
+        if path.is_dir() {
             let mut cfg = AppConfig::load();
-            if path.is_dir() {
-                cfg.set_last_game_folder(&path);
-                tracing::info!(path = %path.display(), "configured last game folder from CLI argument");
-            } else {
-                cfg.set_last_save_file(&path);
-                tracing::info!(path = %path.display(), "configured last save file from CLI argument");
-            }
+            cfg.set_last_game_folder(&path);
+            tracing::info!(path = %path.display(), "configured workspace folder from CLI argument");
         }
     }
 

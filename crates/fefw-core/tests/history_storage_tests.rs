@@ -33,7 +33,7 @@ fn test_h01_h03_initial_baseline_and_object_storage() {
     let ws_id = WorkspaceId::new();
 
     let mut repo = HistoryRepository::open(&history_dir, ws_id).unwrap();
-    let policy = CoveragePolicy::managed_files_v1();
+    let policy = CoveragePolicy::managed_files_v2();
 
     let file_a = make_test_captured_file("Auto", b"AUTO_CONTENT_V1");
     let file_b = make_test_captured_file("Chapter_1", b"CHAPTER_CONTENT_V1");
@@ -73,7 +73,7 @@ fn test_h06_idempotency_and_plan_mismatch() {
     let ws_id = WorkspaceId::new();
 
     let mut repo = HistoryRepository::open(&history_dir, ws_id).unwrap();
-    let policy = CoveragePolicy::managed_files_v1();
+    let policy = CoveragePolicy::managed_files_v2();
 
     let file_a = make_test_captured_file("Auto", b"CONTENT");
     let tx_id = Uuid::new_v4();
@@ -133,7 +133,7 @@ fn test_h08_h11_h12_recycle_bin_and_strong_reference_protection() {
     let ws_id = WorkspaceId::new();
 
     let mut repo = HistoryRepository::open(&history_dir, ws_id).unwrap();
-    let policy = CoveragePolicy::managed_files_v1();
+    let policy = CoveragePolicy::managed_files_v2();
 
     let file_a1 = make_test_captured_file("Auto", b"AUTO_1");
     let file_a2 = make_test_captured_file("Auto", b"AUTO_2");
@@ -191,7 +191,7 @@ fn test_h14_shared_objects_and_gc() {
     let ws_id = WorkspaceId::new();
 
     let mut repo = HistoryRepository::open(&history_dir, ws_id).unwrap();
-    let policy = CoveragePolicy::managed_files_v1();
+    let policy = CoveragePolicy::managed_files_v2();
 
     let shared_content = b"SHARED_CONTENT_BYTES";
     let file_shared = make_test_captured_file("Shared", shared_content);
@@ -254,7 +254,7 @@ fn test_h20_h21_h22_annotations_unicode_limit_cas_and_idempotency() {
     let ws_id = WorkspaceId::new();
 
     let mut repo = HistoryRepository::open(&history_dir, ws_id).unwrap();
-    let policy = CoveragePolicy::managed_files_v1();
+    let policy = CoveragePolicy::managed_files_v2();
 
     let file_a = make_test_captured_file("Auto", b"AUTO");
     let v1 = repo
@@ -327,7 +327,7 @@ fn test_h23_compare_versions_same_workspace_and_reject_cross_workspace() {
 
     let mut repo1 = HistoryRepository::open(history_dir.join("ws1"), ws_id1).unwrap();
     let mut repo2 = HistoryRepository::open(history_dir.join("ws2"), ws_id2).unwrap();
-    let policy = CoveragePolicy::managed_files_v1();
+    let policy = CoveragePolicy::managed_files_v2();
 
     let file_a1 = make_test_captured_file("Auto", b"AUTO_V1");
     let file_b1 = make_test_captured_file("Chapter_1", b"CH1");

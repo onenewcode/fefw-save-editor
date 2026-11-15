@@ -1,13 +1,13 @@
 //! Typed edit intents and atomic intent execution.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::app::commands::{
-    Command, MaxAllConvoyCommand, RepairConvoyCommand, ReplaceConvoySlotCommand,
-    SetConvoySlotQtyCommand, SetFlagCommand, SetGameSettingsCommand, SetGoldCommand,
-    SetKarmaCommand, SetRenownCommand, SetSupportPairPointsCommand, SetUnitClassCommand,
-    SetUnitHpCommand, SetUnitLevelExpCommand, SetUnitMasteryCommand, SetUnitStatsCommand,
+    Command, MaxAllConvoyCommand, RepairConvoyCommand, ReplaceConvoySlotCommand, SetFlagCommand,
+    SetGameSettingsCommand, SetGoldCommand, SetKarmaCommand, SetRenownCommand,
+    SetSupportPairPointsCommand, SetUnitClassCommand, SetUnitHpCommand, SetUnitLevelExpCommand,
+    SetUnitMasteryCommand, SetUnitStatsCommand,
 };
 use crate::app::workspace::document::{DocumentBuffer, DocumentRevision, RecordIndex};
 use crate::app::workspace::identity::{FieldId, FileId, OpaqueRecordId};
@@ -84,10 +84,9 @@ pub enum EditIntent {
         current_hp: u32,
         max_hp: u32,
     },
-    SetConvoySlotQty {
+    SetConvoySlotQuantities {
         file_id: FileId,
-        slot_idx: usize,
-        qty: u16,
+        quantities: BTreeMap<usize, u16>,
     },
     ReplaceConvoySlot {
         file_id: FileId,
@@ -140,7 +139,7 @@ impl EditIntent {
             EditIntent::SetUnitMastery { file_id, .. } => *file_id,
             EditIntent::SetUnitClass { file_id, .. } => *file_id,
             EditIntent::SetUnitHp { file_id, .. } => *file_id,
-            EditIntent::SetConvoySlotQty { file_id, .. } => *file_id,
+            EditIntent::SetConvoySlotQuantities { file_id, .. } => *file_id,
             EditIntent::ReplaceConvoySlot { file_id, .. } => *file_id,
             EditIntent::MaxAllConvoy { file_id } => *file_id,
             EditIntent::RepairConvoy { file_id } => *file_id,
@@ -165,8 +164,13 @@ impl EditIntent {
             }
             EditIntent::SetUnitClass { .. } => FieldId::new("unit.class"),
             EditIntent::SetUnitHp { .. } => FieldId::new("unit.hp"),
-            EditIntent::SetConvoySlotQty { slot_idx, .. } => {
-                FieldId::new(format!("convoy.slot.{}.qty", slot_idx))
+            EditIntent::SetConvoySlotQuantities { quantities, .. } => {
+                match quantities.keys().next() {
+                    Some(slot_idx) if quantities.len() == 1 => {
+                        FieldId::new(format!("convoy.slot.{}.qty", slot_idx))
+                    }
+                    _ => FieldId::new("convoy.slot_quantities"),
+                }
             }
             EditIntent::ReplaceConvoySlot { slot_idx, .. } => {
                 FieldId::new(format!("convoy.slot.{}.item", slot_idx))
@@ -316,17 +320,40 @@ impl EditIntent {
                     SetUnitHpCommand::new(idx, *current_hp, *max_hp).execute(candidate_save)?;
                 }
             }
-            EditIntent::SetConvoySlotQty { slot_idx, qty, .. } => {
+            EditIntent::SetConvoySlotQuantities { quantities, .. } => {
                 let convoy = match candidate_save.convoy()? {
                     Some(c) => c,
                     None => return Err(SaveError::BlockNotFound("Transporter".to_string())),
                 };
-                if !convoy
-                    .slots
-                    .get(*slot_idx)
-                    .is_some_and(|slot| slot.qty == *qty)
-                {
-                    SetConvoySlotQtyCommand::new(*slot_idx, *qty).execute(candidate_save)?;
+                let mut slots = convoy.slots;
+                let slot_count = slots.len();
+                let mut changed = false;
+                for (&slot_idx, &qty) in quantities {
+                    if !(1..=99).contains(&qty) {
+                        return Err(SaveError::Corrupted(format!(
+                            "Convoy slot {} quantity {} is outside one through 99",
+                            slot_idx, qty
+                        )));
+                    }
+                    let slot = slots.get_mut(slot_idx).ok_or_else(|| {
+                        SaveError::Corrupted(format!(
+                            "Slot index {} exceeds convoy length {}",
+                            slot_idx, slot_count
+                        ))
+                    })?;
+                    if slot.is_empty() {
+                        return Err(SaveError::Corrupted(format!(
+                            "Convoy slot {} is empty",
+                            slot_idx
+                        )));
+                    }
+                    if slot.qty != qty {
+                        slot.qty = qty;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    candidate_save.replace_convoy(&slots)?;
                 }
             }
             EditIntent::ReplaceConvoySlot {

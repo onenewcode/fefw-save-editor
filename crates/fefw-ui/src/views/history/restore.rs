@@ -30,13 +30,13 @@ pub fn history_restore_pane(
                         .flex_col()
                         .gap(px(4.0))
                         .child(
-                            text("Restore Version Preview")
+                            text(state.with(|s| s.t("history.restore_title")))
                                 .text_xl()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(colors::TEXT_HEADING),
                         )
                         .child(
-                            text("Replaces current workspace files with the immutable historical snapshot.")
+                            text(state.with(|s| s.t("history.restore_desc")))
                                 .text_xs()
                                 .text_color(colors::TEXT_MUTED),
                         ),
@@ -47,7 +47,7 @@ pub fn history_restore_pane(
                         .items_center()
                         .gap(px(8.0))
                         .child(ui_button(
-                            "Cancel",
+                            state.with(|s| s.t("action.cancel")),
                             ButtonVariant::Secondary,
                             ButtonSize::Sm,
                             move || {
@@ -67,9 +67,12 @@ pub fn history_restore_pane(
                 .border(px(1.0))
                 .border_color(colors::BORDER_DEFAULT)
                 .child(
-                    text("⚠ Restoring this version will overwrite files in the game folder and create a new committed restoration version.")
-                        .text_xs()
-                        .text_color(colors::STATUS_WARNING),
+                    text(format!(
+                        "⚠ {}",
+                        state.with(|s| s.t("history.restore_warning"))
+                    ))
+                    .text_xs()
+                    .text_color(colors::STATUS_WARNING),
                 ),
         )
         // Manifest Entries & Restore Action
@@ -79,7 +82,9 @@ pub fn history_restore_pane(
                     (&s.history_repo, s.history_view.selected_version_id)
                     && let Ok(Some(v)) = repo.get_version(vid)
                 {
-                    let entries = repo.get_manifest_entries(&v.manifest_hash).unwrap_or_default();
+                    let entries = repo
+                        .get_manifest_entries(&v.manifest_hash)
+                        .unwrap_or_default();
                     return (Some(vid), v.display_number, entries);
                 }
                 (None, 0, Vec::new())
@@ -87,9 +92,13 @@ pub fn history_restore_pane(
 
             if target_id.is_none() {
                 return card_panel(
-                    "No Version Selected",
-                    Some("Notice"),
-                    view().p(px(8.0)).child(text("Please select a version to restore.").text_sm().text_color(colors::TEXT_MUTED)),
+                    state.with(|s| s.t("history.no_version_selected")),
+                    Some(state.with(|s| s.t("history.notice"))),
+                    view().p(px(8.0)).child(
+                        text(state.with(|s| s.t("history.select_version")))
+                            .text_sm()
+                            .text_color(colors::TEXT_MUTED),
+                    ),
                 )
                 .into_element();
             }
@@ -104,31 +113,44 @@ pub fn history_restore_pane(
                     .items_center()
                     .justify_between()
                     .child(
-                        text(format!("Restoring Target Version #{version_num} ({} files)", manifest_entries.len()))
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(colors::TEXT_PRIMARY),
+                        text(format!(
+                            "{} #{version_num} ({})",
+                            state.with(|s| s.t("history.restore")),
+                            state.with(|s| {
+                                s.t("history.file_count")
+                                    .replace("{count}", &manifest_entries.len().to_string())
+                            })
+                        ))
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(colors::TEXT_PRIMARY),
                     )
                     .child(ui_button(
-                        format!("Confirm Restore to #{version_num}"),
+                        format!(
+                            "{} #{version_num}",
+                            state.with(|s| s.t("history.confirm_restore"))
+                        ),
                         ButtonVariant::Danger,
                         ButtonSize::Sm,
                         move || {
-                            state.with(|s| {
+                            let message = state.with(|s| {
                                 match WorkspaceCoordinator::restore_version(s, vid) {
                                     Ok(v_rec) => {
-                                        s.status_message = Some((
-                                            format!("Restored version #{} successfully.", v_rec.display_number),
-                                            false,
-                                        ));
-                                        status_text.set(s.status_message.clone());
+                                        let message = s.t("history.restore_succeeded").replace(
+                                            "{version}",
+                                            &v_rec.display_number.to_string(),
+                                        );
+                                        s.status_message = Some((message, false));
                                     }
-                                    Err(e) => {
-                                        s.status_message = Some((format!("Restore failed: {e}"), true));
-                                        status_text.set(s.status_message.clone());
+                                    Err(error) => {
+                                        tracing::warn!(%error, "version restore failed");
+                                        s.status_message =
+                                            Some((s.t("history.restore_failed"), true));
                                     }
                                 }
+                                s.status_message.clone()
                             });
+                            status_text.set(message);
                             sub_mode.set(HistorySubMode::List);
                         },
                     )),
@@ -139,7 +161,7 @@ pub fn history_restore_pane(
                 let size = m.byte_len;
                 let sha_hex = to_hex(&m.content_sha256);
                 let sha_preview = if sha_hex.len() >= 16 {
-                    format!("{}...", &sha_hex[..16])
+                    format!("{}…", &sha_hex[..16])
                 } else {
                     sha_hex
                 };
@@ -160,7 +182,10 @@ pub fn history_restore_pane(
                                     .flex_row()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .child(ui_badge("TARGET", BadgeVariant::Default))
+                                    .child(ui_badge(
+                                        state.with(|s| s.t("history.target")),
+                                        BadgeVariant::Default,
+                                    ))
                                     .child(
                                         text(path)
                                             .text_sm()
@@ -174,9 +199,13 @@ pub fn history_restore_pane(
                                     .items_center()
                                     .gap(px(12.0))
                                     .child(
-                                        text(format!("{size} bytes"))
-                                            .text_xs()
-                                            .text_color(colors::TEXT_MUTED),
+                                        text(
+                                            state
+                                                .with(|s| s.t("history.byte_count"))
+                                                .replace("{size}", &size.to_string()),
+                                        )
+                                        .text_xs()
+                                        .text_color(colors::TEXT_MUTED),
                                     )
                                     .child(
                                         text(format!("SHA: {sha_preview}"))

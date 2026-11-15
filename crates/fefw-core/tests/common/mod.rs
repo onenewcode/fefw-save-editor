@@ -3,22 +3,31 @@
 use fefw_core::app::workspace::{
     CoveragePolicy, FolderGeneration, SessionId, WorkspaceId, WorkspaceSession,
 };
-use fefw_core::domain::SaveFile;
+use fefw_core::domain::{CONVOY_CAPACITY, CarriedItem, ConvoyAggregate, ConvoySlot, SaveFile};
 use fefw_core::infra::endian::{write_u16_le, write_u32_le};
 use fefw_core::infra::hash::fnv1_32;
 use fefw_core::infra::pointer::encode_ptr;
 use fefw_core::infra::workspace_reader::WorkspaceReader;
 
 pub fn save_bytes() -> Vec<u8> {
-    let unit_size = 92;
+    let unit_size = 96;
     let pool_end = 12 + 2 * unit_size;
-    let user_start = pool_end;
+    let convoy_start = pool_end;
+    let mut convoy_slots = vec![ConvoySlot::empty(); CONVOY_CAPACITY];
+    convoy_slots[0] = ConvoySlot::new(5, CarriedItem::normal(0x5001));
+    convoy_slots[1] = ConvoySlot::new(10, CarriedItem::normal(0x5002));
+    let mut convoy_body = ConvoyAggregate::serialize_slots(&convoy_slots);
+    while !convoy_body.len().is_multiple_of(4) {
+        convoy_body.push(0);
+    }
+    let convoy_end = convoy_start + 4 + convoy_body.len();
+    let user_start = convoy_end;
     let first_map = user_start + 32;
     let second_map = first_map + 12;
     let header_start = second_map + 20;
-    let table = header_start + 24;
-    let mut payload = vec![0; table + 24];
-    write_u32_le(&mut payload[0..4], encode_ptr(table, 3));
+    let table = header_start + 32;
+    let mut payload = vec![0; table + 32];
+    write_u32_le(&mut payload[0..4], encode_ptr(table, 4));
     write_u32_le(&mut payload[4..8], encode_ptr(pool_end, 0));
     write_u16_le(&mut payload[10..12], 2);
     for index in 0..2 {
@@ -32,11 +41,21 @@ pub fn save_bytes() -> Vec<u8> {
         payload[start + 59] = 1;
         write_u16_le(&mut payload[start + 64..start + 66], 20);
         write_u16_le(&mut payload[start + 66..start + 68], 20);
-        let section = start + 80;
+        payload[start + 76] = 2;
+        payload[start + 77] = 0;
+        write_u16_le(&mut payload[start + 78..start + 80], 400);
+        payload[start + 80] = 1;
+        write_u16_le(&mut payload[start + 81..start + 83], 800);
+        let section = start + 84;
         write_u32_le(&mut payload[start + 72..start + 76], encode_ptr(section, 0));
         write_u32_le(&mut payload[section..section + 4], u32::MAX);
         write_u32_le(&mut payload[section + 8..section + 12], encode_ptr(end, 0));
     }
+    write_u32_le(
+        &mut payload[convoy_start..convoy_start + 4],
+        encode_ptr(convoy_end, 0),
+    );
+    payload[convoy_start + 4..convoy_end].copy_from_slice(&convoy_body);
     write_u32_le(
         &mut payload[user_start..user_start + 4],
         encode_ptr(header_start, 0),
@@ -69,6 +88,7 @@ pub fn save_bytes() -> Vec<u8> {
     payload[header_start + 13] = 1;
     for (i, (name, start)) in [
         ("UnitPool", 4),
+        ("Transporter", convoy_start),
         ("GameUserData", user_start),
         ("Header", header_start),
     ]
@@ -97,7 +117,7 @@ pub fn workspace_from_bytes(bytes: &[u8]) -> (tempfile::TempDir, WorkspaceSessio
             directory.path(),
             WorkspaceId::new(),
             FolderGeneration::initial(),
-            &CoveragePolicy::managed_files_v1(),
+            &CoveragePolicy::managed_files_v2(),
         )
         .expect("capture fixture");
     let session =

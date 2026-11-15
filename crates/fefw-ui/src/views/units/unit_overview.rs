@@ -2,23 +2,27 @@
 //!
 //! Follows NSH Design Guides:
 //! - Concentric layout grouping identity and baseline battlefield status
-//! - Real-time two-way numeric inputs for Level, EXP, and HP
+//! - Stable-record numeric inputs for Level, EXP, and HP through the workspace session
 //! - Dynamic catalog resolution for character names and class designations
 
-use fefw_core::app::commands::{SetUnitHpCommand, SetUnitLevelExpCommand};
+use fefw_core::app::workspace::{NumericField, OpaqueRecordId};
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::theme::colors;
-use crate::ui::{BadgeVariant, icon_swords, ui_badge, ui_number_input};
+use crate::ui::{BadgeVariant, NumberInputProps, icon_swords, ui_badge, ui_number_input};
+use crate::views::number_input_labels;
 
 /// Renders the overview strip for the unit at `unit_idx`.
 pub fn render_unit_overview(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
     unit_idx: usize,
 ) -> impl IntoElement {
-    let (name, class_name, pid, jid, l, e, h, mh) = state.with(|s| {
+    let (record_id, name, class_name, pid, jid, l, e, h, mh, identity_ids) = state.with(|s| {
+        let record_id = s.unit_record_id(unit_idx);
+        let identity_ids = s.t("units.identity_ids");
         s.save_file
             .as_ref()
             .and_then(|f| f.unit_at(unit_idx).ok())
@@ -26,6 +30,7 @@ pub fn render_unit_overview(
                 let name = s.unit_name(u.person_id, Some(unit_idx));
                 let class_name = s.job_name(u.active_class);
                 (
+                    record_id,
                     name,
                     class_name,
                     u.person_id,
@@ -34,18 +39,22 @@ pub fn render_unit_overview(
                     u.exp,
                     u.hp,
                     u.max_hp,
+                    identity_ids.clone(),
                 )
             })
             .unwrap_or_else(|| {
                 (
-                    format!("Unit #{}", unit_idx + 1),
-                    "Unknown Class".to_string(),
+                    record_id,
+                    s.t("catalog.unit_number")
+                        .replace("{number}", &(unit_idx + 1).to_string()),
+                    s.t("files.unknown"),
                     0,
                     0,
                     1,
                     0,
                     20,
                     20,
+                    identity_ids,
                 )
             })
     });
@@ -54,6 +63,16 @@ pub fn render_unit_overview(
     let exp_sig = signal(e);
     let hp_sig = signal(h);
     let max_hp_sig = signal(mh);
+    let number_labels = number_input_labels(state);
+    let (level_label, exp_label, hp_label, max_hp_label, hp_suffix) = state.with(|s| {
+        (
+            s.t("units.level"),
+            s.t("units.mastery_exp"),
+            s.t("stats.hp"),
+            s.t("units.label_max"),
+            s.t("stats.hp"),
+        )
+    });
 
     view()
         .flex_col()
@@ -67,14 +86,17 @@ pub fn render_unit_overview(
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .w_full()
+                .gap(px(12.0))
                 // Left Hero Identity
                 .child(
                     view()
                         .flex_row()
                         .items_center()
+                        .min_w(px(260.0))
                         .gap(px(12.0))
                         .child(
                             view()
@@ -107,9 +129,13 @@ pub fn render_unit_overview(
                                         .child(ui_badge(class_name, BadgeVariant::Accent)),
                                 )
                                 .child(
-                                    text(format!("PID: {pid:#010x} | JID: {jid:#010x}"))
-                                        .text_xs()
-                                        .text_color(colors::TEXT_MUTED),
+                                    text(
+                                        identity_ids
+                                            .replace("{pid}", &format!("{pid:#010x}"))
+                                            .replace("{jid}", &format!("{jid:#010x}")),
+                                    )
+                                    .text_xs()
+                                    .text_color(colors::TEXT_MUTED),
                                 ),
                         ),
                 )
@@ -117,78 +143,144 @@ pub fn render_unit_overview(
                 .child(
                     view()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(12.0))
                         // Level
                         .child(ui_number_input(
-                            level_sig,
-                            1u8,
-                            99u8,
-                            1u8,
-                            Some("Lv"),
-                            None,
-                            move |new_lvl: u8| {
-                                let cur_exp = exp_sig.get();
-                                state.with(|s| {
-                                    let cmd =
-                                        SetUnitLevelExpCommand::new(unit_idx, new_lvl, cur_exp);
-                                    let _ = s.dispatch_command(Box::new(cmd));
-                                    status_text.set(s.status_message.clone());
-                                });
-                            },
+                            NumberInputProps::new(
+                                level_sig,
+                                1u8,
+                                99u8,
+                                1u8,
+                                number_labels.clone(),
+                                move |new_lvl: u8| {
+                                    commit_unit_numeric_edit(
+                                        state,
+                                        status_text,
+                                        is_dirty,
+                                        record_id,
+                                        NumericField::UnitLevel,
+                                        i64::from(new_lvl),
+                                    );
+                                },
+                            )
+                            .display_label(level_label),
                         ))
                         // EXP
                         .child(ui_number_input(
-                            exp_sig,
-                            0u8,
-                            99u8,
-                            10u8,
-                            Some("EXP"),
-                            Some("/99"),
-                            move |new_exp: u8| {
-                                let cur_lvl = level_sig.get();
-                                state.with(|s| {
-                                    let cmd =
-                                        SetUnitLevelExpCommand::new(unit_idx, cur_lvl, new_exp);
-                                    let _ = s.dispatch_command(Box::new(cmd));
-                                    status_text.set(s.status_message.clone());
-                                });
-                            },
+                            NumberInputProps::new(
+                                exp_sig,
+                                0u8,
+                                99u8,
+                                10u8,
+                                number_labels.clone(),
+                                move |new_exp: u8| {
+                                    commit_unit_numeric_edit(
+                                        state,
+                                        status_text,
+                                        is_dirty,
+                                        record_id,
+                                        NumericField::UnitExp,
+                                        i64::from(new_exp),
+                                    );
+                                },
+                            )
+                            .display_label(exp_label.clone())
+                            .suffix("/99"),
                         ))
                         // Current HP
                         .child(ui_number_input(
-                            hp_sig,
-                            0u32,
-                            999u32,
-                            5u32,
-                            Some("HP"),
-                            None,
-                            move |new_hp: u32| {
-                                let cur_max = max_hp_sig.get();
-                                state.with(|s| {
-                                    let cmd = SetUnitHpCommand::new(unit_idx, new_hp, cur_max);
-                                    let _ = s.dispatch_command(Box::new(cmd));
-                                    status_text.set(s.status_message.clone());
-                                });
+                            NumberInputProps::new(
+                                hp_sig,
+                                0u32,
+                                999u32,
+                                5u32,
+                                number_labels.clone(),
+                                move |new_hp: u32| {
+                                    commit_unit_numeric_edit(
+                                        state,
+                                        status_text,
+                                        is_dirty,
+                                        record_id,
+                                        NumericField::UnitHpCurrent,
+                                        i64::from(new_hp),
+                                    );
+                                },
+                            )
+                            .display_label(hp_label),
+                        ))
+                        // Some real saves use zero in the encoded cap field. Do not
+                        // present an editable "0" cap or imply that zero is healthy.
+                        .child(when(
+                            move || mh > 0,
+                            move || {
+                                ui_number_input(
+                                    NumberInputProps::new(
+                                        max_hp_sig,
+                                        1u32,
+                                        999u32,
+                                        5u32,
+                                        number_labels.clone(),
+                                        move |new_max: u32| {
+                                            commit_unit_numeric_edit(
+                                                state,
+                                                status_text,
+                                                is_dirty,
+                                                record_id,
+                                                NumericField::UnitHpMax,
+                                                i64::from(new_max),
+                                            );
+                                        },
+                                    )
+                                    .display_label(max_hp_label.clone())
+                                    .suffix(hp_suffix.clone()),
+                                )
                             },
                         ))
-                        // Max HP
-                        .child(ui_number_input(
-                            max_hp_sig,
-                            1u32,
-                            999u32,
-                            5u32,
-                            Some("Max"),
-                            None,
-                            move |new_max: u32| {
-                                let cur_hp = hp_sig.get();
-                                state.with(|s| {
-                                    let cmd = SetUnitHpCommand::new(unit_idx, cur_hp, new_max);
-                                    let _ = s.dispatch_command(Box::new(cmd));
-                                    status_text.set(s.status_message.clone());
-                                });
+                        .child(when(
+                            move || mh == 0,
+                            move || {
+                                ui_badge(
+                                    move || state.with(|s| s.t("units.health_cap_unavailable")),
+                                    BadgeVariant::Warning,
+                                )
                             },
                         )),
                 ),
         )
+}
+
+fn commit_unit_numeric_edit(
+    state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    record_id: Option<OpaqueRecordId>,
+    field: NumericField,
+    value: i64,
+) {
+    let result = state.with(|s| apply_unit_numeric_edit(s, record_id, field, value));
+    is_dirty.set(state.with(|s| s.is_dirty()));
+    status_text.set(Some(match result {
+        Ok(()) => (state.with(|s| s.t("status.command_succeeded")), false),
+        Err(error) => {
+            tracing::warn!(?field, value, %error, "unit field edit failed");
+            (state.with(|s| s.t("status.command_failed")), true)
+        }
+    }));
+}
+
+fn apply_unit_numeric_edit(
+    state: &mut AppState,
+    record_id: Option<OpaqueRecordId>,
+    field: NumericField,
+    value: i64,
+) -> Result<(), String> {
+    let Some(record_id) = record_id else {
+        return Err("Unit record is unavailable.".to_string());
+    };
+    state
+        .apply_record_numeric_edits(record_id, &[(field, value)])
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }

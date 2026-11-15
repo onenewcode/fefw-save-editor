@@ -1,5 +1,6 @@
 //! Numeric field targets and validated, revision-bound candidates for atomic workspace edits.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -11,10 +12,65 @@ use super::identity::{
     DocumentGeneration, FieldId, FileId, FolderGeneration, OpaqueRecordId, SessionId, WorkspaceId,
 };
 use super::session::WorkspaceSession;
+use crate::domain::unit::{UnitAggregate, UnitStats};
 use crate::domain::{GameSettings, SaveFile};
 use crate::error::SaveError;
 
-/// A numeric resource or campaign rule with a stable leaf-field identity.
+/// A gained unit statistic with a stable field key and array position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum UnitStat {
+    /// HP gained through level-ups.
+    HpGained,
+    /// Strength.
+    Strength,
+    /// Magic.
+    Magic,
+    /// Dexterity.
+    Dexterity,
+    /// Speed.
+    Speed,
+    /// Luck.
+    Luck,
+    /// Defense.
+    Defense,
+    /// Resistance.
+    Resistance,
+    /// Charm.
+    Charm,
+}
+
+impl UnitStat {
+    fn key(self) -> &'static str {
+        match self {
+            Self::HpGained => "unit.stats.hp_gained",
+            Self::Strength => "unit.stats.str",
+            Self::Magic => "unit.stats.mag",
+            Self::Dexterity => "unit.stats.dex",
+            Self::Speed => "unit.stats.spd",
+            Self::Luck => "unit.stats.lck",
+            Self::Defense => "unit.stats.def",
+            Self::Resistance => "unit.stats.res",
+            Self::Charm => "unit.stats.cha",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::HpGained => 0,
+            Self::Strength => 1,
+            Self::Magic => 2,
+            Self::Dexterity => 3,
+            Self::Speed => 4,
+            Self::Luck => 5,
+            Self::Defense => 6,
+            Self::Resistance => 7,
+            Self::Charm => 8,
+        }
+    }
+}
+
+/// A numeric document resource, campaign rule, or stable unit leaf field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum NumericField {
@@ -30,13 +86,27 @@ pub enum NumericField {
     Mode,
     /// Playthrough number, from one through 99.
     Playthrough,
+    /// Unit level, from one through 99.
+    UnitLevel,
+    /// Unit EXP within the current level, from zero through 99.
+    UnitExp,
+    /// Current unit HP, from zero through 999.
+    UnitHpCurrent,
+    /// Maximum unit HP, from one through 999.
+    UnitHpMax,
+    /// One gained unit statistic, from zero through 50.
+    UnitStat(UnitStat),
+    /// One existing weapon or tactical mastery EXP entry, from zero through 2560.
+    UnitMastery(usize),
+    /// Quantity in one occupied convoy slot, from one through 99.
+    ConvoyQuantity(usize),
 }
 
 impl NumericField {
     /// Return the same leaf-field key used by the pending-change comparison.
     #[must_use]
     pub fn field_id(self) -> FieldId {
-        FieldId::new(self.key())
+        FieldId::new(self.key().into_owned())
     }
 
     /// Return the inclusive application limits checked before numeric conversion.
@@ -48,24 +118,50 @@ impl NumericField {
             Self::Difficulty => (0, 2),
             Self::Mode => (0, 1),
             Self::Playthrough => (1, 99),
+            Self::UnitLevel => (1, 99),
+            Self::UnitExp => (0, 99),
+            Self::UnitHpCurrent => (0, 999),
+            Self::UnitHpMax => (1, 999),
+            Self::UnitStat(_) => (0, 50),
+            Self::UnitMastery(_) => (0, 2560),
+            Self::ConvoyQuantity(_) => (1, 99),
         }
     }
 
-    fn key(self) -> &'static str {
+    fn key(self) -> Cow<'static, str> {
         match self {
-            Self::Gold => "economy.gold",
-            Self::Renown => "economy.renown",
-            Self::Karma => "economy.karma",
-            Self::Difficulty => "settings.difficulty",
-            Self::Mode => "settings.mode",
-            Self::Playthrough => "settings.playthrough",
+            Self::Gold => Cow::Borrowed("economy.gold"),
+            Self::Renown => Cow::Borrowed("economy.renown"),
+            Self::Karma => Cow::Borrowed("economy.karma"),
+            Self::Difficulty => Cow::Borrowed("settings.difficulty"),
+            Self::Mode => Cow::Borrowed("settings.mode"),
+            Self::Playthrough => Cow::Borrowed("settings.playthrough"),
+            Self::UnitLevel => Cow::Borrowed("unit.level"),
+            Self::UnitExp => Cow::Borrowed("unit.exp"),
+            Self::UnitHpCurrent => Cow::Borrowed("unit.hp.current"),
+            Self::UnitHpMax => Cow::Borrowed("unit.hp.max"),
+            Self::UnitStat(stat) => Cow::Borrowed(stat.key()),
+            Self::UnitMastery(index) => Cow::Owned(format!("unit.mastery.{index}")),
+            Self::ConvoyQuantity(slot_idx) => Cow::Owned(format!("convoy.slot.{slot_idx}.qty")),
         }
+    }
+
+    fn targets_record(self) -> bool {
+        matches!(
+            self,
+            Self::UnitLevel
+                | Self::UnitExp
+                | Self::UnitHpCurrent
+                | Self::UnitHpMax
+                | Self::UnitStat(_)
+                | Self::UnitMastery(_)
+        )
     }
 }
 
 impl fmt::Display for NumericField {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.key())
+        formatter.write_str(self.key().as_ref())
     }
 }
 
@@ -189,6 +285,18 @@ pub enum NumericEditError {
         /// Invalid document-level target.
         target: FieldTarget,
     },
+    /// A unit field was resolved without its stable record identity.
+    #[error("field {field} in {file_id} requires a record target", field = .target.field, file_id = .target.file_id)]
+    MissingRecordTarget {
+        /// Invalid field target.
+        target: FieldTarget,
+    },
+    /// The stable record identity is no longer present in this document.
+    #[error("record {record_id:?} for field {field} does not exist in {file_id}", record_id = .target.record_id, field = .target.field, file_id = .target.file_id)]
+    RecordNotFound {
+        /// Invalid field target.
+        target: FieldTarget,
+    },
     /// The file does not contain a readable value for this numeric field.
     #[error("field {field} is unavailable in {file_id}", field = .target.field, file_id = .target.file_id)]
     UnavailableField {
@@ -307,6 +415,32 @@ impl WorkspaceSession {
         Ok(target)
     }
 
+    /// Resolve an existing editable unit field through its stable record identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same structured boundary and availability failures as
+    /// [`Self::numeric_target`], plus a missing or stale record target.
+    pub fn record_numeric_target(
+        &self,
+        file_id: FileId,
+        record_id: OpaqueRecordId,
+        field: NumericField,
+    ) -> Result<FieldTarget, NumericEditError> {
+        let document = self.numeric_document(file_id)?;
+        let target = FieldTarget {
+            workspace_id: self.workspace_id,
+            session_id: self.session_id,
+            folder_generation: self.folder_generation,
+            file_id,
+            document_generation: document.entry.document_generation,
+            record_id: Some(record_id),
+            field,
+        };
+        self.read_numeric(&target)?;
+        Ok(target)
+    }
+
     /// Read a field without requiring the document revision observed by an older draft.
     ///
     /// # Errors
@@ -319,8 +453,14 @@ impl WorkspaceSession {
             target.session_id,
             target.folder_generation,
         )?;
-        if target.record_id.is_some() {
-            return Err(NumericEditError::UnexpectedRecord { target: *target });
+        match (target.field.targets_record(), target.record_id) {
+            (false, Some(_)) => {
+                return Err(NumericEditError::UnexpectedRecord { target: *target });
+            }
+            (true, None) => {
+                return Err(NumericEditError::MissingRecordTarget { target: *target });
+            }
+            _ => {}
         }
         let document = self.numeric_document(target.file_id)?;
         validate_document_generation(document, target.document_generation)?;
@@ -329,7 +469,7 @@ impl WorkspaceSession {
             .map_err(|source| invalid_document(target.file_id, source))?;
         Ok(NumericSnapshot {
             target: *target,
-            value: numeric_value(save, target)?,
+            value: numeric_value(save, &document.record_index, target)?,
             document_revision: document.revision,
         })
     }
@@ -386,7 +526,7 @@ impl WorkspaceSession {
             // Only candidate copies are mutable until every file has validated.
             let mut save = original.clone();
             let mut record_index = document.record_index.clone();
-            let intents = numeric_intents(&save, &file_edits)?;
+            let intents = numeric_intents(&save, &record_index, &file_edits)?;
             for intent in intents {
                 intent
                     .execute_candidate(&mut save, &mut record_index)
@@ -576,7 +716,11 @@ fn validate_document_generation(
     Ok(())
 }
 
-fn numeric_value(save: &SaveFile, target: &FieldTarget) -> Result<i64, NumericEditError> {
+fn numeric_value(
+    save: &SaveFile,
+    record_index: &RecordIndex,
+    target: &FieldTarget,
+) -> Result<i64, NumericEditError> {
     match target.field {
         NumericField::Gold | NumericField::Renown | NumericField::Karma => {
             let economy = save
@@ -599,6 +743,60 @@ fn numeric_value(save: &SaveFile, target: &FieldTarget) -> Result<i64, NumericEd
                 _ => i64::from(settings.playthrough),
             })
         }
+        NumericField::ConvoyQuantity(slot_idx) => {
+            let convoy = save
+                .convoy()
+                .map_err(|source| invalid_document(target.file_id, source))?
+                .ok_or(NumericEditError::UnavailableField { target: *target })?;
+            let slot = convoy
+                .slots
+                .get(slot_idx)
+                .filter(|slot| !slot.is_empty())
+                .ok_or(NumericEditError::UnavailableField { target: *target })?;
+            Ok(i64::from(slot.qty))
+        }
+        NumericField::UnitLevel
+        | NumericField::UnitExp
+        | NumericField::UnitHpCurrent
+        | NumericField::UnitHpMax
+        | NumericField::UnitStat(_)
+        | NumericField::UnitMastery(_) => {
+            let unit = numeric_unit(save, record_index, target)?;
+            Ok(match target.field {
+                NumericField::UnitLevel => i64::from(unit.level),
+                NumericField::UnitExp => i64::from(unit.exp),
+                NumericField::UnitHpCurrent => i64::from(unit.hp),
+                NumericField::UnitHpMax => i64::from(unit.max_hp),
+                NumericField::UnitStat(stat) => i64::from(unit.stats.to_array()[stat.index()]),
+                NumericField::UnitMastery(index) => i64::from(
+                    unit.masteries
+                        .get(index)
+                        .ok_or(NumericEditError::UnavailableField { target: *target })?
+                        .exp,
+                ),
+                _ => unreachable!("unit fields were matched above"),
+            })
+        }
+    }
+}
+
+fn numeric_unit(
+    save: &SaveFile,
+    record_index: &RecordIndex,
+    target: &FieldTarget,
+) -> Result<UnitAggregate, NumericEditError> {
+    let record_id = target
+        .record_id
+        .ok_or(NumericEditError::MissingRecordTarget { target: *target })?;
+    let index = record_index
+        .get_idx(record_id)
+        .ok_or(NumericEditError::RecordNotFound { target: *target })?;
+    match save.unit_at(index) {
+        Ok(unit) => Ok(unit),
+        Err(SaveError::UnitNotFound(_)) => {
+            Err(NumericEditError::RecordNotFound { target: *target })
+        }
+        Err(source) => Err(invalid_document(target.file_id, source)),
     }
 }
 
@@ -620,12 +818,43 @@ fn range_error(edit: &NumericEdit) -> NumericEditError {
     }
 }
 
+struct UnitNumericIntent {
+    level: u8,
+    exp: u8,
+    hp: u32,
+    max_hp: u32,
+    stats: UnitStats,
+    masteries: BTreeMap<usize, u16>,
+    level_exp_changed: bool,
+    hp_changed: bool,
+    stats_changed: bool,
+}
+
+impl UnitNumericIntent {
+    fn new(unit: UnitAggregate) -> Self {
+        Self {
+            level: unit.level,
+            exp: unit.exp,
+            hp: unit.hp,
+            max_hp: unit.max_hp,
+            stats: unit.stats,
+            masteries: BTreeMap::new(),
+            level_exp_changed: false,
+            hp_changed: false,
+            stats_changed: false,
+        }
+    }
+}
+
 fn numeric_intents(
     save: &SaveFile,
+    record_index: &RecordIndex,
     edits: &[NumericEdit],
 ) -> Result<Vec<EditIntent>, NumericEditError> {
     let mut intents = Vec::new();
-    let mut settings: Option<(FileId, GameSettings)> = None;
+    let mut settings: Option<GameSettings> = None;
+    let mut units = BTreeMap::new();
+    let mut convoy_quantities = BTreeMap::new();
     for edit in edits {
         if edit.value == edit.expected_value {
             continue;
@@ -644,28 +873,129 @@ fn numeric_intents(
                 file_id,
                 karma: u32::try_from(edit.value).map_err(|_| range_error(edit))?,
             }),
-            field => {
+            NumericField::Difficulty | NumericField::Mode | NumericField::Playthrough => {
                 let value = u8::try_from(edit.value).map_err(|_| range_error(edit))?;
-                let (_, current) = match &mut settings {
-                    Some(current) => current,
-                    slot @ None => slot.insert((
-                        file_id,
-                        save.settings().ok_or(NumericEditError::UnavailableField {
-                            target: edit.target,
-                        })?,
-                    )),
-                };
-                match field {
+                if settings.is_none() {
+                    settings = Some(save.settings().ok_or(NumericEditError::UnavailableField {
+                        target: edit.target,
+                    })?);
+                }
+                let current = settings
+                    .as_mut()
+                    .ok_or(NumericEditError::UnavailableField {
+                        target: edit.target,
+                    })?;
+                match edit.target.field {
                     NumericField::Difficulty => current.difficulty = value,
                     NumericField::Mode => current.mode = value,
                     NumericField::Playthrough => current.playthrough = value,
-                    _ => unreachable!("currency fields were handled above"),
+                    _ => unreachable!("campaign fields were matched above"),
+                }
+            }
+            NumericField::ConvoyQuantity(slot_idx) => {
+                convoy_quantities.insert(
+                    slot_idx,
+                    u16::try_from(edit.value).map_err(|_| range_error(edit))?,
+                );
+            }
+            NumericField::UnitLevel
+            | NumericField::UnitExp
+            | NumericField::UnitHpCurrent
+            | NumericField::UnitHpMax
+            | NumericField::UnitStat(_)
+            | NumericField::UnitMastery(_) => {
+                let record_id =
+                    edit.target
+                        .record_id
+                        .ok_or(NumericEditError::MissingRecordTarget {
+                            target: edit.target,
+                        })?;
+                let unit = match units.entry(record_id) {
+                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                        UnitNumericIntent::new(numeric_unit(save, record_index, &edit.target)?),
+                    ),
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                };
+                match edit.target.field {
+                    NumericField::UnitLevel => {
+                        unit.level = u8::try_from(edit.value).map_err(|_| range_error(edit))?;
+                        unit.level_exp_changed = true;
+                    }
+                    NumericField::UnitExp => {
+                        unit.exp = u8::try_from(edit.value).map_err(|_| range_error(edit))?;
+                        unit.level_exp_changed = true;
+                    }
+                    NumericField::UnitHpCurrent => {
+                        unit.hp = u32::try_from(edit.value).map_err(|_| range_error(edit))?;
+                        unit.hp_changed = true;
+                    }
+                    NumericField::UnitHpMax => {
+                        unit.max_hp = u32::try_from(edit.value).map_err(|_| range_error(edit))?;
+                        unit.hp_changed = true;
+                    }
+                    NumericField::UnitStat(stat) => {
+                        let mut stats = unit.stats.to_array();
+                        stats[stat.index()] =
+                            i16::try_from(edit.value).map_err(|_| range_error(edit))?;
+                        unit.stats = UnitStats::from_slice(&stats);
+                        unit.stats_changed = true;
+                    }
+                    NumericField::UnitMastery(index) => {
+                        unit.masteries.insert(
+                            index,
+                            u16::try_from(edit.value).map_err(|_| range_error(edit))?,
+                        );
+                    }
+                    _ => unreachable!("unit fields were matched above"),
                 }
             }
         }
     }
-    if let Some((file_id, settings)) = settings {
+    let Some(first) = edits.first() else {
+        return Ok(intents);
+    };
+    let file_id = first.target.file_id;
+    if let Some(settings) = settings {
         intents.push(EditIntent::SetGameSettings { file_id, settings });
+    }
+    if !convoy_quantities.is_empty() {
+        intents.push(EditIntent::SetConvoySlotQuantities {
+            file_id,
+            quantities: convoy_quantities,
+        });
+    }
+    for (record_id, unit) in units {
+        if unit.level_exp_changed {
+            intents.push(EditIntent::SetUnitLevelExp {
+                file_id,
+                record_id,
+                level: unit.level,
+                exp: unit.exp,
+            });
+        }
+        if unit.hp_changed {
+            intents.push(EditIntent::SetUnitHp {
+                file_id,
+                record_id,
+                current_hp: unit.hp,
+                max_hp: unit.max_hp,
+            });
+        }
+        if unit.stats_changed {
+            intents.push(EditIntent::SetUnitStats {
+                file_id,
+                record_id,
+                stats: unit.stats,
+            });
+        }
+        for (entry_idx, exp) in unit.masteries {
+            intents.push(EditIntent::SetUnitMastery {
+                file_id,
+                record_id,
+                entry_idx,
+                exp,
+            });
+        }
     }
     Ok(intents)
 }
@@ -699,7 +1029,7 @@ fn validate_numeric_candidate(
         ));
     }
     for edit in edits {
-        let actual = numeric_value(&roundtrip, &edit.target)?;
+        let actual = numeric_value(&roundtrip, record_index, &edit.target)?;
         if actual != edit.value {
             return Err(NumericEditError::ReadBackMismatch {
                 target: edit.target,

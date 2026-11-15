@@ -2,7 +2,7 @@
 //!
 //! Follows ergonomic design standards:
 //! - Visual clarity: Brand -> Active File -> Primary File Operations -> Settings
-//! - Pointer-driven controls: Direct file save/close flows and undo/redo actions
+//! - Pointer-driven controls: Direct folder, save, close, and history workflows
 //! - Natural states: Clear dirty indication
 //! - Reactive internationalization updating instantly on language change
 //! - Static SVG vector gear icon
@@ -20,9 +20,14 @@ pub struct ToolbarProps {
     pub has_save: Signal<bool>,
     pub is_dirty: Signal<bool>,
     pub active_view: Signal<ActiveView>,
+    pub active_tab: Signal<Tab>,
     pub settings_open: Signal<bool>,
     pub close_confirm_open: Signal<bool>,
+    pub folder_dialog_open: Signal<bool>,
+    pub folder_dialog_path: Signal<String>,
+    pub folder_dialog_error: Signal<Option<String>>,
     pub lang_signal: Signal<String>,
+    pub file_revision: Signal<u64>,
 }
 
 pub fn render_toolbar(
@@ -34,293 +39,410 @@ pub fn render_toolbar(
         has_save,
         is_dirty,
         active_view,
+        active_tab,
         settings_open,
         close_confirm_open,
+        folder_dialog_open,
+        folder_dialog_path,
+        folder_dialog_error,
         lang_signal,
+        file_revision,
     } = props;
 
     view()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .px(px(16.0))
-        .py(px(10.0))
+        .flex_col()
+        .w_full()
         .bg(colors::BG_HEADER)
         .border_b(px(1.0))
         .border_color(colors::BORDER_DEFAULT)
-        // Left Branding & File Identity
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
-                .gap(px(10.0))
+                .justify_between()
+                .gap(px(12.0))
+                .w_full()
+                .px(px(16.0))
+                .py(px(8.0))
                 .child(
-                    text("FEFW Save Editor")
-                        .font_weight(FontWeight::BOLD)
-                        .text_base()
-                        .text_color(colors::TEXT_HEADING),
-                )
-                .child(ui_badge("STUDIO", BadgeVariant::Accent))
-                // Active file indicator & slot navigator
-                .child(when(
-                    move || has_save.get(),
-                    move || {
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                text(move || {
-                                    state.with(|s| {
-                                        if let Some(folder) = &s.game_folder {
-                                            let folder_name = folder
-                                                .file_name()
-                                                .and_then(|n| n.to_str())
-                                                .unwrap_or("folder");
-                                            let slot = s.active_slot_name();
-                                            let count = s.available_slots.len();
-                                            if count > 1 {
-                                                format!(
-                                                    "· 📁 {folder_name} / {slot} ({}/{count})",
-                                                    s.active_slot_idx + 1
-                                                )
-                                            } else {
-                                                format!("· 📁 {folder_name} / {slot}")
-                                            }
-                                        } else {
-                                            s.current_file_name()
-                                                .map(|name| format!("· {name}"))
-                                                .unwrap_or_default()
-                                        }
-                                    })
-                                })
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(colors::TEXT_SECONDARY),
-                            )
-                            // Slot switcher buttons when folder has multiple slots
-                            .child(when(
-                                move || state.with(|s| s.available_slots.len() > 1),
-                                move || {
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .child(ui_button(
-                                            "◀",
-                                            ButtonVariant::Ghost,
-                                            ButtonSize::Sm,
-                                            move || {
-                                                state.with(|s| {
-                                                    if s.prev_slot() {
-                                                        status_text.set(s.status_message.clone());
-                                                        is_dirty.set(false);
-                                                    }
-                                                });
-                                            },
-                                        ))
-                                        .child(ui_button(
-                                            "▶",
-                                            ButtonVariant::Ghost,
-                                            ButtonSize::Sm,
-                                            move || {
-                                                state.with(|s| {
-                                                    if s.next_slot() {
-                                                        status_text.set(s.status_message.clone());
-                                                        is_dirty.set(false);
-                                                    }
-                                                });
-                                            },
-                                        ))
-                                },
-                            ))
-                            .child(when(
-                                move || is_dirty.get(),
-                                move || ui_badge("UNSAVED", BadgeVariant::Warning),
-                            ))
-                    },
-                ))
-                // Subtitle when no save is open
-                .child(when(
-                    move || !has_save.get(),
-                    move || {
-                        text(move || {
-                            let _ = lang_signal.get();
-                            state.with(|s| s.t("app.subtitle"))
-                        })
-                        .text_xs()
-                        .text_color(colors::TEXT_MUTED)
-                    },
-                )),
-        )
-        // Right Action Cluster (Streamlined & Ergonomic)
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                // 1. Open Folder (Single directory workspace loader)
-                .child(ui_button(
-                    move || {
-                        let _ = lang_signal.get();
-                        state.with(|s| s.t("action.open_folder"))
-                    },
-                    ButtonVariant::Secondary,
-                    ButtonSize::Sm,
-                    move || {
-                        if is_dirty.get() {
-                            close_confirm_open.set(true);
-                            return;
-                        }
-                        let last_dir = state.with(|s| s.config.last_game_folder.clone());
-                        let mut dialog = rfd::FileDialog::new();
-                        if let Some(dir) = last_dir {
-                            dialog = dialog.set_directory(dir);
-                        }
-                        if let Some(folder) = dialog.pick_folder() {
-                            state.with(|s| {
-                                s.load_path(folder);
-                                status_text.set(s.status_message.clone());
-                                let loaded = s.session.is_some();
-                                has_save.set(loaded);
-                                is_dirty.set(s.is_dirty());
-                            });
-                            active_view.set(ActiveView::Editor(Tab::Units));
-                        }
-                    },
-                ))
-                // 2. Navigation Actions when workspace session is active
-                .child(when(
-                    move || has_save.get(),
-                    move || {
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            // Studio / Editor View
-                            .child(ui_button(
-                                "Studio",
-                                ButtonVariant::Ghost,
-                                ButtonSize::Sm,
-                                move || {
-                                    active_view.set(ActiveView::Editor(Tab::Units));
-                                },
-                            ))
-                            // Files Registry View
-                            .child(ui_button(
-                                "Files",
-                                ButtonVariant::Ghost,
-                                ButtonSize::Sm,
-                                move || {
-                                    active_view.set(ActiveView::Files);
-                                },
-                            ))
-                            // Pending Changes View (with badge)
-                            .child(ui_button(
-                                move || {
-                                    let count = state.with(|s| {
-                                        let diff_count = s
-                                            .session
-                                            .as_ref()
-                                            .map(|sess| sess.compute_pending_changes().len())
-                                            .unwrap_or(0);
-                                        diff_count + s.drafts.drafts.len()
-                                    });
-                                    if count > 0 {
-                                        format!("Changes ({count})")
-                                    } else {
-                                        "Changes".to_string()
-                                    }
-                                },
-                                ButtonVariant::Ghost,
-                                ButtonSize::Sm,
-                                move || {
-                                    active_view.set(ActiveView::PendingChanges);
-                                },
-                            ))
-                            // History View
-                            .child(ui_button(
-                                "History",
-                                ButtonVariant::Ghost,
-                                ButtonSize::Sm,
-                                move || {
-                                    active_view.set(ActiveView::History);
-                                },
-                            ))
-                            // Recovery View
-                            .child(ui_button(
-                                "Recovery",
-                                ButtonVariant::Ghost,
-                                ButtonSize::Sm,
-                                move || {
-                                    active_view.set(ActiveView::Recovery);
-                                },
-                            ))
-                            // Save All (Primary Action)
-                            .child(ui_button(
-                                move || {
-                                    let _ = lang_signal.get();
-                                    state.with(|s| {
-                                        let label = s.t("action.save");
-                                        if is_dirty.get() {
-                                            format!("{label} ●")
-                                        } else {
-                                            label
-                                        }
-                                    })
-                                },
-                                ButtonVariant::Primary,
-                                ButtonSize::Sm,
-                                move || {
-                                    state.with(|s| {
-                                        s.save_all();
-                                        status_text.set(s.status_message.clone());
-                                        is_dirty.set(s.is_dirty());
-                                    });
-                                },
-                            ))
-                            // Close Workspace
-                            .child(ui_button(
-                                move || {
-                                    let _ = lang_signal.get();
-                                    state.with(|s| s.t("action.close"))
-                                },
-                                ButtonVariant::Secondary,
-                                ButtonSize::Sm,
-                                move || {
-                                    if is_dirty.get() {
-                                        close_confirm_open.set(true);
-                                    } else {
-                                        state.with(|s| {
-                                            s.close_file();
-                                            status_text.set(s.status_message.clone());
-                                        });
-                                        has_save.set(false);
-                                        is_dirty.set(false);
-                                    }
-                                },
-                            ))
-                    },
-                ))
-                // Divider
-                .child(view().w(px(1.0)).h(px(16.0)).bg(colors::BORDER_DEFAULT))
-                // 3. Settings Gear Button (Clean vector SVG icon)
-                .child(
-                    button()
+                    view()
                         .flex_row()
+                        .flex_1()
                         .items_center()
-                        .justify_center()
-                        .w(px(32.0))
-                        .h(px(32.0))
-                        .rounded_md()
-                        .border(px(1.0))
-                        .border_color(colors::BORDER_DEFAULT)
-                        .bg(colors::BG_CARD_SUBTLE)
-                        .active(|s| s.bg(colors::BG_BTN_PRIMARY_ACTIVE))
-                        .on_press(move |_: &()| {
-                            settings_open.set(true);
-                        })
-                        .child(icon_gear(16.0)),
+                        .gap(px(10.0))
+                        .min_w(px(0.0))
+                        .child(
+                            text("FEFW Save Editor")
+                                .font_weight(FontWeight::BOLD)
+                                .text_base()
+                                .text_color(colors::TEXT_HEADING),
+                        )
+                        .child(when(
+                            move || has_save.get(),
+                            move || {
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .min_w(px(0.0))
+                                    .child(
+                                        text(move || {
+                                            let _ = lang_signal.get();
+                                            let _ = file_revision.get();
+                                            state.with(|s| {
+                                                let folder = s
+                                                    .game_folder
+                                                    .as_ref()
+                                                    .and_then(|path| path.file_name())
+                                                    .and_then(|name| name.to_str())
+                                                    .unwrap_or("folder");
+                                                format!(
+                                                    "{folder} / {} ({}/{})",
+                                                    s.active_slot_name(),
+                                                    s.active_slot_idx + 1,
+                                                    s.available_slots.len().max(1)
+                                                )
+                                            })
+                                        })
+                                        .max_w(px(360.0))
+                                        .truncate()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors::TEXT_SECONDARY),
+                                    )
+                                    .child(
+                                        ui_button(
+                                            move || {
+                                                let _ = lang_signal.get();
+                                                format!(
+                                                    "‹ {}",
+                                                    state.with(|s| { s.t("action.previous_file") })
+                                                )
+                                            },
+                                            ButtonVariant::Ghost,
+                                            ButtonSize::Sm,
+                                            move || {
+                                                let result = state.with(|s| {
+                                                    let switched = s.prev_slot();
+                                                    (
+                                                        switched,
+                                                        s.status_message.clone(),
+                                                        s.is_dirty(),
+                                                    )
+                                                });
+                                                if result.0 {
+                                                    status_text.set(result.1);
+                                                    is_dirty.set(result.2);
+                                                    file_revision.update(|value| {
+                                                        *value = value.wrapping_add(1)
+                                                    });
+                                                }
+                                            },
+                                        )
+                                        .accessibility_label(move || {
+                                            let _ = lang_signal.get();
+                                            Some(state.with(|s| s.t("action.previous_file")).into())
+                                        }),
+                                    )
+                                    .child(
+                                        ui_button(
+                                            move || {
+                                                let _ = lang_signal.get();
+                                                format!(
+                                                    "{} ›",
+                                                    state.with(|s| { s.t("action.next_file") })
+                                                )
+                                            },
+                                            ButtonVariant::Ghost,
+                                            ButtonSize::Sm,
+                                            move || {
+                                                let result = state.with(|s| {
+                                                    let switched = s.next_slot();
+                                                    (
+                                                        switched,
+                                                        s.status_message.clone(),
+                                                        s.is_dirty(),
+                                                    )
+                                                });
+                                                if result.0 {
+                                                    status_text.set(result.1);
+                                                    is_dirty.set(result.2);
+                                                    file_revision.update(|value| {
+                                                        *value = value.wrapping_add(1)
+                                                    });
+                                                }
+                                            },
+                                        )
+                                        .accessibility_label(move || {
+                                            let _ = lang_signal.get();
+                                            Some(state.with(|s| s.t("action.next_file")).into())
+                                        }),
+                                    )
+                                    .child(ui_button(
+                                        move || {
+                                            let _ = lang_signal.get();
+                                            state.with(|s| s.t("action.refresh"))
+                                        },
+                                        ButtonVariant::Ghost,
+                                        ButtonSize::Sm,
+                                        move || {
+                                            let (refreshed, status, dirty) = state.with(|s| {
+                                                let refreshed = s.refresh_workspace();
+                                                (refreshed, s.status_message.clone(), s.is_dirty())
+                                            });
+                                            status_text.set(status);
+                                            has_save.set(refreshed);
+                                            is_dirty.set(dirty);
+                                            if refreshed {
+                                                file_revision
+                                                    .update(|value| *value = value.wrapping_add(1));
+                                            }
+                                        },
+                                    ))
+                                    .child(when(
+                                        move || is_dirty.get(),
+                                        move || {
+                                            let _ = lang_signal.get();
+                                            ui_badge(
+                                                state.with(|s| s.t("app.unsaved_changes")),
+                                                BadgeVariant::Warning,
+                                            )
+                                        },
+                                    ))
+                            },
+                        )),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(ui_button(
+                            move || {
+                                let _ = lang_signal.get();
+                                state.with(|s| s.t("action.open_folder"))
+                            },
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            move || {
+                                if is_dirty.get() {
+                                    close_confirm_open.set(true);
+                                    return;
+                                }
+                                folder_dialog_path.set(state.with(|s| {
+                                    s.config
+                                        .last_game_folder
+                                        .as_ref()
+                                        .map(|path| path.display().to_string())
+                                        .unwrap_or_default()
+                                }));
+                                folder_dialog_error.set(None);
+                                folder_dialog_open.set(true);
+                            },
+                        ))
+                        .child(when(
+                            move || has_save.get(),
+                            move || {
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(ui_button(
+                                        move || {
+                                            let _ = lang_signal.get();
+                                            state.with(|s| {
+                                                let label = s.t("action.save");
+                                                if is_dirty.get() {
+                                                    format!("{label} ●")
+                                                } else {
+                                                    label
+                                                }
+                                            })
+                                        },
+                                        ButtonVariant::Primary,
+                                        ButtonSize::Sm,
+                                        move || {
+                                            let message = state.with(|s| {
+                                                s.save_all();
+                                                (s.status_message.clone(), s.is_dirty())
+                                            });
+                                            status_text.set(message.0);
+                                            is_dirty.set(message.1);
+                                        },
+                                    ))
+                                    .child(ui_button(
+                                        move || {
+                                            let _ = lang_signal.get();
+                                            state.with(|s| s.t("action.close"))
+                                        },
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Sm,
+                                        move || {
+                                            if is_dirty.get() {
+                                                close_confirm_open.set(true);
+                                                return;
+                                            }
+                                            state.with(|s| s.close_file());
+                                            status_text.set(None);
+                                            has_save.set(false);
+                                            is_dirty.set(false);
+                                        },
+                                    ))
+                            },
+                        ))
+                        .child(
+                            button()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded_md()
+                                .border(px(1.0))
+                                .border_color(colors::BORDER_DEFAULT)
+                                .bg(colors::BG_CARD_SUBTLE)
+                                .active(|s| s.bg(colors::BG_BTN_PRIMARY_ACTIVE))
+                                .focus_visible(|s| {
+                                    s.outline(px(2.0)).outline_color(colors::BORDER_FOCUS)
+                                })
+                                .on_press(move |_: &()| settings_open.set(true))
+                                .child(icon_gear(14.0))
+                                .child(
+                                    text(move || {
+                                        let _ = lang_signal.get();
+                                        state.with(|s| s.t("action.settings"))
+                                    })
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(colors::TEXT_SECONDARY),
+                                ),
+                        ),
                 ),
+        )
+        .child(when(
+            move || has_save.get(),
+            move || {
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.0))
+                    .w_full()
+                    .px(px(16.0))
+                    .py(px(5.0))
+                    .bg(colors::BG_SIDEBAR)
+                    .border_t(px(1.0))
+                    .border_color(colors::BORDER_SUBTLE)
+                    .child(workspace_nav_button(
+                        move || {
+                            let _ = lang_signal.get();
+                            state.with(|s| s.t("action.studio"))
+                        },
+                        ActiveView::Editor(Tab::Units),
+                        active_view,
+                        move || {
+                            active_tab.set(Tab::Units);
+                            active_view.set(ActiveView::Editor(Tab::Units));
+                        },
+                    ))
+                    .child(workspace_nav_button(
+                        move || {
+                            let _ = lang_signal.get();
+                            state.with(|s| s.t("action.files"))
+                        },
+                        ActiveView::Files,
+                        active_view,
+                        move || active_view.set(ActiveView::Files),
+                    ))
+                    .child(workspace_nav_button(
+                        move || {
+                            let _ = file_revision.get();
+                            let label = {
+                                let _ = lang_signal.get();
+                                state.with(|s| s.t("action.changes"))
+                            };
+                            let count = state.with(|s| {
+                                let diff = s
+                                    .session
+                                    .as_ref()
+                                    .map(|session| session.compute_pending_changes().len())
+                                    .unwrap_or(0);
+                                diff + s.drafts.drafts.len()
+                            });
+                            if count > 0 {
+                                format!("{label} ({count})")
+                            } else {
+                                label
+                            }
+                        },
+                        ActiveView::PendingChanges,
+                        active_view,
+                        move || active_view.set(ActiveView::PendingChanges),
+                    ))
+                    .child(workspace_nav_button(
+                        move || {
+                            let _ = lang_signal.get();
+                            state.with(|s| s.t("action.history"))
+                        },
+                        ActiveView::History,
+                        active_view,
+                        move || active_view.set(ActiveView::History),
+                    ))
+                    .child(workspace_nav_button(
+                        move || {
+                            let _ = lang_signal.get();
+                            state.with(|s| s.t("action.recovery"))
+                        },
+                        ActiveView::Recovery,
+                        active_view,
+                        move || active_view.set(ActiveView::Recovery),
+                    ))
+            },
+        ))
+}
+
+fn workspace_nav_button(
+    label: impl IntoReactive<SharedString> + 'static,
+    destination: ActiveView,
+    active_view: Signal<ActiveView>,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .px(px(10.0))
+        .py(px(5.0))
+        .rounded_md()
+        .bg(move || {
+            let selected = match destination {
+                ActiveView::Editor(_) => matches!(active_view.get(), ActiveView::Editor(_)),
+                _ => active_view.get() == destination,
+            };
+            if selected {
+                colors::BG_BTN_ACTIVE
+            } else {
+                colors::BG_SIDEBAR
+            }
+        })
+        .active(|style| style.bg(colors::BG_BTN_PRIMARY_ACTIVE))
+        .focus_visible(|style| style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
+        .on_press(move |_: &()| on_press())
+        .child(
+            text(label)
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    let selected = match destination {
+                        ActiveView::Editor(_) => {
+                            matches!(active_view.get(), ActiveView::Editor(_))
+                        }
+                        _ => active_view.get() == destination,
+                    };
+                    if selected {
+                        colors::TEXT_ON_PRIMARY
+                    } else {
+                        colors::TEXT_SECONDARY
+                    }
+                }),
         )
 }

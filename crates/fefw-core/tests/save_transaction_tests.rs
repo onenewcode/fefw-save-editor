@@ -80,7 +80,7 @@ fn test_t01_t04_normal_save_transaction_and_global_exclusion() {
     let mut history = HistoryRepository::open(&history_dir, ws_id).unwrap();
 
     // 1. Initial baseline read
-    let policy = CoveragePolicy::managed_files_v1();
+    let policy = CoveragePolicy::managed_files_v2();
     let reader = WorkspaceReader::with_default_config();
     let initial_capture = reader
         .capture_workspace(&ws_root, ws_id, FolderGeneration::initial(), &policy)
@@ -190,7 +190,7 @@ fn test_global_and_protected_files_invariants() {
     let journal_dir = temp.path().join("journal");
     let ws_id = WorkspaceId::new();
     let mut history = HistoryRepository::open(&history_dir, ws_id).unwrap();
-    let policy = CoveragePolicy::managed_files_v1();
+    let policy = CoveragePolicy::managed_files_v2();
 
     let freeze_token = dummy_freeze_token(
         SessionId::new(),
@@ -351,7 +351,7 @@ fn test_t13_t15_crash_recovery_dual_authority() {
     let journal_dir = temp.path().join("journal");
     let ws_id = WorkspaceId::new();
     let mut history = HistoryRepository::open(&history_dir, ws_id).unwrap();
-    let policy = CoveragePolicy::managed_files_v1();
+    let policy = CoveragePolicy::managed_files_v2();
 
     let auto_v1 = b"AUTO_ORIGINAL";
     let auto_v1_hash = compute_hash(auto_v1);
@@ -433,7 +433,7 @@ fn test_t03_journal_truncated_tail_recovery() {
     let temp = tempdir().unwrap();
     let journal_dir = temp.path().join("journal");
     let ws_id = WorkspaceId::new();
-    let policy = CoveragePolicy::managed_files_v1();
+    let policy = CoveragePolicy::managed_files_v2();
 
     let tx_id = Uuid::new_v4();
     let freeze_token = dummy_freeze_token(
@@ -501,7 +501,7 @@ fn test_x06_x08_x13_managed_export() {
     let export_dir = temp.path().join("exports");
     let ws_id = WorkspaceId::new();
     let mut history = HistoryRepository::open(&history_dir, ws_id).unwrap();
-    let policy = CoveragePolicy::managed_files_v1();
+    let policy = CoveragePolicy::managed_files_v2();
 
     let auto_bytes = b"AUTO_EXPORT_CONTENT";
     let ch1_bytes = b"CHAPTER_1_EXPORT_CONTENT";
@@ -561,7 +561,7 @@ fn test_t12_h03_full_set_verification_rejects_unaccounted_or_omitted_files() {
     let ws_id = WorkspaceId::new();
     let mut history = HistoryRepository::open(&history_dir, ws_id).unwrap();
 
-    let policy = CoveragePolicy::managed_files_v1();
+    let policy = CoveragePolicy::managed_files_v2();
     let reader = WorkspaceReader::with_default_config();
     let initial_capture = reader
         .capture_workspace(&ws_root, ws_id, FolderGeneration::initial(), &policy)

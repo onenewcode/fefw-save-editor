@@ -71,16 +71,23 @@ fn test_ui_workspace_open_and_global_exclusion() {
         "Root Global must be explicitly captured as excluded"
     );
 
-    // 3. Subdirectory Global, Auto.bak, Auto, Chapter_1 ARE managed
+    // 3. Nested Global remains managed; .bak entries are excluded at any depth.
     assert!(
         sess.documents
             .iter()
             .any(|d| d.entry.path_key.as_str() == "subdir/Global")
     );
     assert!(
-        sess.documents
+        !sess
+            .documents
             .iter()
             .any(|d| d.entry.path_key.as_str() == "Auto.bak")
+    );
+    assert!(
+        sess.coverage
+            .excluded_observations
+            .iter()
+            .any(|ex| ex.path_key.as_str() == "Auto.bak")
     );
     assert!(
         sess.documents
@@ -113,6 +120,50 @@ fn test_ui_workspace_open_and_global_exclusion() {
         1,
         "Reopened folder reuses existing baseline without duplicate creation"
     );
+}
+
+#[test]
+fn refreshing_a_clean_workspace_discovers_added_managed_files() {
+    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
+    let mut state = AppState::new();
+    assert!(state.load_folder(ws_root.clone()));
+
+    let chapter_id = state
+        .session
+        .as_ref()
+        .unwrap()
+        .documents
+        .iter()
+        .find(|document| document.entry.path_key.as_str() == "Chapter_1")
+        .unwrap()
+        .entry
+        .file_id;
+    state.switch_file(chapter_id);
+    let initial_count = state.session.as_ref().unwrap().documents.len();
+
+    fs::write(ws_root.join("Chapter_New"), b"NEW_CHAPTER_DATA").unwrap();
+    fs::write(ws_root.join("Chapter_New.BAK"), b"IGNORED_BACKUP").unwrap();
+    assert!(state.refresh_workspace());
+
+    let session = state.session.as_ref().unwrap();
+    assert_eq!(session.documents.len(), initial_count + 1);
+    assert!(
+        session
+            .documents
+            .iter()
+            .any(|document| document.entry.path_key.as_str() == "Chapter_New")
+    );
+    assert!(
+        session
+            .coverage
+            .excluded_observations
+            .iter()
+            .any(|entry| entry.path_key.as_str() == "Chapter_New.BAK")
+    );
+    let selected = session
+        .get_document(state.current_file_id.unwrap())
+        .unwrap();
+    assert_eq!(selected.entry.path_key.as_str(), "Chapter_1");
 }
 
 #[test]
@@ -286,23 +337,6 @@ fn test_ui_managed_export_package() {
     let coverage_content = fs::read_to_string(pkg_root.join("coverage.json")).unwrap();
     assert!(coverage_content.contains("Global"));
     assert!(coverage_content.contains("未包含根目录 Global"));
-}
-
-#[test]
-fn test_ui_undo_redo_contract() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
-
-    let mut state = AppState::new();
-    assert!(state.load_folder(ws_root));
-
-    // Application level undo/redo is strictly replaced
-    let undo_res = state.undo();
-    assert!(undo_res.is_err());
-    assert!(undo_res.unwrap_err().contains("Scoped Discard"));
-
-    let redo_res = state.redo();
-    assert!(redo_res.is_err());
-    assert!(redo_res.unwrap_err().contains("Version History Restore"));
 }
 
 #[test]
@@ -511,4 +545,70 @@ fn test_ui_restore_removes_absent_files_and_rejects_dirty_restore() {
     // Global must remain untouched
     let global_bytes = fs::read(ws_root.join("Global")).unwrap();
     assert_eq!(global_bytes, b"ROOT_GLOBAL_PROTECTED_DATA");
+}
+
+#[test]
+fn test_ui_draft_lifecycle_and_unsettled_save_rejection() {
+    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
+
+    let mut state = AppState::new();
+    assert!(state.load_folder(ws_root.clone()));
+    assert!(!state.is_dirty());
+
+    // 1. Enter text draft for gold
+    let draft_key = "economy:gold";
+    state.drafts.set_text(
+        draft_key,
+        fefw_core::app::workspace::FieldId("gold".to_string()),
+        "50000".to_string(),
+        false,
+    );
+    assert!(
+        state.is_dirty(),
+        "Unsettled draft must make workspace dirty"
+    );
+    assert!(!state.drafts.is_empty());
+
+    // 2. Attempting save_all while draft is unsettled must be rejected
+    let save_err = WorkspaceCoordinator::save_all(&mut state);
+    assert!(
+        save_err.is_err(),
+        "Save must be rejected when unsettled drafts exist"
+    );
+    let err_msg = format!("{}", save_err.unwrap_err());
+    assert!(
+        err_msg.contains("unsettled field input"),
+        "Error message should explain unsettled input: {err_msg}"
+    );
+
+    // 3. Mark draft with invalid text
+    if let Some(d) = state.drafts.drafts.get_mut(draft_key) {
+        d.validation_error = Some("Invalid numeric value".to_string());
+    }
+    assert!(state.drafts.has_errors());
+
+    // 4. Settle draft (simulate commit via blur/submit)
+    state.drafts.remove(draft_key);
+    assert!(!state.drafts.has_errors());
+
+    // Make an actual pending change to test save success
+    {
+        let sess = state.session.as_mut().unwrap();
+        let auto_doc = sess
+            .documents
+            .iter_mut()
+            .find(|d| d.entry.path_key.as_str() == "Auto")
+            .unwrap();
+        auto_doc.working_bytes = b"AUTO_SETTLED_DATA".to_vec();
+    }
+    assert!(state.is_dirty());
+
+    let save_res = WorkspaceCoordinator::save_all(&mut state).unwrap();
+    match save_res {
+        fefw_ui::state::operations::SaveOutcome::Saved { display_number, .. } => {
+            assert_eq!(display_number, 2);
+        }
+        _ => panic!("Expected Saved outcome"),
+    }
+    assert!(!state.is_dirty());
 }

@@ -68,8 +68,8 @@ mutation does not by itself notify every pane or shell signal.
 | `src/config.rs` | `AppConfig` fields and selected-path persistence (`last_game_folder`, `last_save_file`); runtime locale/theme changes are not wired to persistence |
 | `src/app.rs` | root layout, shell-owned signals, active view and tab routing, and overlays |
 | `src/state/mod.rs` | state module definitions and unified re-exports |
-| `src/state/workspace.rs` | `AppState`, domain commands, language & theme preferences, and slot navigation |
-| `src/state/operations.rs` | `WorkspaceCoordinator` sequential orchestrator for workspace open, intent dispatch, transactional save, version restore, and export |
+| `src/state/workspace.rs` | `AppState`, document and stable-record numeric batch submission, unit-index-to-record resolution, legacy domain commands, language & theme preferences, and slot navigation |
+| `src/state/operations.rs` | `WorkspaceCoordinator` sequential orchestrator for workspace open, intent dispatch, transactional save, version restore, and export; successful save paths reconcile the legacy dirty flag |
 | `src/state/drafts.rs` | `DraftTable`, `FieldDraft`, in-flight input tracking and validation |
 | `src/state/navigation.rs` | `NavigationState`, `ActiveView`, `Tab`, and `DocumentViewState` per-file anchor tracking |
 | `src/state/history.rs` | history navigation, `NoteEditSession` identities and generations, fixed annotation requests, worker mailboxes, conflict/retry state, catalog revisions, and explicit note completion |
@@ -89,22 +89,23 @@ mutation does not by itself notify every pane or shell signal.
 | `src/ui/icons.rs` | declarative macro loader (`define_svg_icons!`) for clean SVG icons |
 | `src/ui/input.rs` | reactive `search_input_box` and native multiline `text_area` with newline submission, caret/selection styling, and no input truncation |
 | `src/ui/language_switcher.rs` | supported UI localization definitions (`AVAILABLE_LOCALES`) |
-| `src/ui/number_input.rs` | bounded two-way numeric input with steppers and range clamping |
+| `src/ui/number_input.rs` | bounded two-way numeric input (`ui_number_input`, `ui_number_input_with_draft`) with steppers, non-destructive draft lifecycle, clamp on submit/blur, and optional draft table tracking |
 | `src/ui/segmented.rs` | segmented control (`segmented_container`, `segmented_item`) eliminating `BORDER_FOCUS` misuse |
 | `src/ui/settings_dialog.rs` | modal settings dialog with segmented theme & language pickers, static `GITHUB_REPO_URL`, and native `open_url` |
 | `src/ui/theme_switcher.rs` | supported appearance theme options (`AVAILABLE_THEMES`) |
-| `src/components/toolbar.rs` | workspace folder operations, slot navigation, view switcher (Studio/Files/Changes/History/Recovery), save all, dirty indicator, and settings launcher |
-| `src/components/workspace_shell.rs` | main workbench viewport coordinating active views, center content, and responsive sidebars |
+| `src/components/toolbar.rs` | workspace folder operations, slot navigation, file revision tracking, view switcher (Studio/Files/Changes/History/Recovery), save all, dirty indicator, close confirm dialog guard, and settings launcher |
+| `src/components/workspace_shell.rs` | main workbench viewport coordinating active views, center content, responsive sidebars, and file revision updates |
 | `src/components/welcome.rs` | empty state with reactive i18n, vector folder icon, open game folder action, and updated safety & version guarantees |
 | `src/components/sidebar.rs` | dynamic i18n tab buttons and active selection styling |
 | `src/components/status_bar.rs` | bottom-anchored latest-operation status and file path strip |
-| `src/views/units/` | Master-Detail units studio: `mod`, `roster_list`, `unit_overview`, `unit_stats`, `unit_masteries`, `unit_inventory` |
-| `src/views/convoy.rs` | 1,329-slot storage warehouse with dynamic reactive updates, Nucleo search, and category filter pills |
+| `src/views/units/` | Master-Detail units studio: `mod`, `roster_list`, stable-record Level/EXP/HP controls in `unit_overview`, stable-record nine-stat batches in `unit_stats`, stable-record existing-entry mastery batches in `unit_masteries`, and the legacy aggregate path in inventory |
+| `src/views/convoy.rs` | 1,329-slot storage warehouse with dynamic reactive updates, Nucleo search, category filters, occupied-slot quantity batches, and separate legacy structural repair/clear paths |
 | `src/views/flags.rs` | dynamic event flag explorer with reactive state toggles, Nucleo search, and category filters |
-| `src/views/economy.rs` | treasury & game settings with direct numeric inputs, max all currencies preset, and difficulty toggles |
+| `src/views/economy.rs` | treasury & game settings with draft-aware numeric inputs, atomic max-all currency submission, validated difficulty/mode/playthrough edits through `WorkspaceSession`, and shared dirty-state feedback |
 | `src/views/supports.rs` | paginated relationships found in the active save using catalog-known support hashes; point/rank display, per-pair Max/Reset actions, conversation status, and batch point/unlock commands |
 | `src/views/files/` | dynamic workspace file registry (`list.rs`), raw content preview (`content.rs`), strict root `Global` metadata exclusion |
 | `src/views/pending_changes.rs` | workspace-wide pending diff viewer grouped by file, scoped discard buttons (field/document/workspace) |
 | `src/views/history/` | version catalog with reactive recycle-bin scope and operation refresh (`list.rs`), comparison (`compare.rs`), restore preview (`restore.rs`), export (`export.rs`), persistent multiline note editor with IME, single-flight save, explicit conflict/retry/Done/Cancel and return focus (`note.rs`), permanent purge & GC (`cleanup.rs`) |
 | `src/views/recovery.rs` | dual-authority uncommitted transaction resolution and crash recovery inspector |
 | `tests/history_note_lifecycle.rs` | note-session event-order and receipt-isolation tests plus worker/repository tests using empty synthetic history metadata; these do not drive a native window |
+| `tests/workspace_numeric_edits.rs` | synthetic-save adapter regression for atomic economy/settings, convoy-quantity and stable-record unit publication, precise pending keys, dirty-state reconciliation, save, and persisted read-back |

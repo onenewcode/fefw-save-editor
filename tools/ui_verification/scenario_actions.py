@@ -1,0 +1,135 @@
+"""Execute scenario window changes, input actions, and native captures."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+import stat
+import time
+
+from .fixture import write_workspace_file
+from .models import Options, Scenario, VerificationError
+from .scenario_pointer_actions import (
+    execute_focus_action,
+    execute_text_pointer_action,
+)
+from .scenario_text_actions import execute_text_assertion_action
+
+
+def apply_window_size(
+    scenario: Scenario,
+    driver,
+    options: Options,
+    result: dict,
+) -> None:
+    """Apply an optional scenario-specific native window size."""
+    if scenario.window_size is None:
+        return
+    current = driver.inspect_window(driver.window_id)
+    requested = scenario.window_size
+    if (current["width"], current["height"]) == requested:
+        return
+    entry = {
+        "action": {
+            "kind": "resize_window",
+            "width": requested[0],
+            "height": requested[1],
+        },
+        "status": "failed",
+        "window_before": current,
+    }
+    result["actions"].append(entry)
+    entry["window"] = driver.resize(*requested)
+    entry["status"] = "completed"
+    time.sleep(options.settle)
+
+
+def execute_scenario_actions(
+    scenario: Scenario,
+    driver,
+    directory: Path,
+    options: Options,
+    result: dict,
+    *,
+    workspace_roots: dict[str, Path],
+) -> None:
+    """Run scenario actions in order while retaining a diagnostic trace."""
+    for index, action in enumerate(scenario.actions):
+        entry = {"action": action, "status": "failed"}
+        result["actions"].append(entry)
+        if action["kind"] in {"click_text", "hover_text"}:
+            execute_text_pointer_action(
+                scenario,
+                action,
+                index,
+                driver,
+                directory,
+                options,
+                result,
+                entry,
+            )
+        elif action["kind"] == "focus_key":
+            execute_focus_action(
+                scenario,
+                action,
+                index,
+                driver,
+                directory,
+                options,
+                result,
+                entry,
+            )
+        elif action["kind"] in {"expect_text", "forbid_text", "wait_text"}:
+            execute_text_assertion_action(
+                scenario,
+                action,
+                index,
+                driver,
+                directory,
+                result,
+                entry,
+            )
+        elif action["kind"] == "write_workspace_file":
+            entry["written_file"] = write_workspace_file(
+                workspace_roots["workspace"],
+                action["path"],
+                action["content"],
+            )
+        else:
+            resolved = dict(action)
+            if action["kind"] == "type":
+                resolved["value"] = action["value"].replace(
+                    "{workspace}", str(workspace_roots["workspace"])
+                )
+            driver.action(resolved)
+        entry["status"] = "completed"
+        time.sleep(options.settle)
+    time.sleep(options.settle)
+
+
+def capture_scene(scenario: Scenario, driver, directory: Path, result: dict) -> Path:
+    """Capture and hash the final native frame for one scenario."""
+    from PIL import Image
+
+    screenshot = directory / f"{scenario.id}.png"
+    result["screenshot"] = str(screenshot)
+    result["window"] = driver.capture(screenshot)
+    if not screenshot.exists() or not stat.S_ISREG(screenshot.lstat().st_mode):
+        raise VerificationError(
+            "capture did not produce a new regular screenshot file"
+        )
+    with Image.open(screenshot) as image:
+        image.load()
+        expected_size = (
+            result["window"]["width"],
+            result["window"]["height"],
+        )
+        if image.size != expected_size:
+            raise VerificationError(
+                f"capture dimensions {image.size} do not match native window "
+                f"{expected_size}"
+            )
+        result["pixel_sha256"] = hashlib.sha256(
+            image.convert("RGB").tobytes()
+        ).hexdigest()
+    return screenshot

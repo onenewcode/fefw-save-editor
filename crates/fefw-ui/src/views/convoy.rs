@@ -5,31 +5,35 @@
 //! - High-speed fuzzy search powered by Nucleo matcher
 //! - Dynamic category filter pills (Swords, Lances, Axes, Bows, Magic, Consumables, Seals)
 //! - Generic paginated DataTable integration (50 / 100 / 200 per page)
-//! - Inline quantity editing, repair, and clear commands routed via CQRS undo stack
-//! - Batch operations: Auto-Repair & Defragment and Max All Quantities (99x)
+//! - Occupied-slot quantity editing and Max All through one workspace numeric batch
+//! - Structural convoy repair and destructive slot clearing through legacy command paths
 //! - Real-time storage stats and capacity tracking
 
 use std::collections::HashSet;
 
 use nsh_core::prelude::*;
 
-use fefw_core::app::commands::{ReplaceConvoySlotCommand, SetConvoySlotQtyCommand};
+use fefw_assets::ItemKind;
+use fefw_core::app::commands::ReplaceConvoySlotCommand;
 use fefw_core::app::search::{SearchEngine, SearchResultType};
+use fefw_core::app::workspace::NumericField;
 use fefw_core::domain::ConvoySlot;
 
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    BadgeVariant, ButtonSize, ButtonVariant, DataTableProps, TableColumnDef, card_panel,
-    category_filter_bar, search_input_box, ui_badge, ui_button, ui_data_table, ui_number_input,
+    BadgeVariant, ButtonSize, ButtonVariant, DataTableLabels, DataTableProps, NumberInputProps,
+    TableColumnDef, card_panel, category_filter_bar, search_input_box, ui_badge, ui_button,
+    ui_data_table, ui_number_input,
 };
+use crate::views::number_input_labels;
 
 /// Presentation model for a single convoy slot.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct ConvoyItemDisplay {
     slot_idx: usize,
     name: String,
-    kind: &'static str,
+    kind: Option<ItemKind>,
     qty: u16,
     is_empty: bool,
     is_forged: bool,
@@ -39,12 +43,15 @@ struct ConvoyItemDisplay {
 pub fn convoy_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    compact: bool,
 ) -> impl IntoElement {
     let convoy_rev = signal(0usize);
     let search_query = signal(state.with(|s| s.convoy_search.clone()));
     let active_cat = signal(0usize);
     let current_page = signal(0usize);
     let page_size = signal(50usize);
+    let number_labels = number_input_labels(state);
 
     // Category pills bar
     let cat_names = state.with(|s| {
@@ -75,8 +82,10 @@ pub fn convoy_pane(
         col_actions,
         occupied_lbl,
         free_lbl,
-        repair_btn_lbl,
         clear_btn_lbl,
+        empty_item_lbl,
+        empty_row_lbl,
+        forged_lbl,
     ) = state.with(|s| {
         (
             s.t("convoy.title"),
@@ -92,9 +101,21 @@ pub fn convoy_pane(
             s.t("convoy.col_actions"),
             s.t("convoy.occupied"),
             s.t("convoy.free"),
-            s.t("convoy.repair_btn"),
             s.t("convoy.clear_btn"),
+            s.t("convoy.empty_item"),
+            s.t("convoy.empty_row"),
+            s.t("convoy.forged"),
         )
+    });
+    let table_labels = state.with(|s| DataTableLabels {
+        empty_message: s.t("convoy.empty_filter"),
+        summary_template: s.t("table.summary"),
+        rows: s.t("table.rows"),
+        page_template: s.t("table.page"),
+        first: s.t("table.first"),
+        previous: s.t("table.previous"),
+        next: s.t("table.next"),
+        last: s.t("table.last"),
     });
 
     let top_panel = card_panel(
@@ -119,10 +140,12 @@ pub fn convoy_pane(
                                 ButtonVariant::Primary,
                                 ButtonSize::Sm,
                                 move || {
-                                    state.with(|s| {
+                                    let status = state.with(|s| {
                                         s.repair_convoy();
-                                        status_text.set(s.status_message.clone());
+                                        s.status_message.clone()
                                     });
+                                    status_text.set(status);
+                                    is_dirty.set(state.with(|s| s.is_dirty()));
                                     convoy_rev.set(convoy_rev.get().wrapping_add(1));
                                 },
                             ))
@@ -131,11 +154,18 @@ pub fn convoy_pane(
                                 ButtonVariant::Secondary,
                                 ButtonSize::Sm,
                                 move || {
-                                    state.with(|s| {
-                                        s.max_all_convoy_qty();
-                                        status_text.set(s.status_message.clone());
+                                    let edits = state.with(|s| convoy_quantity_edits(s));
+                                    let success_message =
+                                        state.with(|s| s.t("convoy.all_quantities_max"));
+                                    let result = state.with(|s| {
+                                        apply_convoy_quantity_batch(s, &edits, &success_message)
                                     });
-                                    convoy_rev.set(convoy_rev.get().wrapping_add(1));
+                                    let succeeded = result.is_applied();
+                                    is_dirty.set(state.with(|s| s.is_dirty()));
+                                    status_text.set(Some(result.status()));
+                                    if succeeded {
+                                        convoy_rev.set(convoy_rev.get().wrapping_add(1));
+                                    }
                                 },
                             )),
                     ),
@@ -197,9 +227,9 @@ pub fn convoy_pane(
                             } else {
                                 "--".to_string()
                             };
-                            (item_name, item_kind, is_forged, forge_level)
+                            (item_name, Some(item_kind), is_forged, forge_level)
                         } else {
-                            ("(Empty Slot)".to_string(), "Empty", false, "--".to_string())
+                            (empty_item_lbl.clone(), None, false, "--".to_string())
                         };
 
                         ConvoyItemDisplay {
@@ -265,12 +295,15 @@ pub fn convoy_pane(
 
                 match cat_idx {
                     0 => true,
-                    1 => item.kind == "Sword",
-                    2 => item.kind == "Lance",
-                    3 => item.kind == "Axe",
-                    4 => item.kind == "Bow",
-                    5 => item.kind == "Tome" || item.kind == "Staff",
-                    6 => item.kind == "Consumable",
+                    1 => item.kind == Some(ItemKind::Sword),
+                    2 => item.kind == Some(ItemKind::Lance),
+                    3 => item.kind == Some(ItemKind::Axe),
+                    4 => item.kind == Some(ItemKind::Bow),
+                    5 => matches!(
+                        item.kind,
+                        Some(ItemKind::BlackMagic | ItemKind::WhiteMagic | ItemKind::DarkMagic)
+                    ),
+                    6 => item.kind == Some(ItemKind::Consumable),
                     7 => {
                         let n = item.name.to_lowercase();
                         n.contains("seal")
@@ -284,36 +317,57 @@ pub fn convoy_pane(
             .collect();
 
         // Columns specification for DataTable
+        let (slot_width, name_width, category_width, quantity_width, forge_width) = if compact {
+            (50.0, 170.0, 80.0, 120.0, 90.0)
+        } else {
+            (65.0, 220.0, 100.0, 140.0, 120.0)
+        };
         let columns = vec![
-            TableColumnDef::fixed(col_slot.clone(), 65.0),
-            TableColumnDef::fixed(col_name.clone(), 220.0),
-            TableColumnDef::fixed(col_category.clone(), 100.0),
-            TableColumnDef::fixed(col_qty.clone(), 140.0),
-            TableColumnDef::fixed(col_forge.clone(), 120.0),
+            TableColumnDef::fixed(col_slot.clone(), slot_width),
+            TableColumnDef::fixed(col_name.clone(), name_width),
+            TableColumnDef::fixed(col_category.clone(), category_width),
+            TableColumnDef::fixed(col_qty.clone(), quantity_width),
+            TableColumnDef::fixed(col_forge.clone(), forge_width),
             TableColumnDef::flex(col_actions.clone()),
         ];
 
-        let repair_btn_lbl_clone = repair_btn_lbl.clone();
         let clear_btn_lbl_clone = clear_btn_lbl.clone();
+        let empty_row_lbl = empty_row_lbl.clone();
+        let forged_lbl = forged_lbl.clone();
+        let row_number_labels = number_labels.clone();
+        let row_quantity_label = col_qty.clone();
+        let labels = DataTableLabels {
+            empty_message: table_labels.empty_message.clone(),
+            summary_template: table_labels.summary_template.clone(),
+            rows: table_labels.rows.clone(),
+            page_template: table_labels.page_template.clone(),
+            first: table_labels.first.clone(),
+            previous: table_labels.previous.clone(),
+            next: table_labels.next.clone(),
+            last: table_labels.last.clone(),
+        };
 
         ui_data_table(DataTableProps {
             columns,
             items: filtered_slots,
             current_page,
             page_size,
-            empty_message: "No convoy storage slots match the current filter or search criteria.",
+            labels,
+            row_key: Box::new(|item| format!("convoy-slot:{}", item.slot_idx)),
             render_row: Box::new(move |item: &ConvoyItemDisplay, _row_idx: usize| {
                 let slot_idx = item.slot_idx;
                 let is_empty = item.is_empty;
                 let item_qty = item.qty;
 
                 let badge_variant = match item.kind {
-                    "Sword" => BadgeVariant::Danger,
-                    "Lance" => BadgeVariant::Info,
-                    "Axe" => BadgeVariant::Warning,
-                    "Bow" => BadgeVariant::Accent,
-                    "Tome" | "Staff" => BadgeVariant::Success,
-                    "Consumable" => BadgeVariant::Default,
+                    Some(ItemKind::Sword) => BadgeVariant::Danger,
+                    Some(ItemKind::Lance) => BadgeVariant::Info,
+                    Some(ItemKind::Axe) => BadgeVariant::Warning,
+                    Some(ItemKind::Bow) => BadgeVariant::Accent,
+                    Some(ItemKind::BlackMagic | ItemKind::WhiteMagic | ItemKind::DarkMagic) => {
+                        BadgeVariant::Success
+                    }
+                    Some(ItemKind::Consumable) => BadgeVariant::Default,
                     _ => BadgeVariant::Default,
                 };
 
@@ -326,7 +380,7 @@ pub fn convoy_pane(
                 };
 
                 let qty_control = if is_empty {
-                    view().w(px(140.0)).child(
+                    view().w(px(quantity_width)).child(
                         text("--")
                             .text_xs()
                             .text_color(colors::TEXT_MUTED)
@@ -334,75 +388,78 @@ pub fn convoy_pane(
                     )
                 } else {
                     let qty_sig = signal(item_qty);
-                    view().w(px(140.0)).child(ui_number_input(
-                        qty_sig,
-                        1u16,
-                        99u16,
-                        1u16,
-                        None,
-                        Some("x"),
-                        move |new_val: u16| {
-                            state.with(|s| {
-                                let cmd = SetConvoySlotQtyCommand::new(slot_idx, new_val);
-                                let _ = s.dispatch_command(Box::new(cmd));
-                                status_text.set(s.status_message.clone());
-                            });
-                            convoy_rev.set(convoy_rev.get().wrapping_add(1));
-                        },
+                    view().w(px(quantity_width)).child(ui_number_input(
+                        NumberInputProps::new(
+                            qty_sig,
+                            1u16,
+                            99u16,
+                            1u16,
+                            row_number_labels.clone(),
+                            move |new_val: u16| {
+                                let success_message = state.with(|s| {
+                                    s.t("convoy.quantity_updated")
+                                        .replace("{slot}", &(slot_idx + 1).to_string())
+                                });
+                                let result = state.with(|s| {
+                                    apply_convoy_quantity_batch(
+                                        s,
+                                        &[(
+                                            NumericField::ConvoyQuantity(slot_idx),
+                                            i64::from(new_val),
+                                        )],
+                                        &success_message,
+                                    )
+                                });
+                                let succeeded = result.is_applied();
+                                is_dirty.set(state.with(|s| s.is_dirty()));
+                                status_text.set(Some(result.status()));
+                                if succeeded {
+                                    convoy_rev.set(convoy_rev.get().wrapping_add(1));
+                                } else {
+                                    let confirmed =
+                                        state.with(|s| current_convoy_quantity(s, slot_idx));
+                                    qty_sig.set(confirmed.unwrap_or(item_qty));
+                                }
+                            },
+                        )
+                        .accessibility_label(format!("{} {}", row_quantity_label, slot_idx + 1))
+                        .suffix("x"),
                     ))
                 };
 
                 let status_cell = if is_empty {
-                    text("Empty").text_xs().text_color(colors::TEXT_MUTED)
+                    text(empty_row_lbl.clone())
+                        .text_xs()
+                        .text_color(colors::TEXT_MUTED)
                 } else if item.is_forged {
-                    text(format!("Forged {}", item.forge_level))
+                    text(forged_lbl.replace("{level}", &item.forge_level))
                         .text_xs()
                         .font_weight(FontWeight::BOLD)
                         .text_color(colors::ACCENT_GOLD)
                 } else {
-                    text("Standard (30/30)")
-                        .text_xs()
-                        .text_color(colors::STATUS_SUCCESS)
+                    text("—").text_xs().text_color(colors::TEXT_MUTED)
                 };
 
                 let actions_cell = if is_empty {
                     view().flex_row()
                 } else {
-                    let repair_lbl = repair_btn_lbl_clone.clone();
                     let clear_lbl = clear_btn_lbl_clone.clone();
-                    view()
-                        .flex_row()
-                        .gap(px(6.0))
-                        .child(ui_button(
-                            repair_lbl,
-                            ButtonVariant::Secondary,
-                            ButtonSize::Sm,
-                            move || {
-                                state.with(|s| {
-                                    let cmd =
-                                        SetConvoySlotQtyCommand::new(slot_idx, 30.max(item_qty));
-                                    let _ = s.dispatch_command(Box::new(cmd));
-                                    status_text.set(s.status_message.clone());
-                                });
-                                convoy_rev.set(convoy_rev.get().wrapping_add(1));
-                            },
-                        ))
-                        .child(ui_button(
-                            clear_lbl,
-                            ButtonVariant::Danger,
-                            ButtonSize::Sm,
-                            move || {
-                                state.with(|s| {
-                                    let cmd = ReplaceConvoySlotCommand::new(
-                                        slot_idx,
-                                        ConvoySlot::empty(),
-                                    );
-                                    let _ = s.dispatch_command(Box::new(cmd));
-                                    status_text.set(s.status_message.clone());
-                                });
-                                convoy_rev.set(convoy_rev.get().wrapping_add(1));
-                            },
-                        ))
+                    view().flex_row().gap(px(6.0)).child(ui_button(
+                        clear_lbl,
+                        ButtonVariant::Danger,
+                        ButtonSize::Sm,
+                        move || {
+                            let status = state.with(|s| {
+                                let cmd =
+                                    ReplaceConvoySlotCommand::new(slot_idx, ConvoySlot::empty());
+                                let _ = s.dispatch_command(Box::new(cmd));
+                                s.status_message.clone()
+                            });
+                            status_text.set(status);
+                            is_dirty.set(state.with(|s| s.is_dirty()));
+                            convoy_rev.set(convoy_rev.get().wrapping_add(1));
+                        },
+                    ))
                 };
 
                 view()
@@ -410,7 +467,7 @@ pub fn convoy_pane(
                     .items_center()
                     .gap(px(8.0))
                     .child(
-                        view().w(px(65.0)).child(
+                        view().w(px(slot_width)).child(
                             text(format!("#{:03}", slot_idx + 1))
                                 .text_xs()
                                 .font_family("monospace")
@@ -418,20 +475,25 @@ pub fn convoy_pane(
                         ),
                     )
                     .child(
-                        view().w(px(220.0)).child(
+                        view().w(px(name_width)).child(
                             text(item.name.clone())
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(name_color),
                         ),
                     )
-                    .child(view().w(px(100.0)).child(if is_empty {
+                    .child(view().w(px(category_width)).child(if is_empty {
                         view()
                     } else {
-                        view().child(ui_badge(item.kind, badge_variant))
+                        view().child(ui_badge(
+                            item.kind
+                                .map(|kind| state.with(|s| s.item_kind_label(kind)))
+                                .unwrap_or_default(),
+                            badge_variant,
+                        ))
                     }))
                     .child(qty_control)
-                    .child(view().w(px(120.0)).child(status_cell))
+                    .child(view().w(px(forge_width)).child(status_cell))
                     .child(view().flex_1().child(actions_cell))
             }),
         })
@@ -439,7 +501,81 @@ pub fn convoy_pane(
 
     view()
         .flex_col()
+        .flex_1()
+        .min_h(px(0.0))
         .gap(px(14.0))
         .child(top_panel)
-        .child(data_table_container)
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .h_full()
+                .child(data_table_container),
+        )
+}
+
+fn convoy_quantity_edits(state: &AppState) -> Vec<(NumericField, i64)> {
+    state
+        .save_file
+        .as_ref()
+        .and_then(|save| save.convoy().ok().flatten())
+        .map(|convoy| {
+            convoy
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| !slot.is_empty())
+                .map(|(slot_idx, _)| (NumericField::ConvoyQuantity(slot_idx), 99))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn current_convoy_quantity(state: &AppState, slot_idx: usize) -> Option<u16> {
+    state
+        .save_file
+        .as_ref()?
+        .convoy()
+        .ok()
+        .flatten()?
+        .slots
+        .get(slot_idx)
+        .filter(|slot| !slot.is_empty())
+        .map(|slot| slot.qty)
+}
+
+fn apply_convoy_quantity_batch(
+    state: &mut AppState,
+    edits: &[(NumericField, i64)],
+    success_message: &str,
+) -> ConvoyQuantityResult {
+    if edits.is_empty() {
+        return ConvoyQuantityResult::Failed(state.t("convoy.no_occupied_slots"));
+    }
+    let result = state.apply_numeric_edits(edits);
+    match result {
+        Ok(_) => ConvoyQuantityResult::Applied(success_message.to_string()),
+        Err(error) => {
+            tracing::warn!(%error, "convoy quantity edit failed");
+            ConvoyQuantityResult::Failed(state.t("convoy.quantity_failed"))
+        }
+    }
+}
+
+enum ConvoyQuantityResult {
+    Applied(String),
+    Failed(String),
+}
+
+impl ConvoyQuantityResult {
+    fn is_applied(&self) -> bool {
+        matches!(self, Self::Applied(_))
+    }
+
+    fn status(&self) -> (String, bool) {
+        match self {
+            Self::Applied(message) => (message.clone(), false),
+            Self::Failed(message) => (message.clone(), true),
+        }
+    }
 }

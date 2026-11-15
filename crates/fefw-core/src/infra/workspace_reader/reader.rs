@@ -56,7 +56,7 @@ impl WorkspaceReader {
     }
 
     /// Enumerate all entries in root recursively under the coverage policy.
-    /// Root "Global" is strictly excluded before any content operations.
+    /// Excluded `Global` and `.bak` entries are classified before content operations.
     pub fn enumerate_entries(
         &self,
         root: &Path,
@@ -113,7 +113,7 @@ impl WorkspaceReader {
                 };
 
                 // Check policy exclusion BEFORE any content operations
-                if policy.is_excluded(&path_key) {
+                if let Some(policy_reason) = policy.exclusion_reason(&path_key) {
                     let meta = fs::symlink_metadata(&entry_path).ok();
                     let (exists, file_type, byte_len, modified, err_msg) = if let Some(m) = meta {
                         let ft = if m.is_dir() {
@@ -144,7 +144,7 @@ impl WorkspaceReader {
                     excluded.push(ExcludedObservation {
                         path_key: path_key.clone(),
                         display_path: path_key.display_path(),
-                        policy_reason: "Exact root 'Global' exclusion".to_string(),
+                        policy_reason: policy_reason.to_string(),
                         exists,
                         file_type,
                         byte_len,
@@ -456,7 +456,7 @@ mod tests {
             f.write_all(b"SUBDIR_GLOBAL_BYTES").unwrap();
         }
 
-        // 4. Dotfile and backup file (managed)
+        // 4. Dotfile (managed) and backup file (excluded)
         let dot_file = root.join(".hidden");
         {
             let mut f = File::create(&dot_file).unwrap();
@@ -469,7 +469,7 @@ mod tests {
         }
 
         let reader = WorkspaceReader::with_default_config();
-        let policy = CoveragePolicy::managed_files_v1();
+        let policy = CoveragePolicy::managed_files_v2();
 
         let captured = reader
             .capture_workspace(
@@ -480,13 +480,18 @@ mod tests {
             )
             .unwrap();
 
-        // Check exclusions: root Global must be in excluded list
-        assert_eq!(captured.excluded.len(), 1);
-        assert_eq!(captured.excluded[0].display_path, "Global");
-        assert_eq!(captured.excluded[0].byte_len, Some(19));
+        // Check exclusions: root Global and backup file never enter the managed set.
+        assert_eq!(captured.excluded.len(), 2);
+        let excluded_paths: Vec<_> = captured
+            .excluded
+            .iter()
+            .map(|item| item.display_path.as_str())
+            .collect();
+        assert!(excluded_paths.contains(&"Global"));
+        assert!(excluded_paths.contains(&"Auto.bak"));
 
-        // Check managed files: Auto, subdir/Global, .hidden, Auto.bak (4 files)
-        assert_eq!(captured.files.len(), 4);
+        // Check managed files: Auto, subdir/Global, .hidden (3 files)
+        assert_eq!(captured.files.len(), 3);
         let paths: Vec<String> = captured
             .files
             .iter()
@@ -495,17 +500,9 @@ mod tests {
         assert!(paths.contains(&"Auto".to_string()));
         assert!(paths.contains(&"subdir/Global".to_string()));
         assert!(paths.contains(&".hidden".to_string()));
-        assert!(paths.contains(&"Auto.bak".to_string()));
+        assert!(!paths.contains(&"Auto.bak".to_string()));
 
-        // Confirm Global is NOT in captured files
+        // Confirm exclusions are not in captured files.
         assert!(!paths.contains(&"Global".to_string()));
-
-        // Auto.bak has ProtectedAuxiliary capability
-        let bak = captured
-            .files
-            .iter()
-            .find(|f| f.display_path == "Auto.bak")
-            .unwrap();
-        assert_eq!(bak.capability, FileCapability::ProtectedAuxiliary);
     }
 }

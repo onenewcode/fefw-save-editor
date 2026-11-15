@@ -473,9 +473,11 @@ fn restoring_a_deleted_record_preserves_external_references_to_the_survivor() {
     let save = SaveFile::from_bytes(common::save_bytes(), None).unwrap();
     let mut payload = save.container().payload.clone();
     let survivor_start = save.unit_at(1).unwrap().start;
+    let alias_member_count = u8::try_from(save.block_table().blocks.len() + 1)
+        .expect("fixture block table fits the pointer member-count byte");
     write_u32_le(
         &mut payload[0..4],
-        encode_ptr(save.block_table().table_offset, 4),
+        encode_ptr(save.block_table().table_offset, alias_member_count),
     );
     payload.extend_from_slice(&fnv1_32(b"Alias").to_le_bytes());
     payload.extend_from_slice(&encode_ptr(survivor_start, 0).to_le_bytes());

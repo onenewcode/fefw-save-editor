@@ -2,8 +2,26 @@
 
 The workspace application model owns accepted baselines, working domain documents,
 stable record identities and pending differences. It has no NSH or catalog dependency.
-The desktop adapter's migration to this boundary is still in progress: existing domain
-panes retain an `AppState.save_file` projection and some legacy mutation paths.
+The desktop adapter's migration to this boundary is still in progress: domain panes
+retain an `AppState.save_file` projection and some legacy mutation paths. Economy and
+campaign-setting controls now resolve their active document through
+`WorkspaceSession::numeric_target`, submit one validated candidate batch, and refresh
+the projection only after publication. The unit overview resolves the selected row to
+an `OpaqueRecordId`, then submits Level, EXP, current HP and maximum HP through
+`record_numeric_target`; its input labels never become the mutation target.
+The gained-stats panel sends its changed leaf fields as one record batch for an
+individual edit, `Max all`, or reset, so the panel does not issue index-based commands
+or publish partially updated attributes.
+The mastery panel likewise resolves the selected row to an `OpaqueRecordId`; individual
+edits and `Max all` address only the unit's existing mastery entries and publish them in
+one validated record batch. A missing mastery position is unavailable rather than being
+synthesized as a new zero-valued entry.
+Convoy quantity controls resolve occupied document slots through
+`NumericField::ConvoyQuantity`, accept only values from one through 99, and publish all
+changed slot quantities as one typed intent. That intent validates every requested slot
+against a private convoy copy and calls `replace_convoy` at most once. Empty or missing
+slots are unavailable and reject the complete batch. Structural repair and slot clearing
+still use their separate legacy command paths.
 
 ## State and source files
 
@@ -12,8 +30,8 @@ panes retain an `AppState.save_file` projection and some legacy mutation paths.
 | `identity.rs` | Workspace/session/file/generation and field/record identifiers; lossless Unix path components |
 | `coverage.rs` | Managed-file coverage policy and exact root `Global` exclusion metadata |
 | `document.rs` | Raw baseline/working bytes, parsed baseline/working saves, baseline/current record indices, support hash context and document revision |
-| `editing.rs` | Typed forward intents, candidate domain changes, no-op detection and structural identity updates |
-| `fields.rs` | Stable numeric field targets, range limits, validated candidate preparation and atomic publication |
+| `editing.rs` | Typed forward intents, batched convoy quantity replacement, candidate domain changes, no-op detection and structural identity updates |
+| `fields.rs` | Stable document and unit-record numeric targets, range limits, packed level/EXP, HP and convoy-quantity merging, validated candidate preparation and atomic publication |
 | `changes.rs` | Current semantic differences with stable field keys; whole-file fallback for otherwise unexplained content changes |
 | `discard.rs` | Restore selected baseline values on private candidates and validate codec read-back |
 | `session.rs` | Intent dispatch, session revision, discard preview validation and publication of all successful candidates |
@@ -32,11 +50,22 @@ resetting that watermark. A later field discard therefore cannot treat an equiva
 replacement as a newly added record and delete it.
 
 The pending comparison matches baseline/current units by these IDs and uses fixed
-field keys for level, EXP, HP, class, gained stats and mastery entries. Economy and
-settings are compared per field; convoy replacements keep the object and quantity in
-one dependency, while a quantity change to the same object stays independent. Flags
-include the map and repeated-hash occurrence. Support comparisons use hashes retained
-from typed support intents rather than acquiring a dependency on the game catalog.
+field keys for level, EXP, HP, class and gained stats, plus
+`unit.mastery.{index}` for each mastery entry. Economy and settings are compared per
+field; convoy replacements keep the object and quantity in one dependency, while a
+quantity change to the same object stays independent. Flags include the map and
+repeated-hash occurrence. Support comparisons use hashes retained from typed support
+intents rather than acquiring a dependency on the game catalog.
+
+Unit numeric targets carry the stable record identity alongside the leaf field. A batch
+that changes level and EXP submits one packed intent with both final values; current and
+maximum HP likewise share one intent, while all changed gained stats for a record share
+one stats intent. Existing mastery positions are validated during target resolution and
+the same record can publish several mastery-exp updates in one batch. Targets for
+different records remain independent even when the units have the same person ID.
+Convoy quantities use `convoy.slot.{index}.qty` field keys. Multiple occupied slots merge
+into one `SetConvoySlotQuantities` intent, and one candidate convoy replacement preserves
+the per-slot pending differences without repeating the splice engine for every quantity.
 
 The dirty predicate compares real payload/header state or raw bytes. A missing or failed
 semantic comparison cannot make changed bytes appear clean. An unexplained change is
@@ -81,16 +110,18 @@ adapter advances the session revision after this handoff, invalidating older pre
 
 The desktop adapter returns `SaveOutcome::NoChange` without creating a new version,
 reconciling byte-equivalent record identities and advancing the session revision if needed.
-It rejects unsettled entries in `DraftTable` and never clears that table on completion.
-The field-input settlement protocol and actual joint freeze are not implemented by
-this guard; many current controls still keep their input locally. `try_freeze` still
-constructs a token without enforcing the full input/admission contract.
+Successful save paths clear the adapter's legacy dirty flag after the session owns no
+pending changes. The adapter rejects unsettled entries in `DraftTable` and never clears
+that table on completion. The field-input settlement protocol and actual joint freeze
+are not implemented by this guard; many current controls still keep their input
+locally. `try_freeze` still constructs a token without enforcing the full
+input/admission contract.
 
 ## Verification scope
 
 `tests/common/mod.rs` builds a deterministic legal container with two same-PID units,
-economy, settings and two flag maps including repeated hashes. `edit_state_tests.rs`
-uses that fixture unconditionally.
+economy, settings, a Convoy block with two occupied slots, and two flag maps including
+repeated hashes. `edit_state_tests.rs` uses that fixture unconditionally.
 `edit_identity_regressions.rs` covers duplicate-PID differences, append identity,
 partial stat discard, retired IDs, failure preservation, deleted-record restoration,
 structural edit preservation, stale previews and acceptance of a saved clone.
@@ -99,7 +130,20 @@ after edits or scoped discard, original-map flag widening, restoring narrow enco
 removing only a newly added flag, and rejecting cross-session/generation previews.
 `workspace_fields_tests.rs` covers typed field target resolution, reading snapshots,
 validated candidate preparation, range limits, value conflicts, duplicate field rejection,
-stale revisions and identity boundaries.
+stale revisions, identity boundaries, record/document target-shape validation, and a
+unit batch that proves packed-field values and multiple mastery entries are merged
+without changing a duplicate-PID sibling. It also verifies an absent mastery position is
+rejected rather than treated as a new entry. Convoy coverage verifies occupied-slot
+targeting, exact quantity keys, one-through-99 bounds, multi-slot publication, and
+atomic rejection of a batch containing an empty slot.
+`workspace_numeric_edits.rs` in `fefw-ui` covers the adapter batch path for all economy
+and campaign fields: one session revision for the batch, exact pending field keys,
+projection refresh, successful save, and persisted values read back from a synthetic
+container. It also publishes level/EXP, HP and gained-stat batches through a stable
+record identity, covers all nine stat-array positions, and verifies that a duplicate-PID
+sibling remains unchanged; mastery entries use the same batch and persisted read-back
+path. The synthetic convoy block verifies multi-slot quantity publication and saved
+read-back through the desktop adapter.
 
 These are application/codec tests. They do not verify the current controls, focus,
 IME, complete draft settlement, source transaction failure handling or native UI.

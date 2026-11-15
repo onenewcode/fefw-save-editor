@@ -24,7 +24,7 @@ fn test_r01_root_global_strict_exclusion_zero_content_read() {
         f.write_all(b"FEFW_AUTO_CONTENT").unwrap();
     }
 
-    let policy = CoveragePolicy::managed_files_v1();
+    let policy = CoveragePolicy::managed_files_v2();
     let reader = WorkspaceReader::with_default_config();
     let workspace = reader
         .capture_workspace(
@@ -71,7 +71,7 @@ fn test_r01_root_global_directory_exclusion_no_subtree_traversal() {
         f.write_all(b"CHAPTER_BYTES").unwrap();
     }
 
-    let policy = CoveragePolicy::managed_files_v1();
+    let policy = CoveragePolicy::managed_files_v2();
     let reader = WorkspaceReader::with_default_config();
     let workspace = reader
         .capture_workspace(
@@ -115,7 +115,7 @@ fn test_r02_non_root_global_variants_are_managed() {
         f.write_all(b"LOWER_GLOBAL").unwrap();
     }
 
-    // 3. Global.bak (managed, auxiliary)
+    // 3. Global.bak (excluded backup)
     let bak_global = root.join("Global.bak");
     {
         let mut f = File::create(&bak_global).unwrap();
@@ -129,7 +129,7 @@ fn test_r02_non_root_global_variants_are_managed() {
         f.write_all(b"ROOT_GLOBAL").unwrap();
     }
 
-    let policy = CoveragePolicy::managed_files_v1();
+    let policy = CoveragePolicy::managed_files_v2();
     let reader = WorkspaceReader::with_default_config();
     let workspace = reader
         .capture_workspace(
@@ -140,8 +140,14 @@ fn test_r02_non_root_global_variants_are_managed() {
         )
         .unwrap();
 
-    assert_eq!(workspace.excluded.len(), 1);
-    assert_eq!(workspace.excluded[0].display_path, "Global");
+    assert_eq!(workspace.excluded.len(), 2);
+    let excluded_paths: Vec<_> = workspace
+        .excluded
+        .iter()
+        .map(|item| item.display_path.as_str())
+        .collect();
+    assert!(excluded_paths.contains(&"Global"));
+    assert!(excluded_paths.contains(&"Global.bak"));
 
     let paths: Vec<String> = workspace
         .files
@@ -150,7 +156,7 @@ fn test_r02_non_root_global_variants_are_managed() {
         .collect();
     assert!(paths.contains(&"subdir/Global".to_string()));
     assert!(paths.contains(&"global".to_string()));
-    assert!(paths.contains(&"Global.bak".to_string()));
+    assert!(!paths.contains(&"Global.bak".to_string()));
     assert!(!paths.contains(&"Global".to_string()));
 }
 
@@ -180,7 +186,7 @@ fn test_r04_dynamic_file_types_included() {
         f.write_all(b"TMP_DATA").unwrap();
     }
 
-    let policy = CoveragePolicy::managed_files_v1();
+    let policy = CoveragePolicy::managed_files_v2();
     let reader = WorkspaceReader::with_default_config();
     let workspace = reader
         .capture_workspace(
