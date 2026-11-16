@@ -32,6 +32,7 @@ enum RosterMutationResult {
 }
 
 /// Renders the left Master roster list column (fixed width 280px).
+#[allow(clippy::too_many_arguments)]
 pub fn render_roster_list(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
@@ -39,11 +40,11 @@ pub fn render_roster_list(
     search_text: Signal<String>,
     is_dirty: Signal<bool>,
     compact: bool,
+    roster_rev: Signal<usize>,
+    drafts_revision: Signal<u64>,
 ) -> impl IntoElement {
-    let roster_rev = signal(0usize);
     let confirm_delete_open = signal(false);
     let new_unit_open = signal(false);
-
     let (
         roster_title,
         filter_ph,
@@ -66,8 +67,30 @@ pub fn render_roster_list(
         )
     });
 
-    let new_unit_action: Rc<dyn Fn()> = Rc::new(move || new_unit_open.set(true));
-    let delete_unit_action: Rc<dyn Fn()> = Rc::new(move || confirm_delete_open.set(true));
+    let new_unit_action: Rc<dyn Fn()> = Rc::new(move || {
+        let blocked = state.with(|s| match s.save_file.as_ref() {
+            None => Some(s.t("units.new_unit_no_save")),
+            Some(file) if file.unit_count() == 0 => Some(s.t("units.new_unit_empty_roster")),
+            Some(_) => None,
+        });
+        if let Some(message) = blocked {
+            status_text.set(Some((message, true)));
+        } else {
+            new_unit_open.set(true);
+        }
+    });
+    let delete_unit_action: Rc<dyn Fn()> = Rc::new(move || {
+        let blocked = state.with(|s| match s.save_file.as_ref() {
+            None => Some(s.t("units.delete_no_save")),
+            Some(file) if file.unit_count() == 0 => Some(s.t("units.delete_empty_roster")),
+            Some(_) => None,
+        });
+        if let Some(message) = blocked {
+            status_text.set(Some((message, true)));
+        } else {
+            confirm_delete_open.set(true);
+        }
+    });
     let mut panel = view()
         .flex_col()
         .bg(colors::BG_CARD)
@@ -105,8 +128,18 @@ pub fn render_roster_list(
                     BadgeVariant::Default,
                 )),
         )
-        // 2. Search Input Box
-        .child(search_input_box(filter_ph, search_text))
+        // 2. Search Input Box; a zero-unit roster has nothing to filter. The dynamic region
+        // re-checks the shared roster revision, so deleting the last unit removes it.
+        .child(dynamic(move || {
+            let _ = roster_rev.get();
+            let has_units =
+                state.with(|s| s.save_file.as_ref().is_some_and(|f| f.unit_count() > 0));
+            if has_units {
+                search_input_box(filter_ph.clone(), search_text).into_element()
+            } else {
+                view().into_element()
+            }
+        }))
         // 3. Lifecycle actions sit beside the list they affect, not below a long scroll area.
         .child(
             view()
@@ -368,6 +401,7 @@ pub fn render_roster_list(
                     status_text,
                     is_dirty,
                     roster_rev,
+                    drafts_revision,
                 );
             },
             move || {},
@@ -390,6 +424,7 @@ fn publish_roster_mutation(
     status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
     roster_rev: Signal<usize>,
+    drafts_revision: Signal<u64>,
 ) {
     match result {
         RosterMutationResult::Applied {
@@ -405,4 +440,5 @@ fn publish_roster_mutation(
     }
     is_dirty.set(dirty);
     roster_rev.update(|revision| *revision = revision.wrapping_add(1));
+    drafts_revision.update(|revision| *revision = revision.wrapping_add(1));
 }

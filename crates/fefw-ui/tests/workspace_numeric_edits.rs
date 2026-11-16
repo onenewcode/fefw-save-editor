@@ -306,3 +306,24 @@ fn support_points_publish_pending_difference_and_refresh_projection() {
     );
     assert!(state.is_dirty());
 }
+
+#[test]
+fn repair_convoy_reports_failure_instead_of_claiming_success() {
+    let _guard = ENVIRONMENT_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("temporary directory");
+    let app_dir = temp.path().join("app");
+    fs::create_dir_all(&app_dir).expect("application directory");
+    // SAFETY: this integration-test binary serializes environment access.
+    unsafe {
+        std::env::set_var("FEFW_APP_DIR", &app_dir);
+        std::env::set_var("FEFW_BACKUP_DIR", app_dir.join("backups"));
+    }
+
+    let mut state = AppState::new();
+    assert!(
+        state.repair_convoy().is_err(),
+        "repair without an open save must report failure"
+    );
+}

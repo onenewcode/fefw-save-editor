@@ -64,6 +64,21 @@ fn history_note_compare_restore_export_and_preview_are_operational() -> Result<(
     headless.wait_for("text:/Restored version #5/")?;
     headless.wait_for("Version History Catalog")?;
 
+    // The restored workspace must show the restored document and start clean.
+    headless.press("role:button[Studio]")?;
+    headless.wait_for("label:Level")?;
+    assert_eq!(
+        headless.screen().input_text("label:Level")?,
+        Some("18"),
+        "restoring version #3 must load its Level 18 document"
+    );
+    assert!(
+        !headless.screen().matches("Unsaved Changes")?,
+        "a successful restore must leave the workspace clean"
+    );
+    headless.press("role:button[History]")?;
+    headless.wait_for("Version History Catalog")?;
+
     headless.press("role:button[Export…] >> nth=0")?;
     headless.wait_for("Export Managed Version Package")?;
     let export_root = app.path().join("exports");
@@ -81,6 +96,32 @@ fn history_note_compare_restore_export_and_preview_are_operational() -> Result<(
         packages.len(),
         1,
         "one immutable export package was expected"
+    );
+    Ok(())
+}
+
+#[test]
+fn restore_is_blocked_with_reason_when_an_inactive_file_has_a_draft() -> Result<(), String> {
+    let (_app, mut headless) = open_history_with_versions()?;
+
+    headless.press("role:button[Studio]")?;
+    headless.wait_for("label:Level")?;
+    headless.press("role:button >> text:/Next File/")?;
+    headless.wait_for("text:/Chapter_One/")?;
+    headless.clear("label:Level")?;
+    headless.type_text("label:Level", "150")?;
+    headless.press("role:button >> text:/Previous File/")?;
+    headless.wait_for(r"text:/Auto \(1/4\)/")?;
+
+    headless.press("role:button[History]")?;
+    headless.wait_for("Version History Catalog")?;
+    headless.press("role:button[Restore] >> nth=1")?;
+    headless.wait_for("Restore Version Preview")?;
+    headless.press("role:button[Confirm Restore #3]")?;
+    headless.wait_for("text:/Resolve or discard pending changes/")?;
+    assert!(
+        !headless.screen().matches("text:/Restored version/")?,
+        "a dirty workspace must not restore a version"
     );
     Ok(())
 }

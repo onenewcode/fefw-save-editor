@@ -1,11 +1,15 @@
 //! Support relationship matrix and conversation milestones.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use fefw_core::app::commands::BatchUnlockSupportConversationsCommand;
 use fefw_core::app::search::{SearchEngine, SearchResultType};
 use fefw_core::domain::MAX_SUPPORT_POINTS;
 use nsh_core::prelude::*;
+
+use fefw_core::app::workspace::FieldId;
 
 use crate::state::AppState;
 use crate::theme::colors;
@@ -105,6 +109,7 @@ pub fn supports_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
+    drafts_revision: Signal<u64>,
     compact: bool,
 ) -> impl IntoElement {
     let revision = signal(0u64);
@@ -116,6 +121,31 @@ pub fn supports_pane(
     let selected_pair = signal(None::<SupportPairDisplay>);
     let labels = state.with(|s| SupportLabels::from_state(s));
     let number_labels = number_input_labels(state);
+    // Row widgets are reconciled positionally, so presets need the live row signals to update
+    // already-mounted inputs before the draft table is cleared. Create them at pane scope so
+    // they outlive individual table renders.
+    let row_points: Rc<RefCell<HashMap<u32, Signal<u32>>>> =
+        Rc::new(RefCell::new(state.with(|s| {
+            let mut points = HashMap::new();
+            let (Some(save), Ok(catalog)) = (s.save_file.as_ref(), s.catalog.read()) else {
+                return points;
+            };
+            let Some(matrix) = save.supports(catalog.support_point_hashes()) else {
+                return points;
+            };
+            for (hash, entry) in &matrix.entries {
+                points.insert(*hash, signal(entry.points));
+            }
+            points
+        })));
+
+    let row_resets: Rc<RefCell<HashMap<u32, Signal<u64>>>> = Rc::new(RefCell::new(
+        row_points
+            .borrow()
+            .keys()
+            .map(|hash| (*hash, signal(0u64)))
+            .collect(),
+    ));
 
     let (title, description, filter_names) = state.with(|s| {
         (
@@ -170,6 +200,8 @@ pub fn supports_pane(
                                 ButtonSize::Sm,
                                 {
                                     let report_result = report_result.clone();
+                                    let row_points = row_points.clone();
+                                    let row_resets = row_resets.clone();
                                     move || {
                                         let result = state.with(|s| {
                                             let hashes = s
@@ -194,6 +226,40 @@ pub fn supports_pane(
                                                 .unwrap_or_default();
                                             s.set_support_points_batch(&points)
                                         });
+                                        if result.is_ok() {
+                                            let hashes: Vec<u32> = state.with(|s| {
+                                                s.save_file
+                                                    .as_ref()
+                                                    .and_then(|save| {
+                                                        let catalog = s.catalog.read().ok()?;
+                                                        let hashes =
+                                                            catalog.support_point_hashes().clone();
+                                                        save.supports(&hashes)
+                                                    })
+                                                    .map(|matrix| {
+                                                        matrix.entries.keys().copied().collect()
+                                                    })
+                                                    .unwrap_or_default()
+                                            });
+                                            clear_support_drafts(state, &hashes);
+                                            for hash in &hashes {
+                                                if let Some(signal) = row_points.borrow().get(hash)
+                                                {
+                                                    signal.set(MAX_SUPPORT_POINTS);
+                                                }
+                                            }
+                                            for hash in &hashes {
+                                                if let Some(token) = row_resets.borrow().get(hash) {
+                                                    token.update(|revision| {
+                                                        *revision = revision.wrapping_add(1);
+                                                    });
+                                                }
+                                            }
+                                            is_dirty.set(state.with(|s| s.is_dirty()));
+                                            drafts_revision.update(|revision| {
+                                                *revision = revision.wrapping_add(1);
+                                            });
+                                        }
                                         report_result(result);
                                     }
                                 },
@@ -249,6 +315,8 @@ pub fn supports_pane(
         let number_labels = number_labels.clone();
         move || {
             let _ = revision.get();
+            let row_points = row_points.clone();
+            let row_resets = row_resets.clone();
             let query = search.get().trim().to_lowercase();
             let filter = rank_filter.get();
             let (rows, _known_hashes) = state.with(|s| collect_pairs(s));
@@ -329,9 +397,29 @@ pub fn supports_pane(
                 row_key: Box::new(|pair| format!("support-pair:{:08X}", pair.pair_hash)),
                 render_row: Box::new(move |pair: &SupportPairDisplay, index: usize| {
                     let pair_hash = pair.pair_hash;
-                    let point_signal = signal(pair.points);
+                    let point_signal = row_points
+                        .borrow()
+                        .get(&pair_hash)
+                        .copied()
+                        .unwrap_or_else(|| signal(pair.points));
+                    let row_reset = row_resets
+                        .borrow()
+                        .get(&pair_hash)
+                        .copied()
+                        .unwrap_or_else(|| signal(0u64));
                     let point_values = pair.points;
                     let pair_title = pair.title.clone();
+                    let draft_key = state.with(|s| {
+                        s.current_file_id
+                            .map(|file_id| format!("support:{}:{pair_hash:08X}", file_id.0))
+                    });
+                    let draft = draft_key.as_ref().and_then(|key| {
+                        state.with(|s| {
+                            s.drafts
+                                .get(key)
+                                .map(|draft| SharedString::from(draft.raw_text.clone()))
+                        })
+                    });
                     let pair_for_dialog = pair.clone();
                     let row_labels = row_labels.clone();
                     let row_numbers = row_numbers.clone();
@@ -364,18 +452,29 @@ pub fn supports_pane(
                                         move |points| {
                                             let result = state
                                                 .with(|s| s.set_support_points(pair_hash, points));
-                                            if result.is_err() {
+                                            let applied = result.is_ok();
+                                            if !applied {
                                                 let confirmed = state
                                                     .with(|s| current_support_points(s, pair_hash));
                                                 point_signal.set(confirmed.unwrap_or(point_values));
                                             }
                                             row_report(result);
+                                            applied
                                         }
                                     },
                                 )
                                 .accessibility_label(format!(
                                     "{} {}",
                                     row_labels.col_points, accessible_pair
+                                ))
+                                .initial_draft(draft)
+                                .reset_token(row_reset)
+                                .on_draft(support_draft_callback(
+                                    state,
+                                    is_dirty,
+                                    drafts_revision,
+                                    draft_key,
+                                    pair_hash,
                                 ))
                                 .compact()
                                 .suffix(row_labels.points_suffix.clone()),
@@ -418,12 +517,25 @@ pub fn supports_pane(
                                     ButtonSize::Sm,
                                     {
                                         let row_report = row_report.clone();
+                                        let row_resets = row_resets.clone();
                                         move || {
                                             let result = state.with(|s| {
                                                 s.set_support_points(pair_hash, MAX_SUPPORT_POINTS)
                                             });
                                             if result.is_ok() {
+                                                clear_support_drafts(state, &[pair_hash]);
                                                 point_signal.set(MAX_SUPPORT_POINTS);
+                                                if let Some(token) =
+                                                    row_resets.borrow().get(&pair_hash)
+                                                {
+                                                    token.update(|revision| {
+                                                        *revision = revision.wrapping_add(1);
+                                                    });
+                                                }
+                                                is_dirty.set(state.with(|s| s.is_dirty()));
+                                                drafts_revision.update(|revision| {
+                                                    *revision = revision.wrapping_add(1);
+                                                });
                                             }
                                             row_report(result);
                                         }
@@ -435,11 +547,24 @@ pub fn supports_pane(
                                     ButtonSize::Sm,
                                     {
                                         let row_report = row_report.clone();
+                                        let row_resets = row_resets.clone();
                                         move || {
                                             let result =
                                                 state.with(|s| s.set_support_points(pair_hash, 0));
                                             if result.is_ok() {
+                                                clear_support_drafts(state, &[pair_hash]);
                                                 point_signal.set(0);
+                                                if let Some(token) =
+                                                    row_resets.borrow().get(&pair_hash)
+                                                {
+                                                    token.update(|revision| {
+                                                        *revision = revision.wrapping_add(1);
+                                                    });
+                                                }
+                                                is_dirty.set(state.with(|s| s.is_dirty()));
+                                                drafts_revision.update(|revision| {
+                                                    *revision = revision.wrapping_add(1);
+                                                });
                                             }
                                             row_report(result);
                                         }
@@ -476,6 +601,66 @@ pub fn supports_pane(
         .child(toolbar)
         .child(view().flex_1().min_h(px(0.0)).child(table))
         .child(dialog)
+}
+
+fn support_draft_field(pair_hash: u32) -> FieldId {
+    FieldId::new(format!("support.points.{pair_hash:08X}"))
+}
+
+fn support_draft_callback(
+    state: Stored<AppState>,
+    is_dirty: Signal<bool>,
+    drafts_revision: Signal<u64>,
+    key: Option<String>,
+    pair_hash: u32,
+) -> crate::ui::DraftCallback {
+    Box::new(move |opt_text, is_invalid| {
+        let dirty = state.with(|s| {
+            let Some(key) = key.as_ref() else {
+                return s.is_dirty();
+            };
+            if let Some(text) = opt_text {
+                if let Some(file_id) = s.current_file_id {
+                    s.drafts.set_file_text(
+                        key,
+                        file_id,
+                        support_draft_field(pair_hash),
+                        text.to_string(),
+                        false,
+                    );
+                }
+                let validation_error = is_invalid.then(|| s.t("units.invalid_draft"));
+                if let (true, Some(draft)) = (is_invalid, s.drafts.drafts.get_mut(key)) {
+                    draft.validation_error = validation_error;
+                }
+            } else {
+                s.drafts.remove(key);
+            }
+            s.is_dirty()
+        });
+        is_dirty.set(dirty);
+        drafts_revision.update(|revision| *revision = revision.wrapping_add(1));
+    })
+}
+
+fn clear_support_drafts(state: Stored<AppState>, hashes: &[u32]) {
+    state.with(|s| {
+        let Some(file_id) = s.current_file_id else {
+            return;
+        };
+        for hash in hashes {
+            s.drafts
+                .remove_field(file_id, &support_draft_field(*hash), None);
+        }
+    });
+}
+
+/// Resolves a support pair title for a stored draft row.
+pub(crate) fn support_pair_title(state: &AppState, pair_hash: u32) -> Option<String> {
+    let (rows, _) = collect_pairs(state);
+    rows.into_iter()
+        .find(|pair| pair.pair_hash == pair_hash)
+        .map(|pair| pair.title)
 }
 
 fn collect_pairs(state: &AppState) -> (Vec<SupportPairDisplay>, HashSet<u32>) {

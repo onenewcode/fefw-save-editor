@@ -15,6 +15,7 @@ use crate::ui::{
     ui_number_input,
 };
 use crate::views::number_input_labels;
+use crate::views::units::{unit_draft_callback, unit_draft_key};
 
 /// Computes the rank letter and badge variant for a given EXP amount (0..=2560).
 fn mastery_rank(exp: u16) -> (&'static str, BadgeVariant) {
@@ -38,6 +39,8 @@ pub fn render_unit_masteries(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
+    drafts_revision: Signal<u64>,
+    inspector_rev: Signal<usize>,
     unit_idx: usize,
     compact: bool,
 ) -> impl IntoElement {
@@ -105,6 +108,16 @@ pub fn render_unit_masteries(
                         .enumerate()
                         .map(|(entry_idx, exp_sig)| {
                             let name = mastery_names[entry_idx].clone();
+                            let draft_key =
+                                unit_draft_key(state, record_id, &format!("mastery.{entry_idx}"));
+                            let draft = draft_key.as_ref().and_then(|key| {
+                                state.with(|s| {
+                                    s.drafts
+                                        .get(key)
+                                        .map(|draft| SharedString::from(draft.raw_text.clone()))
+                                })
+                            });
+                            let draft_field = format!("unit.mastery.{entry_idx}");
 
                             view()
                                 .flex_row()
@@ -180,9 +193,19 @@ pub fn render_unit_masteries(
                                                         });
                                                         exp_sig.set(confirmed);
                                                     }
+                                                    succeeded
                                                 },
                                             )
                                             .accessibility_label(name.clone())
+                                            .initial_draft(draft)
+                                            .on_draft(unit_draft_callback(
+                                                state,
+                                                is_dirty,
+                                                drafts_revision,
+                                                draft_key,
+                                                record_id,
+                                                &draft_field,
+                                            ))
                                             .compact(),
                                         ))
                                         .child(ui_button(
@@ -200,7 +223,19 @@ pub fn render_unit_masteries(
                                                     &[(entry_idx, 2560)],
                                                     &success_message,
                                                 ) {
+                                                    clear_mastery_drafts(
+                                                        state,
+                                                        record_id,
+                                                        &[entry_idx],
+                                                    );
+                                                    is_dirty.set(state.with(|s| s.is_dirty()));
+                                                    drafts_revision.update(|revision| {
+                                                        *revision = revision.wrapping_add(1);
+                                                    });
                                                     exp_sig.set(2560);
+                                                    inspector_rev.update(|revision| {
+                                                        *revision = revision.wrapping_add(1);
+                                                    });
                                                 }
                                             },
                                         )),
@@ -230,15 +265,47 @@ pub fn render_unit_masteries(
                                 &edits,
                                 &success_message,
                             ) {
+                                let indices: Vec<usize> = (0..mastery_signals.len()).collect();
+                                clear_mastery_drafts(state, record_id, &indices);
+                                is_dirty.set(state.with(|s| s.is_dirty()));
+                                drafts_revision.update(|revision| {
+                                    *revision = revision.wrapping_add(1);
+                                });
                                 for signal in &mastery_signals {
                                     signal.set(2560);
                                 }
+                                inspector_rev.update(|revision| {
+                                    *revision = revision.wrapping_add(1);
+                                });
                             }
                         },
                     ))
                 },
             )),
     )
+}
+
+/// Mastery presets replace the affected entries, so their restored drafts are stale.
+fn clear_mastery_drafts(
+    state: Stored<AppState>,
+    record_id: Option<OpaqueRecordId>,
+    entries: &[usize],
+) {
+    let Some(record_id) = record_id else {
+        return;
+    };
+    state.with(|s| {
+        let Some(file_id) = s.current_file_id else {
+            return;
+        };
+        for entry in entries {
+            s.drafts.remove_field(
+                file_id,
+                &fefw_core::app::workspace::FieldId::new(format!("unit.mastery.{entry}")),
+                Some(record_id),
+            );
+        }
+    });
 }
 
 fn publish_unit_mastery_batch(

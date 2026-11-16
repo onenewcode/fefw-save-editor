@@ -26,6 +26,9 @@ pub use filter_pills::category_filter_bar;
 pub use format::format_integer;
 pub use icons::*;
 pub use input::{search_input_box, text_area, text_input};
-pub use number_input::{DraftCallback, NumberInputLabels, NumberInputProps, ui_number_input};
+pub use number_input::{
+    DraftCallback, NumberInputLabels, NumberInputProps, begin_numeric_cancel_generation,
+    cancel_focused_numeric_draft, end_numeric_cancel_generation, ui_number_input,
+};
 pub use segmented::{segmented_container, segmented_item};
 pub use settings_dialog::render_settings_dialog;

@@ -1,6 +1,6 @@
 //! In-flight UI field drafts, input generations, and snapshots.
 
-use fefw_core::app::workspace::identity::FieldId;
+use fefw_core::app::workspace::identity::{FieldId, FileId, OpaqueRecordId};
 use std::collections::HashMap;
 
 /// An uncommitted text draft for an input field.
@@ -12,6 +12,10 @@ pub struct FieldDraft {
     pub input_generation: u64,
     pub is_composing: bool,
     pub validation_error: Option<String>,
+    /// Owning document for scoped drafts; `None` is a legacy global draft.
+    pub file_id: Option<FileId>,
+    /// Owning unit record for drafts written by the unit studio.
+    pub unit_record: Option<OpaqueRecordId>,
 }
 
 /// Global table of active field drafts across all documents and fields.
@@ -42,8 +46,140 @@ impl DraftTable {
             input_generation: self.input_watermark,
             is_composing,
             validation_error: None,
+            file_id: None,
+            unit_record: None,
         };
         self.drafts.insert(key.to_string(), draft);
+    }
+
+    /// Writes a draft scoped to a document without a unit record (for example support bonds).
+    pub fn set_file_text(
+        &mut self,
+        key: &str,
+        file_id: FileId,
+        field_id: FieldId,
+        text: String,
+        is_composing: bool,
+    ) {
+        self.set_scoped_text(key, Some(file_id), None, field_id, text, is_composing);
+    }
+
+    fn set_scoped_text(
+        &mut self,
+        key: &str,
+        file_id: Option<FileId>,
+        record_id: Option<OpaqueRecordId>,
+        field_id: FieldId,
+        text: String,
+        is_composing: bool,
+    ) {
+        self.input_watermark += 1;
+        self.revision += 1;
+        let draft = FieldDraft {
+            field_id,
+            raw_text: text,
+            input_generation: self.input_watermark,
+            is_composing,
+            validation_error: None,
+            file_id,
+            unit_record: record_id,
+        };
+        self.drafts.insert(key.to_string(), draft);
+    }
+
+    /// Writes a unit-studio draft scoped to its document and stable record identity.
+    pub fn set_unit_text(
+        &mut self,
+        key: &str,
+        file_id: FileId,
+        record_id: OpaqueRecordId,
+        field_id: FieldId,
+        text: String,
+        is_composing: bool,
+    ) {
+        self.set_scoped_text(
+            key,
+            Some(file_id),
+            Some(record_id),
+            field_id,
+            text,
+            is_composing,
+        );
+    }
+
+    /// Drafts visible for one document: its own scoped drafts plus legacy global ones.
+    pub fn len_for(&self, file_id: Option<FileId>) -> usize {
+        self.drafts
+            .values()
+            .filter(|draft| draft.file_id.is_none() || draft.file_id == file_id)
+            .count()
+    }
+
+    pub fn is_empty_for(&self, file_id: Option<FileId>) -> bool {
+        self.len_for(file_id) == 0
+    }
+
+    pub fn has_errors_for(&self, file_id: Option<FileId>) -> bool {
+        self.drafts.values().any(|draft| {
+            (draft.file_id.is_none() || draft.file_id == file_id)
+                && draft.validation_error.is_some()
+        })
+    }
+
+    /// Clears drafts visible while `file_id` is active, including legacy unscoped drafts.
+    ///
+    /// Drafts owned by other files stay; `len_for` treats unscoped drafts as visible in
+    /// every file, so discard-all must remove them to match what the user sees.
+    pub fn clear_visible_for(&mut self, file_id: Option<FileId>) {
+        let before = self.drafts.len();
+        self.drafts
+            .retain(|_, draft| match (draft.file_id, file_id) {
+                (Some(owner), Some(active)) => owner != active,
+                (Some(_), None) => true,
+                (None, _) => false,
+            });
+        if self.drafts.len() != before {
+            self.revision += 1;
+        }
+    }
+
+    /// Clears drafts owned by one document; legacy global drafts stay.
+    pub fn clear_file(&mut self, file_id: FileId) {
+        let before = self.drafts.len();
+        self.drafts
+            .retain(|_, draft| draft.file_id != Some(file_id));
+        if self.drafts.len() != before {
+            self.revision += 1;
+        }
+    }
+
+    /// Removes every draft that belongs to a structurally deleted unit record.
+    pub fn remove_unit(&mut self, file_id: FileId, record_id: OpaqueRecordId) {
+        let before = self.drafts.len();
+        self.drafts.retain(|_, draft| {
+            !(draft.file_id == Some(file_id) && draft.unit_record == Some(record_id))
+        });
+        if self.drafts.len() != before {
+            self.revision += 1;
+        }
+    }
+
+    /// Removes one field draft during explicit discard.
+    pub fn remove_field(
+        &mut self,
+        file_id: FileId,
+        field_id: &FieldId,
+        record_id: Option<OpaqueRecordId>,
+    ) {
+        let before = self.drafts.len();
+        self.drafts.retain(|_, draft| {
+            !(draft.file_id == Some(file_id)
+                && &draft.field_id == field_id
+                && draft.unit_record == record_id)
+        });
+        if self.drafts.len() != before {
+            self.revision += 1;
+        }
     }
 
     pub fn remove(&mut self, key: &str) -> Option<FieldDraft> {

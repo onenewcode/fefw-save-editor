@@ -51,6 +51,8 @@ pub struct AppState {
     pub history_view: HistoryViewState,
 
     pub status_message: Option<(String, bool)>,
+    /// Toolbar projection of pending domain changes plus active-file drafts.
+    pub pending_change_count: Option<nsh_core::prelude::Signal<usize>>,
     pub i18n: Arc<UiI18n>,
     pub catalog: Arc<RwLock<CatalogResolver>>,
     pub current_language: String,
@@ -126,6 +128,7 @@ impl AppState {
             history_view: HistoryViewState::default(),
 
             status_message,
+            pending_change_count: None,
             i18n,
             catalog: Arc::new(RwLock::new(catalog)),
             current_language,
@@ -524,6 +527,10 @@ impl AppState {
     }
 
     pub fn save_all(&mut self) {
+        if !self.drafts.is_empty_for(self.current_file_id) {
+            self.status_message = Some((self.t("status.unsettled_before_save"), true));
+            return;
+        }
         match WorkspaceCoordinator::save_all(self) {
             Ok(SaveOutcome::Saved { display_number, .. }) => {
                 self.is_dirty = false;
@@ -545,8 +552,22 @@ impl AppState {
     }
 
     pub fn discard_scope(&mut self, scope: DiscardScope) {
-        match WorkspaceCoordinator::discard_scope(self, scope) {
+        match WorkspaceCoordinator::discard_scope(self, scope.clone()) {
             Ok(_) => {
+                match &scope {
+                    DiscardScope::Workspace => {
+                        self.drafts.clear_visible_for(self.current_file_id);
+                    }
+                    DiscardScope::Document { file_id } => self.drafts.clear_file(*file_id),
+                    DiscardScope::Field {
+                        file_id,
+                        field_id,
+                        record_id,
+                    } => self.drafts.remove_field(*file_id, field_id, *record_id),
+                    DiscardScope::Record { file_id, record_id } => {
+                        self.drafts.remove_unit(*file_id, *record_id)
+                    }
+                }
                 self.is_dirty = false;
                 self.status_message = Some((self.t("status.pending_discarded"), false));
             }
@@ -690,6 +711,7 @@ impl AppState {
             return Err("Deleting the unit did not change the save.".to_string());
         }
 
+        self.drafts.remove_unit(file_id, record_id);
         let remaining = self.save_file.as_ref().map_or(0, SaveFile::unit_count);
         let selected_index = previous_index.min(remaining.saturating_sub(1));
         self.selected_unit_idx = selected_index;
@@ -772,7 +794,24 @@ impl AppState {
             .session
             .as_ref()
             .is_some_and(WorkspaceSession::has_pending_changes);
+        self.refresh_pending_change_count();
         Ok(outcome)
+    }
+
+    pub fn pending_change_count(&self) -> usize {
+        let domain = self
+            .session
+            .as_ref()
+            .map(|session| session.compute_pending_changes().len())
+            .unwrap_or(0);
+        domain + self.drafts.len_for(self.current_file_id)
+    }
+
+    /// Publishes the current pending-change count to the toolbar projection.
+    pub fn refresh_pending_change_count(&self) {
+        if let Some(count) = self.pending_change_count.as_ref() {
+            count.set(self.pending_change_count());
+        }
     }
 
     pub fn dispatch_command(&mut self, mut cmd: Box<dyn Command>) -> Result<String, String> {
@@ -786,6 +825,7 @@ impl AppState {
                     self.sync_from_active_save_file();
                     self.status_message = Some((success_message.clone(), false));
                     info!(command = %desc, "executed command successfully");
+                    self.refresh_pending_change_count();
                     Ok(success_message)
                 }
                 Err(e) => {
@@ -931,9 +971,9 @@ impl AppState {
         }
     }
 
-    pub fn repair_convoy(&mut self) {
+    pub fn repair_convoy(&mut self) -> Result<(), String> {
         let cmd = RepairConvoyCommand::new();
-        let _ = self.dispatch_command(Box::new(cmd));
+        self.dispatch_command(Box::new(cmd)).map(|_| ())
     }
 
     pub fn max_all_convoy_qty(&mut self) {
@@ -977,6 +1017,7 @@ impl AppState {
             let result = session.apply_intent(intent).map_err(|e| e.to_string())?;
             self.sync_active_save_file();
             self.is_dirty = self.is_dirty();
+            self.refresh_pending_change_count();
             if let EditResult::Applied { .. } = result {
                 self.status_message = Some((self.t("status.command_succeeded"), false));
             }

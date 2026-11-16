@@ -28,6 +28,9 @@ pub struct ToolbarProps {
     pub folder_dialog_error: Signal<Option<String>>,
     pub lang_signal: Signal<String>,
     pub file_revision: Signal<u64>,
+    pub drafts_revision: Signal<u64>,
+    pub pending_change_count: Signal<usize>,
+    pub open_folder_after_close: Signal<bool>,
 }
 
 pub fn render_toolbar(
@@ -47,7 +50,11 @@ pub fn render_toolbar(
         folder_dialog_error,
         lang_signal,
         file_revision,
+        drafts_revision,
+        pending_change_count,
+        open_folder_after_close,
     } = props;
+    let i18n = state.with(|s| s.i18n.clone());
 
     view()
         .flex_col()
@@ -192,9 +199,9 @@ pub fn render_toolbar(
                                                 (refreshed, s.status_message.clone(), s.is_dirty())
                                             });
                                             status_text.set(status);
-                                            has_save.set(refreshed);
                                             is_dirty.set(dirty);
                                             if refreshed {
+                                                has_save.set(true);
                                                 file_revision
                                                     .update(|value| *value = value.wrapping_add(1));
                                             }
@@ -228,6 +235,7 @@ pub fn render_toolbar(
                             ButtonSize::Sm,
                             move || {
                                 if is_dirty.get() {
+                                    open_folder_after_close.set(true);
                                     close_confirm_open.set(true);
                                     return;
                                 }
@@ -263,6 +271,9 @@ pub fn render_toolbar(
                                             });
                                             status_text.set(message.0);
                                             is_dirty.set(message.1);
+                                            drafts_revision.update(|revision| {
+                                                *revision = revision.wrapping_add(1);
+                                            });
                                         },
                                     ))
                                     .child(ui_button(
@@ -274,6 +285,7 @@ pub fn render_toolbar(
                                         ButtonSize::Sm,
                                         move || {
                                             if is_dirty.get() {
+                                                open_folder_after_close.set(false);
                                                 close_confirm_open.set(true);
                                                 return;
                                             }
@@ -317,6 +329,7 @@ pub fn render_toolbar(
         .child(when(
             move || has_save.get(),
             move || {
+                let i18n = i18n.clone();
                 view()
                     .flex_row()
                     .flex_wrap()
@@ -351,23 +364,14 @@ pub fn render_toolbar(
                     ))
                     .child(workspace_nav_button(
                         move || {
-                            let _ = file_revision.get();
-                            let label = {
-                                let _ = lang_signal.get();
-                                state.with(|s| s.t("action.changes"))
-                            };
-                            let count = state.with(|s| {
-                                let diff = s
-                                    .session
-                                    .as_ref()
-                                    .map(|session| session.compute_pending_changes().len())
-                                    .unwrap_or(0);
-                                diff + s.drafts.drafts.len()
-                            });
+                            let _ = lang_signal.get();
+                            let i18n = i18n.clone();
+                            let label = i18n.t("action.changes");
+                            let count = pending_change_count.get();
                             if count > 0 {
                                 format!("{label} ({count})")
                             } else {
-                                label
+                                label.to_string()
                             }
                         },
                         ActiveView::PendingChanges,

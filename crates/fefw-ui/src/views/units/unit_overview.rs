@@ -12,12 +12,14 @@ use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{BadgeVariant, NumberInputProps, icon_swords, ui_badge, ui_number_input};
 use crate::views::number_input_labels;
+use crate::views::units::{unit_draft_callback, unit_draft_key};
 
 /// Renders the overview strip for the unit at `unit_idx`.
 pub fn render_unit_overview(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
+    drafts_revision: Signal<u64>,
     unit_idx: usize,
 ) -> impl IntoElement {
     // The identity strip names the record in the user's language. Raw PID/JID values stay out of
@@ -59,6 +61,38 @@ pub fn render_unit_overview(
     let hp_sig = signal(h);
     let max_hp_sig = signal(mh);
     let number_labels = number_input_labels(state);
+    let level_key = unit_draft_key(state, record_id, "level");
+    let exp_key = unit_draft_key(state, record_id, "exp");
+    let hp_key = unit_draft_key(state, record_id, "hp");
+    let max_hp_key = unit_draft_key(state, record_id, "max_hp");
+    let level_draft = level_key.as_ref().and_then(|key| {
+        state.with(|s| {
+            s.drafts
+                .get(key)
+                .map(|draft| SharedString::from(draft.raw_text.clone()))
+        })
+    });
+    let exp_draft = exp_key.as_ref().and_then(|key| {
+        state.with(|s| {
+            s.drafts
+                .get(key)
+                .map(|draft| SharedString::from(draft.raw_text.clone()))
+        })
+    });
+    let hp_draft = hp_key.as_ref().and_then(|key| {
+        state.with(|s| {
+            s.drafts
+                .get(key)
+                .map(|draft| SharedString::from(draft.raw_text.clone()))
+        })
+    });
+    let max_hp_draft = max_hp_key.as_ref().and_then(|key| {
+        state.with(|s| {
+            s.drafts
+                .get(key)
+                .map(|draft| SharedString::from(draft.raw_text.clone()))
+        })
+    });
     let (level_label, exp_label, hp_label, max_hp_label) = state.with(|s| {
         (
             s.t("units.level"),
@@ -162,10 +196,19 @@ pub fn render_unit_overview(
                                         record_id,
                                         NumericField::UnitLevel,
                                         i64::from(new_lvl),
-                                    );
+                                    )
                                 },
                             )
-                            .display_label(level_label),
+                            .display_label(level_label)
+                            .initial_draft(level_draft)
+                            .on_draft(unit_draft_callback(
+                                state,
+                                is_dirty,
+                                drafts_revision,
+                                level_key,
+                                record_id,
+                                "unit.level",
+                            )),
                         ))
                         // EXP
                         .child(ui_number_input(
@@ -183,10 +226,19 @@ pub fn render_unit_overview(
                                         record_id,
                                         NumericField::UnitExp,
                                         i64::from(new_exp),
-                                    );
+                                    )
                                 },
                             )
                             .display_label(exp_label.clone())
+                            .initial_draft(exp_draft)
+                            .on_draft(unit_draft_callback(
+                                state,
+                                is_dirty,
+                                drafts_revision,
+                                exp_key,
+                                record_id,
+                                "unit.exp",
+                            ))
                             .suffix("/99")
                             // The suffix already states the per-level cap; a second range
                             // would repeat it beside the same field.
@@ -208,15 +260,24 @@ pub fn render_unit_overview(
                                         record_id,
                                         NumericField::UnitHpCurrent,
                                         i64::from(new_hp),
-                                    );
+                                    )
                                 },
                             )
-                            .display_label(hp_label),
+                            .display_label(hp_label)
+                            .initial_draft(hp_draft)
+                            .on_draft(unit_draft_callback(
+                                state,
+                                is_dirty,
+                                drafts_revision,
+                                hp_key,
+                                record_id,
+                                "unit.hp",
+                            )),
                         ))
                         // Some real saves use zero in the encoded cap field. Do not
                         // present an editable "0" cap or imply that zero is healthy.
-                        .child(when(
-                            move || mh > 0,
+                        .child(when(move || mh > 0, {
+                            let max_hp_key = max_hp_key.clone();
                             move || {
                                 ui_number_input(
                                     NumberInputProps::new(
@@ -233,15 +294,26 @@ pub fn render_unit_overview(
                                                 record_id,
                                                 NumericField::UnitHpMax,
                                                 i64::from(new_max),
-                                            );
+                                            )
                                         },
                                     )
                                     // "Max" already scopes the field to HP; a second "HP"
                                     // suffix only repeats the name beside the same value.
-                                    .display_label(max_hp_label.clone()),
+                                    .display_label(max_hp_label.clone())
+                                    .initial_draft(max_hp_draft.clone())
+                                    .on_draft(
+                                        unit_draft_callback(
+                                            state,
+                                            is_dirty,
+                                            drafts_revision,
+                                            max_hp_key.clone(),
+                                            record_id,
+                                            "unit.max_hp",
+                                        ),
+                                    ),
                                 )
-                            },
-                        ))
+                            }
+                        }))
                         .child(when(
                             move || mh == 0,
                             move || {
@@ -262,9 +334,10 @@ fn commit_unit_numeric_edit(
     record_id: Option<OpaqueRecordId>,
     field: NumericField,
     value: i64,
-) {
+) -> bool {
     let result = state.with(|s| apply_unit_numeric_edit(s, record_id, field, value));
     is_dirty.set(state.with(|s| s.is_dirty()));
+    let succeeded = result.is_ok();
     status_text.set(Some(match result {
         Ok(()) => (state.with(|s| s.t("status.command_succeeded")), false),
         Err(error) => {
@@ -272,6 +345,7 @@ fn commit_unit_numeric_edit(
             (state.with(|s| s.t("status.command_failed")), true)
         }
     }));
+    succeeded
 }
 
 fn apply_unit_numeric_edit(

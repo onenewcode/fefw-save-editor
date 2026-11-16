@@ -27,6 +27,8 @@ pub enum WorkspaceMode {
     Available,
     /// A valid folder exists and the app opens it at startup.
     AutoLoad,
+    /// The app opens a valid folder whose only save has zero character records.
+    EmptySave,
 }
 
 /// Builds a valid synthetic save container with two units and enough convoy items
@@ -165,6 +167,15 @@ pub fn synthetic_save_bytes() -> Vec<u8> {
         .expect("synthetic container")
 }
 
+/// A valid synthetic save with its character records removed: the real "zero units" shape.
+pub fn synthetic_empty_save_bytes() -> Vec<u8> {
+    let mut save = SaveFile::from_bytes(synthetic_save_bytes(), None).expect("synthetic save");
+    while save.unit_count() > 0 {
+        save.remove_unit(0).expect("remove synthetic unit");
+    }
+    save.to_bytes(3).expect("empty synthetic container")
+}
+
 /// Creates an isolated app directory and optional synthetic save folder.
 pub struct IsolatedApp {
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -184,7 +195,11 @@ impl IsolatedApp {
         let workspace = (mode != WorkspaceMode::None).then(|| directory.path().join("saves"));
         if let Some(root) = workspace.as_ref() {
             fs::create_dir_all(root).expect("workspace directory");
-            let save = synthetic_save_bytes();
+            let save = if mode == WorkspaceMode::EmptySave {
+                synthetic_empty_save_bytes()
+            } else {
+                synthetic_save_bytes()
+            };
             for name in ["Auto", "Chapter_One", "Chapter_Two"] {
                 fs::write(root.join(name), &save).expect("synthetic save");
             }
@@ -194,7 +209,7 @@ impl IsolatedApp {
             fs::write(root.join("Auto.bak"), &save).expect("excluded backup");
         }
         let config = AppConfig {
-            last_game_folder: (mode == WorkspaceMode::AutoLoad)
+            last_game_folder: matches!(mode, WorkspaceMode::AutoLoad | WorkspaceMode::EmptySave)
                 .then(|| workspace.clone())
                 .flatten(),
             current_language: Some(language.to_owned()),

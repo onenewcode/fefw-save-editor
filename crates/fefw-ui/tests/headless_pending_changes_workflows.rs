@@ -28,7 +28,7 @@ fn field_document_and_workspace_discard_are_operational() -> Result<(), String> 
     headless.wait_for("text:/Pending changes were discarded/")?;
     headless.wait_for("role:button[/Discard Changes in/] >> nth=0")?;
     headless.press("role:button[/Discard Changes in/] >> nth=0")?;
-    headless.wait_for("No Pending Changes")?;
+    headless.wait_for("No Pending Changes in This File")?;
 
     headless.press("role:button[Studio]")?;
     set_level(&mut headless, "19")?;
@@ -38,7 +38,7 @@ fn field_document_and_workspace_discard_are_operational() -> Result<(), String> 
     headless.wait_for("Pending Changes")?;
     headless.press("role:button[Discard All]")?;
     headless.wait_for("text:/Pending changes were discarded/")?;
-    headless.wait_for("No Pending Changes")?;
+    headless.wait_for("No Pending Changes in This File")?;
     Ok(())
 }
 
@@ -54,7 +54,7 @@ fn skill_edit_enters_pending_changes_and_can_be_discarded() -> Result<(), String
     headless.wait_for("text:/Skill entry updated/")?;
 
     // The edit must be a tracked pending change, not an untracked payload write.
-    headless.press("role:button[Changes]")?;
+    headless.press("role:button[/^Changes/]")?;
     headless.wait_for("Pending Changes")?;
     let pending = headless.screen().texts().join("\n");
     assert!(

@@ -374,25 +374,34 @@ fn render_inline_picker(
         )
     });
 
-    // Keyboard path: Up/Down moves a result highlight, Return chooses it, Escape closes. The
-    // search field keeps the focus so typing and filtering continue while browsing.
-    let highlight = signal(0usize);
+    // Keyboard path: Up/Down moves a result highlight, Return chooses it, Escape closes. It
+    // only runs while focus is inside this picker, so a Return that commits a field elsewhere
+    // never edits a skill. Return does nothing until the user has moved the highlight.
+    let picker_ref = element_ref();
+    let picker_focused = signal(false);
+    picker_ref.on_focus_in(move || picker_focused.set(true));
+    picker_ref.on_focus_out(move || picker_focused.set(false));
+    let highlight = signal(None::<usize>);
     let visible_entries = signal(Vec::<(u32, String, String)>::new());
     effect(move || {
         query.get();
-        highlight.set(0);
+        highlight.set(None);
     });
     {
         on_key_with(
             "down",
             KeyOptions {
                 when: When::Always,
+                pass_through: true,
                 ..KeyOptions::default()
             },
             move |_| {
+                if !picker_focused.get() {
+                    return;
+                }
                 let len = visible_entries.get().len();
                 if len > 0 {
-                    highlight.update(|index| *index = (*index + 1) % len);
+                    highlight.update(|index| *index = Some(index.map_or(0, |i| (i + 1) % len)));
                 }
             },
         );
@@ -400,12 +409,18 @@ fn render_inline_picker(
             "up",
             KeyOptions {
                 when: When::Always,
+                pass_through: true,
                 ..KeyOptions::default()
             },
             move |_| {
+                if !picker_focused.get() {
+                    return;
+                }
                 let len = visible_entries.get().len();
                 if len > 0 {
-                    highlight.update(|index| *index = (*index + len - 1) % len);
+                    highlight.update(|index| {
+                        *index = Some(index.map_or(len - 1, |i| (i + len - 1) % len))
+                    });
                 }
             },
         );
@@ -415,11 +430,17 @@ fn render_inline_picker(
             "return",
             KeyOptions {
                 when: When::Always,
+                pass_through: true,
                 ..KeyOptions::default()
             },
             move |_| {
-                if let Some((skill_id, _, _)) = visible_entries.get().get(highlight.get()).cloned()
-                {
+                let Some(index) = highlight.get() else {
+                    return;
+                };
+                if !picker_focused.get() {
+                    return;
+                }
+                if let Some((skill_id, _, _)) = visible_entries.get().get(index).cloned() {
                     apply_skill_choice(
                         state,
                         status_text,
@@ -441,9 +462,13 @@ fn render_inline_picker(
             "escape",
             KeyOptions {
                 when: When::Always,
+                pass_through: true,
                 ..KeyOptions::default()
             },
             move |_| {
+                if !picker_focused.get() {
+                    return;
+                }
                 close_target.set(None);
                 close_query.set(String::new());
             },
@@ -509,7 +534,7 @@ fn render_inline_picker(
             entries.truncate(PICKER_RESULT_LIMIT);
             let shown = entries.len();
             visible_entries.set(entries.clone());
-            let highlighted = highlight.get().min(shown.saturating_sub(1));
+            let highlighted = highlight.get().filter(|index| *index < shown);
 
             if entries.is_empty() {
                 let note = if raw.is_empty() {
@@ -537,7 +562,7 @@ fn render_inline_picker(
                             (false, true) => format!("✓ {display} · 0x{skill_id:08X}"),
                             (false, false) => format!("{display} · 0x{skill_id:08X}"),
                         };
-                        let variant = if index == highlighted {
+                        let variant = if highlighted == Some(index) {
                             ButtonVariant::Secondary
                         } else {
                             ButtonVariant::Ghost
@@ -589,6 +614,7 @@ fn render_inline_picker(
         .bg(colors::BG_INPUT)
         .border(px(1.0))
         .border_color(colors::BORDER_DEFAULT)
+        .element_ref(&picker_ref)
         .child(search_input_box(placeholder, query))
         .child(results)
 }

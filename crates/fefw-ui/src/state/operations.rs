@@ -122,6 +122,7 @@ impl WorkspaceCoordinator {
 
         let res = sess.apply_intent(intent)?;
         state.sync_active_save_file();
+        state.refresh_pending_change_count();
         Ok(res)
     }
 
@@ -134,6 +135,7 @@ impl WorkspaceCoordinator {
 
         let remaining = sess.discard_pending(scope)?;
         state.sync_active_save_file();
+        state.refresh_pending_change_count();
         Ok(remaining)
     }
 
@@ -141,7 +143,7 @@ impl WorkspaceCoordinator {
     pub fn save_all(state: &mut AppState) -> Result<SaveOutcome> {
         // Draft settlement must precede plan construction. Never silently omit or erase
         // inputs that have not reached the domain session, even on a clean workspace.
-        if !state.drafts.is_empty() {
+        if !state.drafts.is_empty_for(state.current_file_id) {
             return Err(SaveError::Corrupted(
                 "unsettled field input must be resolved before saving".to_string(),
             ));

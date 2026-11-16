@@ -5,7 +5,7 @@
 //! - Bounded numeric inputs (0..=50) with stable-record batch publication
 //! - God Mode and Base Reset presets with guarded modal confirmation
 
-use fefw_core::app::workspace::{NumericField, OpaqueRecordId, UnitStat};
+use fefw_core::app::workspace::{FieldId, NumericField, OpaqueRecordId, UnitStat};
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
@@ -15,12 +15,31 @@ use crate::ui::{
     confirm_dialog, ui_button, ui_number_input,
 };
 use crate::views::number_input_labels;
+use crate::views::units::{unit_draft_callback, unit_draft_key};
+
+/// Stable draft field ids for the nine stats, in `UnitStat::to_array` order.
+fn stat_draft_field_id(index: usize) -> &'static str {
+    const IDS: [&str; 9] = [
+        "unit.stat.hp",
+        "unit.stat.str",
+        "unit.stat.mag",
+        "unit.stat.dex",
+        "unit.stat.spd",
+        "unit.stat.lck",
+        "unit.stat.def",
+        "unit.stat.res",
+        "unit.stat.cha",
+    ];
+    IDS[index]
+}
 
 /// Renders the 9-dimensional gained battle stats panel for `unit_idx`.
 pub fn render_unit_stats(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
+    drafts_revision: Signal<u64>,
+    inspector_rev: Signal<usize>,
     unit_idx: usize,
     _compact: bool,
 ) -> impl IntoElement {
@@ -106,6 +125,14 @@ pub fn render_unit_stats(
                 stat_labels.iter().enumerate().map(|(stat_idx, full_name)| {
                     let sig = stat_signals[stat_idx];
                     let stat = stat_fields[stat_idx];
+                    let draft_key = unit_draft_key(state, record_id, &format!("stat.{stat_idx}"));
+                    let draft = draft_key.as_ref().and_then(|key| {
+                        state.with(|s| {
+                            s.drafts
+                                .get(key)
+                                .map(|draft| SharedString::from(draft.raw_text.clone()))
+                        })
+                    });
 
                     // One compact row per stat: the localized name on the left, the value
                     // control on the right. Only the name is shown: the abbreviation adds
@@ -147,10 +174,9 @@ pub fn render_unit_stats(
                                 1i16,
                                 number_labels.clone(),
                                 move |new_val: i16| {
-                                    sig.set(new_val);
                                     let success_message =
                                         state.with(|s| s.t("units.stats_updated"));
-                                    publish_unit_stat_batch(
+                                    let succeeded = publish_unit_stat_batch(
                                         state,
                                         status_text,
                                         is_dirty,
@@ -158,10 +184,32 @@ pub fn render_unit_stats(
                                         &[(stat, i64::from(new_val))],
                                         &success_message,
                                     );
+                                    if succeeded {
+                                        sig.set(new_val);
+                                    } else {
+                                        let confirmed = state.with(|s| {
+                                            s.save_file
+                                                .as_ref()
+                                                .and_then(|save| save.unit_at(unit_idx).ok())
+                                                .map(|unit| unit.stats.to_array()[stat_idx])
+                                                .unwrap_or_default()
+                                        });
+                                        sig.set(confirmed);
+                                    }
+                                    succeeded
                                 },
                             )
                             .compact()
-                            .accessibility_label(full_name.clone()),
+                            .accessibility_label(full_name.clone())
+                            .initial_draft(draft)
+                            .on_draft(unit_draft_callback(
+                                state,
+                                is_dirty,
+                                drafts_revision,
+                                draft_key,
+                                record_id,
+                                stat_draft_field_id(stat_idx),
+                            )),
                         ))
                 }),
             ))
@@ -188,9 +236,17 @@ pub fn render_unit_stats(
                                 &values,
                                 &success_message,
                             ) {
+                                clear_stat_drafts(state, record_id);
+                                is_dirty.set(state.with(|s| s.is_dirty()));
+                                drafts_revision.update(|revision| {
+                                    *revision = revision.wrapping_add(1);
+                                });
                                 for signal in &stat_signals {
                                     signal.set(50);
                                 }
+                                inspector_rev.update(|revision| {
+                                    *revision = revision.wrapping_add(1);
+                                });
                             }
                         },
                     ))
@@ -225,14 +281,41 @@ pub fn render_unit_stats(
                         &values,
                         &success_message,
                     ) {
+                        clear_stat_drafts(state, record_id);
+                        is_dirty.set(state.with(|s| s.is_dirty()));
+                        drafts_revision.update(|revision| {
+                            *revision = revision.wrapping_add(1);
+                        });
                         for signal in &stat_signals {
                             signal.set(0);
                         }
+                        inspector_rev.update(|revision| {
+                            *revision = revision.wrapping_add(1);
+                        });
                     }
                 },
                 move || {},
             )),
     )
+}
+
+/// Batch presets replace every stat, so any restored per-stat draft is stale afterwards.
+fn clear_stat_drafts(state: Stored<AppState>, record_id: Option<OpaqueRecordId>) {
+    let Some(record_id) = record_id else {
+        return;
+    };
+    state.with(|s| {
+        let Some(file_id) = s.current_file_id else {
+            return;
+        };
+        for index in 0..9 {
+            s.drafts.remove_field(
+                file_id,
+                &FieldId::new(stat_draft_field_id(index)),
+                Some(record_id),
+            );
+        }
+    });
 }
 
 fn publish_unit_stat_batch(
