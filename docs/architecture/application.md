@@ -12,7 +12,9 @@ The application layer (`fefw-core::app`) orchestrates domain mutations and queri
   their migration into the workspace's typed edit boundary is not complete.
 - **Shared in-place writes.** Commands and `BatchPropagator` delegate fixed-width edits to
   the `SaveFile` aggregate; a missing `GameUserData` or `Header` block returns an error
-  instead of silently skipping that slot.
+  instead of silently skipping that slot. Support-point commands validate targets and
+  propagate write failures; batch flag unlock stages edits and commits only after all
+  writes succeed.
 - **Diff.** `SaveDiff::compute(old, new)` produces a field-level delta list for Units,
   Convoy, Economy, Settings, and Flags. Units are matched by PID through a map, so multiple
   unit records with the same PID collapse to one entry per side. Support matrices require

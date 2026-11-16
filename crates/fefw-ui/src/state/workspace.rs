@@ -552,7 +552,12 @@ impl AppState {
             }
             Err(e) => {
                 error!(error = %e, "failed to discard pending changes");
-                self.status_message = Some((self.t("status.discard_failed"), true));
+                let message = if matches!(e, fefw_core::SaveError::DuplicateCharacter(_)) {
+                    self.t("status.discard_duplicate_identity")
+                } else {
+                    self.t("status.discard_failed")
+                };
+                self.status_message = Some((message, true));
             }
         }
     }

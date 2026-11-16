@@ -7,6 +7,7 @@
 //!   and entry indexes, so a misdirected edit can never create, reorder, or duplicate an entry
 //! - No overlay is opened, so the dense desktop layout never loses its place
 
+use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
 use fefw_core::app::workspace::OpaqueRecordId;
@@ -33,7 +34,13 @@ pub struct SkillEntryDisplay {
 
 /// Whether a catalog name is only an id placeholder rather than a real localized name.
 fn is_unresolved_skill_name(name: &str) -> bool {
-    name.starts_with("Skill 0x") || name.starts_with("技能 0x") || name.starts_with("スキル 0x")
+    name.starts_with("Skill 0x")
+        || name.starts_with("技能 0x")
+        || name.starts_with("スキル 0x")
+        // The catalog sometimes exposes the raw SID tag instead of a localized display name.
+        || name.starts_with("SID_")
+        || name.starts_with("MJID_")
+        || name.trim().is_empty()
 }
 
 /// Some extracted catalog rows store a tooltip/description instead of a short name. Treat those
@@ -59,6 +66,8 @@ fn is_short_skill_name(name: &str) -> bool {
 /// by id, but a text query must not flood the list with paragraphs that have no visible identity.
 fn is_description_like(name: &str) -> bool {
     name.contains('\n')
+        // Bracket-prefixed catalog strings are tooltip/description fragments, not display names.
+        || name.trim_start().starts_with('[')
         || name.chars().count() > 48
         || name.trim_end().ends_with('.')
         || name.trim_end().ends_with('…')
@@ -237,9 +246,16 @@ fn render_skill_row(
     edit_label: String,
 ) -> impl IntoElement {
     let current_id = entry.skill_id;
-    let name = display_skill_name(&entry.name);
+    let name_is_unresolved = is_unresolved_skill_name(&entry.name);
     // Only an entry the catalog cannot name shows its raw id, so nothing looks resolved that is not.
-    let name_is_unresolved = is_unresolved_skill_name(&name);
+    let name = if name_is_unresolved {
+        state.with(|s| {
+            s.t("catalog.skill_id")
+                .replace("{id}", &format!("0x{current_id:08X}"))
+        })
+    } else {
+        display_skill_name(&entry.name)
+    };
     let is_editing = target.get()
         == Some(SkillTarget {
             unit_idx,
@@ -260,27 +276,14 @@ fn render_skill_row(
                 .min_w(px(0.0))
                 .gap(px(6.0))
                 .child(
-                    view()
-                        .flex_col()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .child(
-                            text(name)
-                                .min_w(px(0.0))
-                                .truncate()
-                                .text_xs()
-                                .text_color(colors::TEXT_PRIMARY),
-                        )
-                        // The stored id stays internal: the localized name already identifies the
-                        // entry, and a hex value beside every row is noise in a dense panel.
-                        .child(when(
-                            move || name_is_unresolved,
-                            move || {
-                                text(format!("{current_id:#010X}"))
-                                    .text_xs()
-                                    .text_color(colors::TEXT_MUTED)
-                            },
-                        )),
+                    view().flex_col().flex_1().min_w(px(0.0)).child(
+                        text(name)
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_xs()
+                            .text_color(colors::TEXT_PRIMARY),
+                    ), // The stored id stays internal: an unresolved row already renders the
+                       // localized id placeholder, and a second hex line is redundant noise.
                 )
                 .child(ui_button(
                     if is_editing {
@@ -324,6 +327,31 @@ fn render_skill_row(
         ))
 }
 
+/// Applies one picked skill id to the targeted entry and closes the picker.
+#[allow(clippy::too_many_arguments)]
+fn apply_skill_choice(
+    state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    record_id: Option<OpaqueRecordId>,
+    target: Signal<Option<SkillTarget>>,
+    list_idx: usize,
+    entry_idx: usize,
+    skill_id: u32,
+) {
+    let Some(record_id) = record_id else { return };
+    let outcome = state.with(|s| s.set_unit_skill(record_id, list_idx, entry_idx, skill_id));
+    is_dirty.set(state.with(|s| s.is_dirty()));
+    status_text.set(Some(match outcome {
+        Ok(()) => (state.with(|s| s.t("units.skills_updated")), false),
+        Err(error) => {
+            tracing::warn!(%error, "failed to update skill entry");
+            (state.with(|s| s.t("units.skills_edit_failed")), true)
+        }
+    }));
+    target.set(None);
+}
+
 /// The inline editor under one entry: a search field and the matching skill choices.
 #[allow(clippy::too_many_arguments)]
 fn render_inline_picker(
@@ -346,6 +374,82 @@ fn render_inline_picker(
         )
     });
 
+    // Keyboard path: Up/Down moves a result highlight, Return chooses it, Escape closes. The
+    // search field keeps the focus so typing and filtering continue while browsing.
+    let highlight = signal(0usize);
+    let visible_entries = signal(Vec::<(u32, String, String)>::new());
+    effect(move || {
+        query.get();
+        highlight.set(0);
+    });
+    {
+        on_key_with(
+            "down",
+            KeyOptions {
+                when: When::Always,
+                ..KeyOptions::default()
+            },
+            move |_| {
+                let len = visible_entries.get().len();
+                if len > 0 {
+                    highlight.update(|index| *index = (*index + 1) % len);
+                }
+            },
+        );
+        on_key_with(
+            "up",
+            KeyOptions {
+                when: When::Always,
+                ..KeyOptions::default()
+            },
+            move |_| {
+                let len = visible_entries.get().len();
+                if len > 0 {
+                    highlight.update(|index| *index = (*index + len - 1) % len);
+                }
+            },
+        );
+    }
+    {
+        on_key_with(
+            "return",
+            KeyOptions {
+                when: When::Always,
+                ..KeyOptions::default()
+            },
+            move |_| {
+                if let Some((skill_id, _, _)) = visible_entries.get().get(highlight.get()).cloned()
+                {
+                    apply_skill_choice(
+                        state,
+                        status_text,
+                        is_dirty,
+                        record_id,
+                        target,
+                        list_idx,
+                        entry_idx,
+                        skill_id,
+                    );
+                }
+            },
+        );
+    }
+    {
+        let close_target = target;
+        let close_query = query;
+        on_key_with(
+            "escape",
+            KeyOptions {
+                when: When::Always,
+                ..KeyOptions::default()
+            },
+            move |_| {
+                close_target.set(None);
+                close_query.set(String::new());
+            },
+        );
+    }
+
     // Only the inner result list is reactive. The scroll container and the search field stay
     // stable so typing keeps focus, while the row set is replaced as the query changes.
     let results = {
@@ -357,18 +461,29 @@ fn render_inline_picker(
                 .map(str::to_owned)
                 .unwrap_or_else(|| raw.clone());
             let hex_mode = !hex_query.is_empty()
-                && hex_query.len() >= 4
-                && hex_query.chars().all(|c| c.is_ascii_hexdigit());
-            let mut entries: Vec<(u32, String)> = picker_state.with(|s| {
+                && hex_query.chars().all(|c| c.is_ascii_hexdigit())
+                && (raw.starts_with("0x") || hex_query.len() == 8);
+            let mut entries: Vec<(u32, String, String)> = picker_state.with(|s| {
                 s.known_skill_ids()
                     .into_iter()
-                    .map(|id| (id, s.skill_name(id)))
-                    .filter(|(id, name)| {
+                    .map(|id| {
+                        let raw = s.skill_name(id);
+                        let display = if is_unresolved_skill_name(&raw) {
+                            s.t("catalog.skill_id")
+                                .replace("{id}", &format!("0x{id:08X}"))
+                        } else {
+                            raw.clone()
+                        };
+                        (id, raw, display)
+                    })
+                    .filter(|(id, name, _)| {
                         if raw.is_empty() {
                             // A blank query lists short named skills only: dozens of "Skill 0x…"
                             // rows and description blobs are noise, while search still reaches
                             // them by name or id.
-                            !is_unresolved_skill_name(name) && is_short_skill_name(name)
+                            !is_unresolved_skill_name(name)
+                                && !is_description_like(name)
+                                && is_short_skill_name(name)
                         } else if hex_mode {
                             // Accept the same 0x…/uppercase spelling the rows display.
                             format!("{id:08x}").contains(&hex_query)
@@ -393,6 +508,8 @@ fn render_inline_picker(
             let truncated = total > PICKER_RESULT_LIMIT;
             entries.truncate(PICKER_RESULT_LIMIT);
             let shown = entries.len();
+            visible_entries.set(entries.clone());
+            let highlighted = highlight.get().min(shown.saturating_sub(1));
 
             if entries.is_empty() {
                 let note = if raw.is_empty() {
@@ -407,37 +524,39 @@ fn render_inline_picker(
                     .into_element();
             }
 
-            let list = view()
-                .flex_col()
-                .w_full()
-                .gap(px(1.0))
-                .children(entries.into_iter().map(move |(skill_id, name)| {
-                    let is_current = skill_id == current_id;
-                    let label = if is_current {
-                        format!("✓ {} · 0x{skill_id:08X}", display_skill_name(&name))
-                    } else {
-                        format!("{} · 0x{skill_id:08X}", display_skill_name(&name))
-                    };
-                    let variant = if is_current {
-                        ButtonVariant::Secondary
-                    } else {
-                        ButtonVariant::Ghost
-                    };
-                    ui_button(label, variant, ButtonSize::Sm, move || {
-                        let Some(record_id) = record_id else { return };
-                        let outcome = state
-                            .with(|s| s.set_unit_skill(record_id, list_idx, entry_idx, skill_id));
-                        is_dirty.set(state.with(|s| s.is_dirty()));
-                        status_text.set(Some(match outcome {
-                            Ok(()) => (state.with(|s| s.t("units.skills_updated")), false),
-                            Err(error) => {
-                                tracing::warn!(%error, "failed to update skill entry");
-                                (state.with(|s| s.t("units.skills_edit_failed")), true)
-                            }
-                        }));
-                        target.set(None);
-                    })
-                }));
+            let list = view().flex_col().w_full().gap(px(1.0)).children(
+                entries.into_iter().enumerate().map(
+                    move |(index, (skill_id, raw_name, display))| {
+                        let is_current = skill_id == current_id;
+                        let unresolved = is_unresolved_skill_name(&raw_name);
+                        let display = display_skill_name(&display);
+                        // An unresolved placeholder already carries the id; do not repeat it.
+                        let label = match (unresolved, is_current) {
+                            (true, true) => format!("✓ {display}"),
+                            (true, false) => display,
+                            (false, true) => format!("✓ {display} · 0x{skill_id:08X}"),
+                            (false, false) => format!("{display} · 0x{skill_id:08X}"),
+                        };
+                        let variant = if index == highlighted {
+                            ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Ghost
+                        };
+                        ui_button(label, variant, ButtonSize::Sm, move || {
+                            apply_skill_choice(
+                                state,
+                                status_text,
+                                is_dirty,
+                                record_id,
+                                target,
+                                list_idx,
+                                entry_idx,
+                                skill_id,
+                            )
+                        })
+                    },
+                ),
+            );
             let note = truncated.then(|| {
                 limit_text
                     .replace("{shown}", &shown.to_string())

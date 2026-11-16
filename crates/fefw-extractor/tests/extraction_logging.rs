@@ -67,6 +67,179 @@ fn test_extraction_logs_skipped_and_failed_fields() {
         );
     }
     assert!(out.join("en").join("items.yml").exists());
+    assert!(!log.contains("missing_localized_names"));
+
+    fs::remove_dir_all(root).expect("clean up test RomFS");
+}
+
+#[test]
+fn test_native_item_table_sets_item_kind() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock before UNIX epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "fefw_extractor_item_table_{}_{}",
+        std::process::id(),
+        nonce
+    ));
+    let rom = root.join("romfs");
+    let msg_dir = rom.join("Msg").join("en");
+    let game_data_dir = rom.join("GameData");
+    let out = root.join("out");
+
+    fs::create_dir_all(&msg_dir).expect("create Msg/en");
+    fs::create_dir_all(&game_data_dir).expect("create GameData");
+    fs::create_dir_all(&out).expect("create output directory");
+
+    let mut item_table = vec![0; 8];
+    item_table.extend_from_slice(b"IID_IRON_SWORD\0");
+    item_table.push(0);
+    fs::write(game_data_dir.join("Item.bin"), item_table).expect("write Item.bin");
+    fs::write(game_data_dir.join("tables.bin"), b"IID_IRON_SWORD\0").expect("write GameData table");
+
+    let binary = std::env::var("CARGO_BIN_EXE_fefw-extractor")
+        .expect("cargo should expose the fefw-extractor binary path");
+    let output = Command::new(binary)
+        .arg("extract")
+        .arg("--rom")
+        .arg(&rom)
+        .arg("--out")
+        .arg(&out)
+        .arg("--lang")
+        .arg("en")
+        .arg("--format")
+        .arg("yaml")
+        .env("RUST_LOG", "fefw_extractor=info")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run fefw-extractor");
+
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "extractor failed:\n{log}");
+    let yaml = fs::read_to_string(out.join("en").join("items.yml")).expect("read items.yml");
+    assert!(
+        yaml.contains("kind: Sword"),
+        "native item kind missing from export:\n{yaml}"
+    );
+
+    fs::remove_dir_all(root).expect("clean up test RomFS");
+}
+
+#[test]
+fn test_fatal_language_filter_failure_exits_nonzero() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock before UNIX epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "fefw_extractor_missing_lang_{}_{}",
+        std::process::id(),
+        nonce
+    ));
+    let rom = root.join("romfs");
+    let out = root.join("out");
+    fs::create_dir_all(rom.join("Msg").join("en")).expect("create Msg/en");
+    fs::create_dir_all(rom.join("GameData")).expect("create GameData");
+    fs::create_dir_all(&out).expect("create output directory");
+
+    let binary = std::env::var("CARGO_BIN_EXE_fefw-extractor")
+        .expect("cargo should expose the fefw-extractor binary path");
+    let output = Command::new(binary)
+        .arg("extract")
+        .arg("--rom")
+        .arg(&rom)
+        .arg("--out")
+        .arg(&out)
+        .arg("--lang")
+        .arg("de")
+        .arg("--format")
+        .arg("yaml")
+        .env("RUST_LOG", "fefw_extractor=info")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run fefw-extractor");
+
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "extractor unexpectedly succeeded");
+    assert_eq!(output.status.code(), Some(1), "fatal exit status:\n{log}");
+    assert!(
+        log.contains("language_not_found"),
+        "missing fatal log:\n{log}"
+    );
+    assert!(
+        log.contains("extraction field failed"),
+        "missing error-level fatal diagnostic:\n{log}"
+    );
+    assert!(
+        !log.contains("extraction_aborted"),
+        "duplicate fatal log emitted:\n{log}"
+    );
+    assert!(!out.join("en").exists());
+
+    fs::remove_dir_all(root).expect("clean up test RomFS");
+}
+
+#[test]
+fn test_reserved_common_language_does_not_write_common_data() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock before UNIX epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "fefw_extractor_common_lang_{}_{}",
+        std::process::id(),
+        nonce
+    ));
+    let rom = root.join("romfs");
+    let out = root.join("out");
+    fs::create_dir_all(rom.join("Msg").join("common")).expect("create Msg/common");
+    fs::create_dir_all(rom.join("GameData")).expect("create GameData");
+    fs::create_dir_all(out.join("common")).expect("create reserved output directory");
+    fs::write(out.join("common").join("common.rkyv"), b"tracked").expect("write common.rkyv");
+
+    let binary = std::env::var("CARGO_BIN_EXE_fefw-extractor")
+        .expect("cargo should expose the fefw-extractor binary path");
+    let output = Command::new(binary)
+        .arg("extract")
+        .arg("--rom")
+        .arg(&rom)
+        .arg("--out")
+        .arg(&out)
+        .arg("--lang")
+        .arg("common")
+        .arg("--format")
+        .arg("yaml")
+        .env("RUST_LOG", "fefw_extractor=info")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run fefw-extractor");
+
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "extractor unexpectedly succeeded");
+    assert_eq!(output.status.code(), Some(1), "fatal exit status:\n{log}");
+    assert!(
+        log.contains("unsafe_language_code"),
+        "missing guard:\n{log}"
+    );
+    assert_eq!(
+        fs::read_dir(out.join("common"))
+            .expect("read common directory")
+            .count(),
+        1
+    );
 
     fs::remove_dir_all(root).expect("clean up test RomFS");
 }

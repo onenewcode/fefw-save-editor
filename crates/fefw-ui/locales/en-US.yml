@@ -131,6 +131,7 @@ status:
   save_failed: "The save could not be completed."
   pending_discarded: "Pending changes were discarded."
   discard_failed: "The changes could not be discarded."
+  discard_duplicate_identity: "Cannot restore this record: its character identity is already present in the working save."
   command_succeeded: "The change was applied."
   command_failed: "The change could not be applied."
   open_failed: "The save folder could not be opened."

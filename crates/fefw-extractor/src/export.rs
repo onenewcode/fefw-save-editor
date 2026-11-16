@@ -10,11 +10,11 @@ use fefw_assets::catalog::{
     ItemDisplayInfo, ItemKind, JobDisplayInfo, LanguageCatalogArchive, SkillDisplayInfo,
     SupportPairArchiveEntry, UnitDisplayInfo,
 };
-use fefw_core::Result;
+use fefw_core::{Result, SaveError};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info};
 
-use crate::diagnostics::{ExtractionReport, preview};
+use crate::diagnostics::{ExtractionReport, is_safe_path_component, preview};
 
 const STAGE: &str = "export";
 
@@ -98,6 +98,15 @@ impl DualCatalogExporter {
         format: ExportFormat,
         report: &mut ExtractionReport,
     ) -> Result<()> {
+        if !is_safe_path_component(lang) {
+            report.fatal(
+                STAGE,
+                "unsafe_language_code",
+                "aborting language export",
+                format!("language={lang}"),
+            );
+            return Err(SaveError::Corrupted("unsafe language code".to_string()));
+        }
         let lang_dir = out_root.as_ref().join(lang);
         fs::create_dir_all(&lang_dir).map_err(|error| {
             report.fatal(
@@ -757,6 +766,55 @@ mod tests {
         .expect("invalid hash should be recoverable");
         assert_eq!(report.count_for(STAGE, "invalid_hash"), 1);
         assert_eq!(report.count_for(STAGE, "empty_support_chars"), 0);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_unsafe_language_code_does_not_escape_output_root() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "fefw_export_unsafe_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock before UNIX epoch")
+                .as_nanos()
+        ));
+        let out_root = temp_dir.join("out");
+        let empty = BTreeMap::<String, LocalizedEntity>::new();
+        let empty_support_chars = BTreeMap::new();
+        let bundle = LanguageCatalogBundle {
+            items: &empty,
+            jobs: &empty,
+            skills: &empty,
+            units: &empty,
+            flags: &empty,
+            support_chars: &empty_support_chars,
+        };
+        let mut report = ExtractionReport::default();
+        let result = DualCatalogExporter::export_language_bundle(
+            &out_root,
+            "../escaped",
+            &bundle,
+            ExportFormat::Yaml,
+            &mut report,
+        );
+        assert!(result.is_err());
+        assert_eq!(report.count_for(STAGE, "unsafe_language_code"), 1);
+        assert!(!temp_dir.join("escaped").exists());
+        assert!(!out_root.exists());
+
+        let mut report = ExtractionReport::default();
+        let result = DualCatalogExporter::export_language_bundle(
+            &out_root,
+            "common",
+            &bundle,
+            ExportFormat::Yaml,
+            &mut report,
+        );
+        assert!(result.is_err());
+        assert_eq!(report.count_for(STAGE, "unsafe_language_code"), 1);
+        assert!(!out_root.exists());
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

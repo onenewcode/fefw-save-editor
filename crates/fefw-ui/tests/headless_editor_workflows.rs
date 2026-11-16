@@ -294,6 +294,14 @@ fn skill_entry_edit_replaces_one_stored_id_and_persists() -> Result<(), String> 
             .matches("role:button >> text:/Skill 0x/")?,
         "the blank picker must not be flooded with id placeholders"
     );
+    assert!(
+        !headless.screen().matches("role:button >> text:/^ · 0x/")?,
+        "nameless catalog rows must not render as a bare id suffix"
+    );
+    assert!(
+        !headless.screen().matches("role:button >> text:/^\\[/")?,
+        "tooltip/description fragments must not appear as skill names"
+    );
 
     // Hex search accepts the same 0x/uppercase spelling the rows display.
     headless.type_text("label:Search skill name or id", "0x0046307E")?;
@@ -363,6 +371,34 @@ fn skill_entry_edit_replaces_one_stored_id_and_persists() -> Result<(), String> 
         unit.skill_lists.get(1),
         Some(&vec![0x1C38_6B31u32, 0x30B2_CCB8, 0x2564_4F52]),
         "editing one entry changed a neighbouring list"
+    );
+    Ok(())
+}
+
+#[test]
+fn skill_picker_supports_keyboard_selection_and_escape() -> Result<(), String> {
+    let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+    let mut headless = start_headless();
+
+    headless.wait_for("Combat arts & skills")?;
+    headless.press("role:button[Change…] >> nth=0")?;
+    headless.wait_for("Search skill name or id")?;
+    headless.type_text("label:Search skill name or id", "Battle")?;
+    headless.wait_for("role:button >> text:/Battle Blow/ >> nth=0")?;
+
+    // Down moves the highlight, Return applies it without moving focus out of the search field.
+    headless.press_key("down")?;
+    headless.press_key("return")?;
+    headless.wait_for("text:/Skill entry updated/")?;
+    headless.wait_for("Unsaved Changes")?;
+
+    // Escape closes the picker without changing another entry.
+    headless.press("role:button[Change…] >> nth=0")?;
+    headless.wait_for("Search skill name or id")?;
+    headless.press_key("escape")?;
+    assert!(
+        !headless.screen().matches("label:Search skill name or id")?,
+        "Escape must close the inline picker"
     );
     Ok(())
 }

@@ -1,6 +1,6 @@
-# fefw-extractor: Nintendo Switch RomFS Game Asset Extractor and YAML Generator
+# fefw-extractor: Nintendo Switch RomFS Game Asset Extractor and Catalog Generator
 
-`fefw-extractor` is a high-performance CLI utility designed for *Fire Emblem: Fortune's Weave* and Nintendo Switch RomFS asset parsing and metadata extraction. It inspects dumped Switch game directories, decodes localized binary text (`MSBT` / `Zstandard`) alongside data tables, and emits decoupled, language-partitioned YAML data catalogs.
+`fefw-extractor` is a high-performance CLI utility designed for *Fire Emblem: Fortune's Weave* and Nintendo Switch RomFS asset parsing and metadata extraction. It inspects dumped Switch game directories, decodes localized binary text (`MSBT` / `Zstandard`) alongside data tables, and emits decoupled, language-partitioned `catalog.rkyv` archives with optional YAML inspection catalogs.
 
 ---
 
@@ -12,8 +12,8 @@
 2. **1:1 Native Engine Alignment**:
    - Strictly follows Nintendo Switch MSBT binary specifications and the runtime entity ID hash (low 32 bits of FNV-1 64), ensuring generated keys match the IDs stored in save files.
 3. **Strict Language Decoupling**:
-   - Extracted datasets are organized into language-specific folders (e.g., `data/en/`, `data/ja/`, `data/zh-CN/`).
-   - Language-free relationship topology is tracked as `data/common/support_topology.yml` and compiled into `data/common/common.rkyv` by the `common` subcommand; `extract` writes only the language bundles.
+   - Extracted datasets are organized into language-specific folders (e.g., `data/en/`, `data/ja/`, `data/zh/`).
+   - Language-free relationship topology (`data/common/`) is maintained as tracked catalog data: `data/common/support_topology.yml` is the tracked source of truth, and the `common` subcommand compiles it into `data/common/common.rkyv`; `extract` writes only the language bundles.
 
 ---
 
@@ -48,25 +48,25 @@ A standard unpacked Nintendo Switch RomFS tree is structured as follows:
 
 ### 1. MSBT (Message Binary Text) Parser (`msbt.rs`)
 
-MSBT is Nintendo's standard structured localization format. `fefw-extractor` provides a pure Rust, zero-copy/streaming parser:
+MSBT is Nintendo's standard structured localization format. `fefw-extractor` provides a pure Rust bounded parser:
 
 ```mermaid
 flowchart LR
     A["*.msbt.zst"] -->|"Zstandard Decompression"| B["MSBT Binary Stream"]
-    B --> C["MsgStrt2 Header Verification"]
+    B --> C["MSBT Header Verification"]
     C --> D["LBL1 Label Hash Table"]
     C --> E["TXT2 Text String Pool"]
     D & E -->|"Map Label to Text"| F["Label -> LocalizedString Map"]
 ```
 
-- **Header (`MsgStrt2`)**:
-  - Magic validation: First 8 bytes must be ASCII `MsgStrt2`.
-  - Byte order inspection: Checks offsets `0x0C..0x0E`. `0xFF 0xFE` indicates Little-Endian (Nintendo Switch standard). Supports both UTF-16LE wide characters and UTF-8 variable-length encodings.
+- **Header**:
+  - Magic validation: First 8 bytes must be ASCII `MsgStdBn` or `MsgStrt2`.
+  - Encoding detection: Header flags select UTF-16LE wide characters or UTF-8 variable-length encodings.
 - **LBL1 Section (Label Hash Table)**:
-  - Parses slot count and hash bucket entries.
-  - Traverses collision chains to extract Label lengths, identifiers (e.g., `MID_IRON_SWORD`, `PID_Byleth`, `JID_Swordmaster`), and corresponding TXT2 string indices.
+  - Parses the bucket count and bucket entries.
+  - Reads label lengths, identifiers (e.g., `MID_IRON_SWORD`, `PID_Byleth`, `JID_Swordmaster`), and corresponding TXT2 string indices.
 - **TXT2 Section (String Pool)**:
-  - Maintains string offset arrays where each offset addresses a null-terminated string.
+  - Reads string offsets for null-terminated UTF-8 or UTF-16LE strings.
 - **Control Code Sanitization (Escape Sequences)**:
   - Nintendo MSBT embeds inline escape control tags starting with `0x0E` (followed by group ID, type ID, parameter length, and payload bytes) for color formatting, runtime variable substitution, and furigana/ruby text. The parser cleanses and strips `0x0E` control sequences, producing clean, human-readable text.
 
@@ -78,7 +78,7 @@ The extractor inspects all subdirectories within `Msg/` and normalizes Nintendo 
 | :--- | :--- | :--- |
 | `JPja` / `ja` | `ja` | Japanese (日本語) |
 | `USen` / `EUen` / `en` | `en` | English |
-| `CNzh` / `zh-CN` | `zh-CN` | Simplified Chinese (简体中文) |
+| `CNzh` / `zh-CN` / `zh` | `zh` | Simplified Chinese (简体中文) |
 | `TWzh` / `zh-TW` | `zh-TW` | Traditional Chinese (繁體中文) |
 | `FRfr` / `fr` | `fr` | French (Français) |
 | `GEde` / `de` | `de` | German (Deutsch) |
@@ -109,8 +109,9 @@ $$H = \text{low32}(\text{FNV-1}_{64}(\text{Identifier}))$$
 Extracted assets are organized into a strict, decoupled directory structure:
 
 ```text
-crates/fefw-core/data/
+crates/fefw-assets/data/
 ├── en/                     # English localized catalogs
+│   ├── catalog.rkyv        # Runtime zero-copy archive
 │   ├── items.yml           # Item / weapon dictionary
 │   ├── jobs.yml            # Class / job dictionary
 │   ├── skills.yml          # Skill dictionary
@@ -118,6 +119,7 @@ crates/fefw-core/data/
 │   ├── flags.yml           # Global save flags dictionary
 │   └── supports.yml        # Localized character names (only if present in MSBT)
 ├── ja/                     # Japanese localized catalogs
+│   ├── catalog.rkyv
 │   ├── items.yml
 │   ├── jobs.yml
 │   ├── skills.yml
@@ -147,15 +149,15 @@ cac4f645:
 Inspects an unpacked RomFS dump directory containing `Msg/` and `GameData/`:
 
 ```bash
-# Automatically discover all languages and output YAML to data directory
-cargo run -p fefw-extractor -- extract --rom /path/to/extracted/romfs --out crates/fefw-core/data
+# Automatically discover all languages and write catalog.rkyv archives
+cargo run -p fefw-extractor -- extract --rom /path/to/extracted/romfs --out crates/fefw-assets/data
 ```
 
 **Execution Pipeline**:
-1. Recursively enumerates language directories under `Msg/`.
-2. Decompresses (`zstd`) and parses all `*.msbt` binary message archives.
-3. Extracts identifiers from `GameData/` and computes runtime entity ID hashes.
-4. Serializes one YAML bundle per discovered language into `data/<lang>/`. `data/common/` is not regenerated by this command.
+1. Enumerates language directories under `Msg/`.
+2. Decompresses (`zstd`) and parses `*.msbt` and `*.msbt.zst` message archives.
+3. Scans top-level `GameData/*.bin` files for identifiers and computes runtime entity ID hashes; `GameData/Item.bin` supplies native item kinds when present.
+4. Serializes one runtime archive and, with `--format yaml` or `--format all`, one YAML bundle per discovered language into `data/<lang>/`. `data/common/` is not regenerated by this command.
 
 **Common topology**:
 
@@ -183,4 +185,4 @@ RUST_LOG=fefw_extractor=debug cargo run -p fefw-extractor -- extract --rom /path
 The final `extraction diagnostics summary` reports total `ignored`, `failed`, and `fallback`
 counts. Each `extraction diagnostic count` is keyed by `stage` and `reason`; each
 `extraction diagnostic example` includes the chosen `action` and a concrete `detail`. Fatal export
-errors produce an `error` diagnostic before the command exits.
+errors produce an `error` diagnostic before the command exits with a nonzero status.

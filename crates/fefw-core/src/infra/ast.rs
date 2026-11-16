@@ -241,17 +241,12 @@ impl SaveTree {
 
     /// Find innermost enclosing node for range `[from..to]`.
     pub fn innermost(&self, from: usize, to: usize) -> Option<usize> {
-        let mut best: Option<usize> = None;
-        for (i, n) in self.nodes.iter().enumerate() {
-            if n.start < from && to <= n.end {
-                match best {
-                    None => best = Some(i),
-                    Some(b) if n.start >= self.nodes[b].start => best = Some(i),
-                    _ => {}
-                }
-            }
-        }
-        best
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.start < from && to <= n.end)
+            .max_by_key(|(_, n)| n.start)
+            .map(|(i, _)| i)
     }
 
     /// Check if `node` is ancestor or self of `of`.
@@ -274,7 +269,10 @@ impl SaveTree {
     }
 
     fn crosses_unit(&self, start: usize, end: usize) -> bool {
-        let i = match self.u_starts.binary_search(&(start + 1)) {
+        let Some(start_plus_one) = start.checked_add(1) else {
+            return false;
+        };
+        let i = match self.u_starts.binary_search(&start_plus_one) {
             Ok(idx) => idx,
             Err(idx) => idx,
         };
@@ -307,11 +305,15 @@ impl SaveTree {
             Some(b) => b,
             None => return false,
         };
-        if !(1..64).contains(&cnt) || base <= at || (base & 3) != 0 || base + 8 * cnt > limit {
+        let Some(member_end) = base.checked_add(8 * cnt) else {
+            return false;
+        };
+        if !(1..64).contains(&cnt) || base <= at || (base & 3) != 0 || member_end > limit {
             return false;
         }
         for i in 0..cnt {
-            let m = read_u32_le(&payload[base + 8 * i + 4..base + 8 * i + 8]);
+            let entry_at = base + 8 * i;
+            let m = read_u32_le(&payload[entry_at + 4..entry_at + 8]);
             let t = match decode_ptr_usize(m) {
                 Some(p) => p,
                 None => return false,
@@ -366,21 +368,30 @@ impl SaveTree {
     }
 
     fn walk_unit(&mut self, payload: &[u8], at: usize, end: usize, index: usize) {
-        let p = read_u32_le(&payload[at + 72..at + 76]);
+        let Some(section_at) = at.checked_add(72) else {
+            return;
+        };
+        if section_at.checked_add(4).is_none_or(|stop| stop > end) {
+            return;
+        }
+        let p = read_u32_le(&payload[section_at..section_at + 4]);
         let q = match decode_ptr_usize(p) {
             Some(v) => v,
             None => return,
         };
+        if q < section_at || q + 8 > end {
+            return;
+        }
 
         self.nodes.push(Node {
-            start: at + 72,
+            start: section_at,
             end: q,
             is_struct: false,
             parent: index as isize,
             leaf: true,
         });
         self.refs.push(Ref {
-            at: at + 72,
+            at: section_at,
             target: q,
             is_end: true,
             owner: self.nodes.len() - 1,
@@ -440,7 +451,13 @@ impl SaveTree {
         if (v >> 24) != 0 {
             let cnt = (v >> 24) as usize;
             let base = match decode_ptr_usize(v) {
-                Some(b) if b + 8 * cnt <= limit && b >= at + 4 => b,
+                Some(b)
+                    if b >= at + 4
+                        && b.checked_add(8 * cnt)
+                            .is_some_and(|member_end| member_end <= limit) =>
+                {
+                    b
+                }
                 _ => {
                     return Err(SaveError::Corrupted(format!("Bad struct at 0x{:X}", at)));
                 }
@@ -537,7 +554,7 @@ impl SaveTree {
 }
 
 pub fn is_unit(p: &[u8], at: usize, end: usize) -> bool {
-    if end.saturating_sub(at) < 84 {
+    if end.saturating_sub(at) < 84 || at + 76 > end {
         return false;
     }
     if read_u16_le(&p[at + 4..at + 6]) != 36 {
@@ -550,7 +567,7 @@ pub fn is_unit(p: &[u8], at: usize, end: usize) -> bool {
     };
     (v >> 24) == 0
         && q > at + 76
-        && q + 8 <= end
+        && q.checked_add(8).is_some_and(|stop| stop <= end)
         && (q & 3) == 0
         && read_u32_le(&p[q..q + 4]) == 0xFFFF_FFFF
 }
@@ -586,7 +603,7 @@ pub fn is_convoy(p: &[u8], at: usize, end: usize) -> bool {
 }
 
 pub fn is_embedded(p: &[u8], at: usize, end: usize) -> bool {
-    if at + 12 <= end {
+    if at.checked_add(12).is_some_and(|stop| stop <= end) {
         let v = read_u32_le(&p[at + 4..at + 8]);
         if v != crate::infra::container::MAGIC {
             return read_u32_le(&p[at + 8..at + 12]) == crate::infra::container::MAGIC;
@@ -703,5 +720,20 @@ mod tests {
             }
             let _ = SaveTree::read(&payload);
         }
+    }
+
+    #[test]
+    fn test_tree_helpers_reject_overflowing_offsets() {
+        let tree = SaveTree {
+            nodes: vec![],
+            refs: vec![],
+            u_starts: vec![usize::MAX],
+            u_ends: vec![usize::MAX],
+        };
+        assert!(!tree.crosses_unit(usize::MAX, usize::MAX));
+
+        let mut payload = vec![0u8; 84];
+        write_u32_le(&mut payload[0..4], u32::MAX);
+        assert!(!is_embedded(&payload, usize::MAX, usize::MAX));
     }
 }

@@ -7,6 +7,10 @@ edition = "2024"
 name = "fefw-editor"
 path = "src/main.rs"
 
+[lib]
+name = "fefw_cli"
+path = "src/lib.rs"
+
 [dependencies]
 fefw-core = { workspace = true }
 fefw-assets = { workspace = true }

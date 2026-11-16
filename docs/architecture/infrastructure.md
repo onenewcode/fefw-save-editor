@@ -147,11 +147,12 @@ sequenceDiagram
 
 Persistence uses temporary files, rename, one-time backups, and snapshot APIs:
 
-- **Atomic swap (`save_atomic`)**: Saves are written to `<path>.tmp` with `fs::write`,
-  followed by `fs::rename` over the target path. The helpers remove the temporary file
-  when writing or renaming reports an error. They do not call `File::sync_all` or sync
-  the containing directory, so the implementation does not establish power-loss
-  durability. Rename atomicity also follows the target platform and filesystem.
+- **Atomic swap (`save_atomic`)**: Saves are written to a unique sibling temporary file
+  `<path>.<pid>.<sequence>.tmp` reserved with `create_new`, flushed, then renamed over the
+  target path. The helpers remove the temporary file when writing or renaming reports an
+  error. They do not call `File::sync_all` or sync the containing directory, so the
+  implementation does not establish power-loss durability. Rename atomicity also follows
+  the target platform and filesystem.
 - **Virgin backup (`.bak`)**: Before writing an existing target, `backup_once` copies it
   only when the resolved backup path does not already exist. `FEFW_BACKUP_DIR` selects an
   external directory when it can be created; otherwise the target's parent is used. The
@@ -164,8 +165,9 @@ Persistence uses temporary files, rename, one-time backups, and snapshot APIs:
   timestamped slot copies and companion JSON metadata under an external `snapshots/`
   directory or an adjacent `_snapshots/` directory. Snapshot listing filters by slot
   filename; a shared external directory does not isolate equal filenames from different
-  save folders. These are file-level APIs, not a directory-wide version history UI.
-- **Shared persistence helpers**: `save_atomic` and snapshot restoration share the exact same `.tmp` + rename and one-time `.bak` helpers in `snapshot.rs`.
+  save folders. Unreadable or invalid metadata entries are skipped while valid snapshots
+  remain available. These are file-level APIs, not a directory-wide version history UI.
+- **Shared persistence helpers**: `save_atomic` and snapshot restoration share the exact same unique temporary file + rename and one-time `.bak` helpers in `snapshot.rs`.
 - **Embedded sub-save healing**: Deepest-first recursive scan detects embedded chapter-start saves (magic `0xCDEFBCDD`, type marker `1`) and recalculates FNV-1 32 checksums over `payload[at + 32 .. at + 32 + size]` on every serialization.
 
 ---

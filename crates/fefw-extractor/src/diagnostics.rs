@@ -43,6 +43,7 @@ pub(crate) struct ExtractionReport {
     ignored: u64,
     failed: u64,
     fallback: u64,
+    fatal_reported: bool,
 }
 
 impl ExtractionReport {
@@ -164,7 +165,12 @@ impl ExtractionReport {
         detail: impl Into<String>,
     ) {
         self.failed += 1;
+        self.fatal_reported = true;
         self.record(Severity::Error, stage, reason, action, 1, detail.into());
+    }
+
+    pub(crate) fn has_fatal(&self) -> bool {
+        self.fatal_reported
     }
 
     pub(crate) fn log_summary(&self) {
@@ -175,12 +181,21 @@ impl ExtractionReport {
             "extraction diagnostics summary"
         );
         if self.failed > 0 || self.fallback > 0 {
-            warn!(
-                ignored = self.ignored,
-                failed = self.failed,
-                fallback = self.fallback,
-                "extraction completed with degraded fields; inspect diagnostic counts and examples"
-            );
+            if self.fatal_reported {
+                warn!(
+                    ignored = self.ignored,
+                    failed = self.failed,
+                    fallback = self.fallback,
+                    "extraction aborted with fatal diagnostics; inspect diagnostic counts and examples"
+                );
+            } else {
+                warn!(
+                    ignored = self.ignored,
+                    failed = self.failed,
+                    fallback = self.fallback,
+                    "extraction completed with degraded fields; inspect diagnostic counts and examples"
+                );
+            }
         }
 
         for ((severity, stage, reason), count) in &self.counts {
@@ -240,19 +255,6 @@ impl ExtractionReport {
         detail: String,
     ) {
         *self.counts.entry((severity, stage, reason)).or_default() += occurrences;
-        let key = (severity, stage, reason);
-        let samples = self.samples.entry(key).or_default();
-        if samples.len() < SAMPLE_LIMIT {
-            samples.push(DiagnosticSample {
-                severity,
-                stage,
-                reason,
-                action,
-                occurrences,
-                detail: detail.clone(),
-            });
-        }
-
         match severity {
             Severity::Trace => trace!(
                 stage,
@@ -287,6 +289,19 @@ impl ExtractionReport {
                 "extraction field failed"
             ),
         }
+
+        let key = (severity, stage, reason);
+        let samples = self.samples.entry(key).or_default();
+        if samples.len() < SAMPLE_LIMIT {
+            samples.push(DiagnosticSample {
+                severity,
+                stage,
+                reason,
+                action,
+                occurrences,
+                detail,
+            });
+        }
     }
 }
 
@@ -302,6 +317,18 @@ pub(crate) fn sample_debug<T: Debug>(values: &[T]) -> String {
     format!("{:?}", values.iter().take(4).collect::<Vec<_>>())
 }
 
+pub(crate) fn is_safe_path_component(value: &str) -> bool {
+    !value.is_empty()
+        && !value.eq_ignore_ascii_case("common")
+        && !value.contains('/')
+        && !value.contains('\\')
+        && matches!(
+            std::path::Path::new(value).components().next(),
+            Some(std::path::Component::Normal(_))
+        )
+        && std::path::Path::new(value).components().count() == 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +340,7 @@ mod tests {
         report.ignored_many("stage", "bulk", "skipped", 3, "three entries");
         report.failed("stage", "failed", "skipped", "bad field");
         report.fallback("stage", "fallback", "used default", "default value");
+        assert!(!report.has_fatal());
         report.fatal("stage", "fatal", "aborted", "fatal error");
 
         assert_eq!(report.ignored_count(), 4);
@@ -321,6 +349,7 @@ mod tests {
         assert_eq!(report.count_for("stage", "ignored"), 1);
         assert_eq!(report.count_for("stage", "bulk"), 3);
         assert_eq!(report.count_for("stage", "fatal"), 1);
+        assert!(report.has_fatal());
         assert_eq!(report.samples.len(), 5);
         assert_eq!(report.samples.values().map(Vec::len).sum::<usize>(), 5);
     }
@@ -348,5 +377,17 @@ mod tests {
         let value = "あ".repeat(100);
         assert!(preview(&value).ends_with('…'));
         assert!(preview("short").eq("short"));
+    }
+
+    #[test]
+    fn test_safe_path_component_rejects_traversal() {
+        assert!(is_safe_path_component("zh-TW"));
+        assert!(!is_safe_path_component(""));
+        assert!(!is_safe_path_component("common"));
+        assert!(!is_safe_path_component("COMMON"));
+        assert!(!is_safe_path_component("."));
+        assert!(!is_safe_path_component(".."));
+        assert!(!is_safe_path_component("../escaped"));
+        assert!(!is_safe_path_component("nested/pack"));
     }
 }

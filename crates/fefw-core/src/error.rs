@@ -46,3 +46,25 @@ pub enum SaveError {
 }
 
 pub type Result<T> = std::result::Result<T, SaveError>;
+
+pub(crate) fn json_error(context: impl std::fmt::Display, error: serde_json::Error) -> SaveError {
+    SaveError::Corrupted(format!("{context}: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_json_error_preserves_context_and_message() {
+        let error = serde_json::from_str::<u32>("not json")
+            .map_err(|source| json_error("JSON parse", source))
+            .expect_err("invalid JSON");
+        assert!(matches!(error, SaveError::Corrupted(_)));
+        assert!(
+            error
+                .to_string()
+                .starts_with("Corrupted structure: JSON parse: ")
+        );
+    }
+}

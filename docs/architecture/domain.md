@@ -8,7 +8,7 @@ and exposes typed accessors that locate and parse child aggregates on demand:
 | `UnitAggregate` | One unit record: 9 gained stats (s16: HP, Str, Mag, Dex, Spd, Lck, Def, Res, Cha), level/exp (u16 cumulative EXP), HP, person/class ids, weapon masteries, class list, carried items, skill lists | level 1..99; items tagged `0x41` (5B) / `0x61` (13B); skills tagged `0x43` |
 | `ConvoyAggregate` | Transporter warehouse | fixed 1,329 slots; empty = 2B, occupied = 7B/15B; salvage/repair locates damaged nodes and restores alignment |
 | `SupportMatrixAggregate` | Support point pairs + conversation flags | 12-byte entries; points 0..3200; `extra` word preserved |
-| `FlagRegistryAggregate` | `GameUserData` flag maps | narrow 5B (`hash,u8`) vs wide 9B (`hash,0xFF,i32`); promotion triggers a splice |
+| `FlagRegistryAggregate` | `GameUserData` flag maps | narrow 5B (`hash,u8`) vs wide 9B (`hash,0xFF,i32`); width transitions, additions, and removals are spliced through `SaveFile` and re-parsed |
 | `EconomyAggregate` | Gold, renown, karma shards | tag 23 at `node.start + 4`; gold @ body + 6, renown @ body + 10, karma @ body + 15 within `GameUserData` body |
 | `RidePool` / `LegionPool` | Mount / battalion storage | 200 rides, 300 legions; unused slots padded with 0x00 single-byte markers |
 | `UnitPreset` | Serializable unit build templates | JSON import/export; god-mode / base-reset templates |
@@ -20,9 +20,13 @@ specification.
 
 `SaveFile::set_gold`, `set_currencies`, and `set_settings` are the shared fixed-width
 mutation entry points. Application commands and batch synchronization reuse them, so
-block lookup, bounds, and missing-block errors stay in one place.
+block lookup, bounds, and missing-block errors stay in one place. Preset and snapshot
+metadata failures are reported as `SaveError::Corrupted` with JSON context, leaving the
+public error enum unchanged. `SaveFile::set_flag` rewrites the containing map when the value
+changes width, and `SaveFile::remove_flag` removes an entry from its containing map; both
+operations route through `splice`.
 
-`SaveFile::new_unit` synthesizes a fresh unit record from the documented layout (zeroed
+`SaveFile::copy_unit_from` is crate-internal and only used by discard's replace path; `new_unit` synthesizes a fresh unit record from the documented layout (zeroed
 inventory, arts, skills, masteries, and class history; level 1, 0 EXP, 20/20 HP) and rejects a
 Person ID that already exists in the file, because a save holds one record per character
 identity. There is no clone/copy entry point that duplicates a character: `CloneUnit`,

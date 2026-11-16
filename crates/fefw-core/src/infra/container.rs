@@ -26,6 +26,7 @@ pub const HDR_FNV_START: usize = 0x1F;
 pub const HDR_FNV_LEN: usize = 0xE0;
 pub const MIN_CONTAINER_SIZE: usize = 0x124;
 pub const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+const HDR_FNV_END_MAX: usize = 0x100;
 
 /// In-memory representation of a save container.
 #[derive(Clone)]
@@ -107,17 +108,9 @@ impl SaveContainer {
         if self.raw.len() < HDR_FNV_START + 4 {
             return false;
         }
-        let window_raw = read_u32_le(&self.raw[4..8]) as usize;
-        let window = if window_raw == 0 {
-            HDR_FNV_LEN
-        } else {
-            window_raw
-        };
-
-        let end = HDR_FNV_START + window;
-        if self.raw.len() < end {
+        let Some(end) = header_hash_end(&self.raw) else {
             return false;
-        }
+        };
 
         let expected = read_u32_le(&self.raw[8..12]);
         let computed = fnv1a_32(&self.raw[HDR_FNV_START..end]);
@@ -213,14 +206,7 @@ impl SaveContainer {
         write_u32_le(&mut out[0x110..0x114], 3);
 
         // 6. Recalculate header FNV-1a32 window
-        let window_raw = read_u32_le(&out[4..8]) as usize;
-        let window = if window_raw == 0 {
-            HDR_FNV_LEN
-        } else {
-            window_raw
-        };
-        let end = HDR_FNV_START + window;
-        if out.len() >= end {
+        if let Some(end) = header_hash_end(&out) {
             let header_hash = fnv1a_32(&out[HDR_FNV_START..end]);
             write_u32_le(&mut out[8..12], header_hash);
         }
@@ -237,11 +223,13 @@ impl SaveContainer {
 
     /// Save to disk using an atomic swap strategy:
     /// 1. Preserves untouched original as `<path>.bak` if `.bak` does not exist.
-    /// 2. Writes new content to `<path>.tmp`.
-    /// 3. Flushes and atomically renames `<path>.tmp` to `<path>`.
+    /// 2. Writes new content to a unique sibling `<path>.<pid>.<sequence>.tmp`.
+    /// 3. Flushes and atomically renames the temporary file to `<path>`.
     pub fn save_atomic(&self, path: impl AsRef<Path>, level: i32) -> Result<()> {
         let target_path = path.as_ref();
         info!(target = %target_path.display(), level, "initiating atomic save to disk");
+
+        let bytes = self.to_bytes(level)?;
 
         // 1. Create virgin backup if not present
         let bak_path = crate::infra::snapshot::path_with_suffix(target_path, ".bak");
@@ -251,10 +239,7 @@ impl SaveContainer {
             info!(backup = %bak_path.display(), "preserved virgin .bak backup");
         }
 
-        // 2. Build bytes before touching the target's temporary file
-        let bytes = self.to_bytes(level)?;
-
-        // 3. Atomically write and rename the new container
+        // 2. Atomically write and rename the new container
         crate::infra::snapshot::atomic_write(target_path, &bytes)?;
 
         info!(target = %target_path.display(), bytes = bytes.len(), "atomic save completed successfully");
@@ -276,6 +261,20 @@ pub fn extract_loadscreen_settings_summary(payload: &[u8]) -> Option<(u8, u8)> {
 /// Locate Zstd magic frame header (0x28, 0xB5, 0x2F, 0xFD).
 pub fn find_zstd_magic(data: &[u8]) -> Option<usize> {
     data.windows(4).position(|window| window == ZSTD_MAGIC)
+}
+
+fn header_hash_end(raw: &[u8]) -> Option<usize> {
+    if raw.len() < 12 {
+        return None;
+    }
+    let window_raw = read_u32_le(&raw[4..8]) as usize;
+    let window = if window_raw == 0 {
+        HDR_FNV_LEN
+    } else {
+        window_raw
+    };
+    let end = HDR_FNV_START.checked_add(window)?;
+    (end <= HDR_FNV_END_MAX && end <= raw.len()).then_some(end)
 }
 
 /// Returns true when the payload contains an embedded sub-save magic.
@@ -312,14 +311,20 @@ pub fn fix_embedded_hashes(payload: &mut [u8]) {
     );
 
     for at in spots {
-        if at + 16 > payload.len() {
+        if at.checked_add(16).is_none_or(|end| end > payload.len()) {
             continue;
         }
         let size = read_u32_le(&payload[at + 4..at + 8]) as usize;
         let version = read_u32_le(&payload[at + 12..at + 16]);
 
-        if version == 1 && at + 32 + size <= payload.len() {
-            let hash = fnv1_32(&payload[at + 32..at + 32 + size]);
+        let Some(body_start) = at.checked_add(32) else {
+            continue;
+        };
+        let Some(body_end) = body_start.checked_add(size) else {
+            continue;
+        };
+        if version == 1 && body_end <= payload.len() {
+            let hash = fnv1_32(&payload[body_start..body_end]);
             trace!(
                 offset = at,
                 size,
@@ -448,5 +453,29 @@ mod tests {
 
         let reparsed = SaveContainer::from_bytes(reencoded, None).expect("reparse");
         assert!(reparsed.header_ok()); // header checksum valid with updated 38, 39
+    }
+
+    #[test]
+    fn test_header_checksum_ignores_payload_bytes() {
+        let mut raw = create_synthetic_container(b"payload");
+        let window = u32::MAX;
+        write_u32_le(&mut raw[4..8], window);
+        let container = SaveContainer {
+            raw,
+            zstd_offset: MIN_CONTAINER_SIZE,
+            payload: Vec::new(),
+            path: None,
+        };
+        assert!(!container.header_ok());
+    }
+
+    #[test]
+    fn test_embedded_sub_save_with_overflowing_size_is_ignored() {
+        let mut payload = vec![0u8; 64];
+        write_u32_le(&mut payload[0..4], MAGIC);
+        write_u32_le(&mut payload[4..8], u32::MAX);
+        write_u32_le(&mut payload[12..16], 1);
+        fix_embedded_hashes(&mut payload);
+        assert_eq!(read_u32_le(&payload[8..12]), 0);
     }
 }

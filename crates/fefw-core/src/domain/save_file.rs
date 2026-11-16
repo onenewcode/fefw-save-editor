@@ -425,7 +425,10 @@ impl SaveFile {
             body.push(0);
         }
 
-        let owner = self.tree.node_at(start).unwrap_or(0);
+        let owner = self
+            .tree
+            .node_at(start)
+            .ok_or_else(|| SaveError::Corrupted("Convoy node not found in tree".to_string()))?;
         let result = splice_with_tree(
             &self.tree,
             &self.container.payload,
@@ -440,6 +443,10 @@ impl SaveFile {
     }
 
     fn update_payload_with_tree(&mut self, new_payload: Vec<u8>, tree: SaveTree) -> Result<()> {
+        self.update_payload_parts(new_payload, tree)
+    }
+
+    fn update_payload_parts(&mut self, new_payload: Vec<u8>, tree: SaveTree) -> Result<()> {
         let block_table = BlockTable::parse(&new_payload)?;
         self.container.payload = new_payload;
         self.block_table = block_table;
@@ -535,45 +542,76 @@ impl SaveFile {
             return Ok(());
         }
 
-        let existing_map = registry
-            .maps
-            .iter()
-            .position(|map| map.flags.iter().any(|flag| flag.hash == hash));
-        let map = registry
-            .maps
-            .get_mut(existing_map.unwrap_or(0))
-            .ok_or_else(|| SaveError::BlockNotFound("GameUserData flag maps".to_string()))?;
-        if let Some(flag) = map.flags.iter_mut().find(|flag| flag.hash == hash) {
-            flag.value = value;
-            flag.is_wide = true;
-        } else {
+        if let Some((map_index, flag_index)) = registry.find(hash) {
+            let target = &mut registry.maps[map_index].flags[flag_index];
+            target.value = value;
+            target.is_wide = !(0..=254).contains(&value);
+            self.splice_flag_map(&registry.maps[map_index])
+        } else if let Some(map) = registry.maps.first_mut() {
             map.add_flag(hash, value);
+            self.splice_flag_map(map)
+        } else {
+            Err(SaveError::BlockNotFound(
+                "GameUserData flag maps".to_string(),
+            ))
         }
-        self.rewrite_flag_map(map)
     }
 
     /// Replace one parsed flag map through aligned splice and structural read-back.
     pub(crate) fn rewrite_flag_map(&mut self, map: &super::flag_registry::FlagMap) -> Result<()> {
+        self.splice_flag_map(map)
+    }
+
+    /// Remove an existing flag from the save file's GameUserData block.
+    pub fn remove_flag(&mut self, hash: u32) -> Result<bool> {
+        let mut registry = self.flags();
+        let Some((map_index, flag_index)) = registry.find(hash) else {
+            return Ok(false);
+        };
+        registry.maps[map_index].flags.remove(flag_index);
+        self.splice_flag_map(&registry.maps[map_index])?;
+        Ok(true)
+    }
+
+    fn splice_flag_map(&mut self, map: &super::flag_registry::FlagMap) -> Result<()> {
         let mut body = map.serialize_body()?;
         while !body.len().is_multiple_of(4) {
             body.push(0);
         }
+
+        let header_end = map.start.checked_add(4).ok_or_else(|| {
+            SaveError::Corrupted("Flag map header offset overflows usize".to_string())
+        })?;
+        if header_end > self.container.payload.len() {
+            return Err(SaveError::PayloadTooShort(
+                self.container.payload.len(),
+                header_end,
+            ));
+        }
         let end_raw =
-            crate::infra::endian::read_u32_le(&self.container.payload[map.start..map.start + 4]);
-        let end = crate::infra::pointer::decode_ptr_usize(end_raw)
-            .ok_or_else(|| SaveError::Corrupted("invalid flag map pointer".to_string()))?;
+            crate::infra::endian::read_u32_le(&self.container.payload[map.start..header_end]);
+        let end = match crate::infra::pointer::decode_ptr_usize(end_raw) {
+            Some(e) if e >= header_end && e <= self.container.payload.len() => e,
+            _ => {
+                return Err(SaveError::Corrupted(
+                    "Invalid flag map end pointer".to_string(),
+                ));
+            }
+        };
+
         let owner = self
             .tree
             .node_at(map.start)
-            .ok_or_else(|| SaveError::Corrupted("flag map is not an AST node".to_string()))?;
-        let result = crate::infra::splice::splice_with_tree(
+            .ok_or_else(|| SaveError::Corrupted("Flag map node not found".to_string()))?;
+        let result = splice_with_tree(
             &self.tree,
             &self.container.payload,
             owner,
-            map.start + 4,
-            end - map.start - 4,
+            header_end,
+            end - header_end,
             &body,
         )?;
+
         self.update_payload_with_tree(result.payload, result.tree)
     }
 
@@ -581,7 +619,7 @@ impl SaveFile {
     ///
     /// If `replace_idx` is `Some(i)`, overwrites the unit at that index.
     /// Otherwise, appends the new unit to the end of the pool and increments the count.
-    pub fn copy_unit_from(
+    pub(crate) fn copy_unit_from(
         &mut self,
         src_file: &SaveFile,
         src_unit: &UnitAggregate,
@@ -1144,6 +1182,11 @@ mod tests {
         assert_eq!(new_unit.skill_lists.len(), 2);
         assert!(new_unit.skill_lists.iter().all(Vec::is_empty));
         let template_after = save.unit_at(0).expect("template unit after append");
+        assert_eq!(template_after.level, template_before.level);
+        assert_eq!(template_after.exp, template_before.exp);
+        assert_eq!(template_after.hp, template_before.hp);
+        assert_eq!(template_after.max_hp, template_before.max_hp);
+        assert_eq!(template_after.stats, template_before.stats);
         assert_eq!(template_after.masteries, template_before.masteries);
         assert_eq!(template_after.classes, template_before.classes);
         assert_eq!(template_after.items, template_before.items);
@@ -1193,5 +1236,16 @@ mod tests {
         assert_eq!(save.unit_count(), 1);
         assert_eq!(save.find_unit_index_by_pid(0x1111_2222).unwrap(), Some(0));
         assert_eq!(save.find_unit_index_by_pid(0x9999_9999).unwrap(), None);
+    }
+
+    #[test]
+    fn test_set_flag_without_game_user_data_fails_closed() {
+        let mut save = minimal_unit_save();
+        let map_start = 4;
+        write_u32_le(
+            &mut save.container.payload[map_start..map_start + 4],
+            encode_ptr(map_start + 3, 0),
+        );
+        assert!(save.set_flag(0xAAAA, 1).is_err());
     }
 }

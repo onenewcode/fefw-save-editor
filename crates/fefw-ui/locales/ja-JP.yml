@@ -131,6 +131,7 @@ status:
   save_failed: "保存を完了できませんでした。"
   pending_discarded: "未保存の変更を破棄しました。"
   discard_failed: "変更を破棄できませんでした。"
+  discard_duplicate_identity: "このレコードを復元できません。同じキャラクター識別子が作業中のセーブに既に存在します。"
   command_succeeded: "変更を適用しました。"
   command_failed: "変更を適用できませんでした。"
   open_failed: "セーブフォルダを開けませんでした。"

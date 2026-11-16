@@ -131,6 +131,7 @@ status:
   save_failed: "无法完成保存。"
   pending_discarded: "已放弃待保存变更。"
   discard_failed: "无法放弃这些变更。"
+  discard_duplicate_identity: "无法恢复该记录：其角色身份已存在于当前工作存档中。"
   command_succeeded: "修改已应用。"
   command_failed: "无法应用该修改。"
   open_failed: "无法打开存档文件夹。"

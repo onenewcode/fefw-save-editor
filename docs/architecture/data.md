@@ -38,22 +38,28 @@ flowchart LR
   stored in records). Restricting to native ids also makes the offered hash set identical in
   every shipped language. Both lists are sorted by localized name and re-derived per language
   load.
-- `CatalogResolver` validates each `rkyv` root once in `load_language` / `load_common`; query
+- `CatalogResolver` validates each `rkyv` root once in `load_language` / `load_common`, including
+  the strictly ascending, duplicate-free sort order required by binary-search queries; query
   methods then borrow the validated immutable archive without re-running validation. Display
-  lookups return borrowed views, and name helpers return `Cow<str>` so only fallback names allocate.
-  Support-pair topology is materialized into owned lookup tables at load time.
+  lookups return borrowed views, and name helpers return `Cow<str>` so only fallback names allocate. Support-pair
+  topology is materialized into owned lookup tables at load time. A failed load leaves the
+  previously loaded catalog intact.
 - Dynamic asset resolution is handled by `AssetLocator`: prioritizing `FEFW_DATA_DIR`
-  override, executable bundle resource paths (`Contents/Resources/data` or `./data`), and
-  workspace development directories. UI locale packs and i18n are owned separately by `fefw-ui`.
+  override, executable bundle resource paths (`Contents/Resources/data` or `./data`),
+  workspace development directories, and platform-standard data directories. An invalid
+  explicit override returns an I/O error with the configured path; UI locale packs and i18n
+  are owned separately by `fefw-ui`.
 
 ## Source files
 
 | Path | Contents |
 | :--- | :--- |
-| `crates/fefw-assets/src/catalog/resolver.rs` | `CatalogResolver` on-demand zero-copy `rkyv` binary catalog engine & `find_data_dir` discovery |
+| `crates/fefw-assets/src/catalog/resolver.rs` | `CatalogResolver` on-demand zero-copy `rkyv` binary catalog engine, `find_data_dir` discovery, and archive validation |
 | `crates/fefw-assets/src/catalog/common.rs` | language-free domain enums (`Discipline`, `MasteryGrade`, `SkillListSlot`, `ItemKind`, `FlagCategory`) and EXP thresholds |
 | `crates/fefw-assets/src/catalog/model.rs` | `rkyv`-archived display metadata models, `LanguageCatalogArchive`, and `CommonCatalogArchive` |
-| `crates/fefw-assets/src/locator.rs` | `AssetLocator` dynamic catalog data directory resolution (`resolve_data_dir`) |
+| `crates/fefw-assets/src/locator.rs` | `AssetLocator` data directory resolution with explicit override and ordered discovery |
+| `crates/fefw-assets/src/catalog/mod.rs` | catalog module exports |
+| `crates/fefw-assets/src/lib.rs` | crate-level catalog, enum, error, and locator exports |
 | `crates/fefw-assets/src/error.rs` | `AssetError` (`Io`, `CatalogNotFound`, `Corrupted`) |
 | `crates/fefw-assets/data/common/` | `support_topology.yml` (tracked language-free source) and `common.rkyv` (compiled zero-copy topology archive) |
 | `crates/fefw-assets/data/<lang>/` | `catalog.rkyv` (runtime zero-copy archive) and optional `*.yml` (inspection files) |

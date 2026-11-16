@@ -255,9 +255,15 @@ impl SetUnitMasteryCommand {
 impl Command for SetUnitMasteryCommand {
     fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
         let u = save.unit_at(self.unit_idx)?;
+        let Some(mastery) = u.masteries.get(self.entry_idx) else {
+            return Err(SaveError::Corrupted(format!(
+                "Mastery index {} exceeds unit mastery count {}",
+                self.entry_idx,
+                u.masteries.len()
+            )));
+        };
         if self.old_exp.is_none() {
-            let current = u.masteries.get(self.entry_idx).map(|m| m.exp).unwrap_or(0);
-            self.old_exp = Some(current);
+            self.old_exp = Some(mastery.exp);
         }
         u.write_mastery_exp_in_place(&mut save.container.payload, self.entry_idx, self.new_exp);
         Ok(())
@@ -266,6 +272,13 @@ impl Command for SetUnitMasteryCommand {
     fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
         if let Some(old) = self.old_exp {
             let u = save.unit_at(self.unit_idx)?;
+            if self.entry_idx >= u.masteries.len() {
+                return Err(SaveError::Corrupted(format!(
+                    "Mastery index {} exceeds unit mastery count {}",
+                    self.entry_idx,
+                    u.masteries.len()
+                )));
+            }
             u.write_mastery_exp_in_place(&mut save.container.payload, self.entry_idx, old);
         }
         Ok(())
@@ -539,11 +552,16 @@ impl Command for SetConvoySlotQtyCommand {
                 Some(c) => c,
                 None => return Err(SaveError::BlockNotFound("Transporter".to_string())),
             };
-            if self.slot_idx < convoy.slots.len() {
-                let mut slots = convoy.slots;
-                slots[self.slot_idx] = old.clone();
-                save.replace_convoy(&slots)?;
-            }
+            let mut slots = convoy.slots;
+            let slot_count = slots.len();
+            let slot = slots.get_mut(self.slot_idx).ok_or_else(|| {
+                SaveError::Corrupted(format!(
+                    "Slot index {} exceeds convoy length {}",
+                    self.slot_idx, slot_count
+                ))
+            })?;
+            *slot = old.clone();
+            save.replace_convoy(&slots)?;
         }
         Ok(())
     }
@@ -603,11 +621,16 @@ impl Command for ReplaceConvoySlotCommand {
                 Some(c) => c,
                 None => return Err(SaveError::BlockNotFound("Transporter".to_string())),
             };
-            if self.slot_idx < convoy.slots.len() {
-                let mut slots = convoy.slots;
-                slots[self.slot_idx] = old.clone();
-                save.replace_convoy(&slots)?;
-            }
+            let mut slots = convoy.slots;
+            let slot_count = slots.len();
+            let slot = slots.get_mut(self.slot_idx).ok_or_else(|| {
+                SaveError::Corrupted(format!(
+                    "Slot index {} exceeds convoy length {}",
+                    self.slot_idx, slot_count
+                ))
+            })?;
+            *slot = old.clone();
+            save.replace_convoy(&slots)?;
         }
         Ok(())
     }
@@ -790,7 +813,12 @@ impl Command for SetSupportPairPointsCommand {
                 Some(m) => m,
                 None => return Err(SaveError::BlockNotFound("SupportMatrix".to_string())),
             };
-            matrix.set_points_in_place(&mut save.container.payload, self.pair_hash, old);
+            if !matrix.set_points_in_place(&mut save.container.payload, self.pair_hash, old) {
+                return Err(SaveError::Corrupted(format!(
+                    "Failed to restore support points for pair 0x{:08X}",
+                    self.pair_hash
+                )));
+            }
         }
         Ok(())
     }
@@ -823,15 +851,33 @@ impl BatchSetSupportPointsCommand {
 
 impl Command for BatchSetSupportPointsCommand {
     fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
-        let mut matrix = match save.supports(&self.known_hashes) {
+        let matrix = match save.supports(&self.known_hashes) {
             Some(m) => m,
             None => return Err(SaveError::BlockNotFound("SupportMatrix".to_string())),
         };
+        for &pair_hash in self.known_hashes.iter() {
+            let Some(entry) = matrix.entries.get(&pair_hash) else {
+                return Err(SaveError::Corrupted(format!(
+                    "Failed to write support points for pair 0x{:08X}",
+                    pair_hash
+                )));
+            };
+            let points_end = entry.offset.checked_add(8).ok_or_else(|| {
+                SaveError::Corrupted("Support points offset overflows usize".to_string())
+            })?;
+            if points_end > save.container.payload.len() {
+                return Err(SaveError::PayloadTooShort(
+                    save.container.payload.len(),
+                    points_end,
+                ));
+            }
+        }
         if self.old_points.is_none() {
             let old: std::collections::HashMap<u32, u32> =
                 matrix.entries.iter().map(|(&h, e)| (h, e.points)).collect();
             self.old_points = Some(old);
         }
+        let mut matrix = matrix;
         for &pair_hash in self.known_hashes.iter() {
             matrix.set_points_in_place(&mut save.container.payload, pair_hash, self.points);
         }
@@ -840,10 +886,28 @@ impl Command for BatchSetSupportPointsCommand {
 
     fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
         if let Some(old_map) = &self.old_points {
-            let mut matrix = match save.supports(&self.known_hashes) {
+            let matrix = match save.supports(&self.known_hashes) {
                 Some(m) => m,
                 None => return Err(SaveError::BlockNotFound("SupportMatrix".to_string())),
             };
+            for &pair_hash in old_map.keys() {
+                let Some(entry) = matrix.entries.get(&pair_hash) else {
+                    return Err(SaveError::Corrupted(format!(
+                        "Failed to restore support points for pair 0x{:08X}",
+                        pair_hash
+                    )));
+                };
+                let points_end = entry.offset.checked_add(8).ok_or_else(|| {
+                    SaveError::Corrupted("Support points offset overflows usize".to_string())
+                })?;
+                if points_end > save.container.payload.len() {
+                    return Err(SaveError::PayloadTooShort(
+                        save.container.payload.len(),
+                        points_end,
+                    ));
+                }
+            }
+            let mut matrix = matrix;
             for (&pair_hash, &old_p) in old_map {
                 matrix.set_points_in_place(&mut save.container.payload, pair_hash, old_p);
             }
@@ -874,6 +938,9 @@ impl BatchUnlockSupportConversationsCommand {
 
 impl Command for BatchUnlockSupportConversationsCommand {
     fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
+        if self.flag_hashes.is_empty() {
+            return Ok(());
+        }
         if self.old_flag_values.is_none() {
             let mut old = std::collections::HashMap::with_capacity(self.flag_hashes.len());
             for &h in &self.flag_hashes {
@@ -881,18 +948,26 @@ impl Command for BatchUnlockSupportConversationsCommand {
             }
             self.old_flag_values = Some(old);
         }
+        let mut staged = save.clone();
         for &h in &self.flag_hashes {
-            let _ = save.set_flag(h, 1);
+            staged.set_flag(h, 1)?;
         }
+        *save = staged;
         Ok(())
     }
 
     fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
-        if let Some(old) = &self.old_flag_values {
-            for (&h, &prev_val) in old {
-                let _ = save.set_flag(h, prev_val);
-            }
+        let Some(old) = &self.old_flag_values else {
+            return Ok(());
+        };
+        if old.is_empty() {
+            return Ok(());
         }
+        let mut staged = save.clone();
+        for (&h, &prev_val) in old {
+            staged.set_flag(h, prev_val)?;
+        }
+        *save = staged;
         Ok(())
     }
 
@@ -904,6 +979,10 @@ impl Command for BatchUnlockSupportConversationsCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::SaveFile;
+    use crate::infra::endian::{write_u16_le, write_u32_le};
+    use crate::infra::hash::fnv1_32;
+    use crate::infra::pointer::encode_ptr;
 
     #[test]
     fn test_unit_commands_describe() {
@@ -962,5 +1041,134 @@ mod tests {
             unlock_cmd.describe(),
             "Unlock All Support Conversations (C/B/A/S)"
         );
+    }
+
+    fn save_without_flag_maps() -> SaveFile {
+        let mut payload = vec![0u8; 72];
+        let table_offset = 64;
+        write_u32_le(&mut payload[0..4], encode_ptr(table_offset, 1));
+        write_u32_le(
+            &mut payload[table_offset..table_offset + 4],
+            fnv1_32(b"GameUserData"),
+        );
+        write_u32_le(
+            &mut payload[table_offset + 4..table_offset + 8],
+            encode_ptr(4, 0),
+        );
+        write_u32_le(&mut payload[4..8], encode_ptr(64, 0));
+        payload[8] = 23;
+        SaveFile::from_payload(payload).expect("create save")
+    }
+
+    #[test]
+    fn test_batch_unlock_propagates_missing_flag_map() {
+        let mut save = save_without_flag_maps();
+        let payload_before = save.container().payload.clone();
+        let mut command = BatchUnlockSupportConversationsCommand::new(vec![0xAAAA]);
+        assert!(command.execute(&mut save).is_err());
+        assert_eq!(save.container().payload, payload_before);
+    }
+
+    fn minimal_unit_save() -> SaveFile {
+        let unit_start = 12;
+        let unit_end = 104;
+        let table_offset = 104;
+        let mut payload = vec![0u8; table_offset + 8];
+
+        write_u32_le(&mut payload[0..4], encode_ptr(table_offset, 1));
+        write_u32_le(&mut payload[4..8], encode_ptr(unit_end, 0));
+        write_u16_le(&mut payload[10..12], 1);
+        write_u32_le(
+            &mut payload[unit_start..unit_start + 4],
+            encode_ptr(unit_end, 0),
+        );
+        write_u16_le(&mut payload[unit_start + 4..unit_start + 6], 36);
+        write_u32_le(&mut payload[unit_start + 10..unit_start + 14], 0x1111_2222);
+        write_u32_le(&mut payload[unit_start + 14..unit_start + 18], 0x3333_4444);
+        payload[unit_start + 59] = 1;
+        write_u16_le(&mut payload[unit_start + 64..unit_start + 66], 20);
+        write_u16_le(&mut payload[unit_start + 66..unit_start + 68], 20);
+        write_u32_le(
+            &mut payload[unit_start + 72..unit_start + 76],
+            encode_ptr(unit_start + 80, 0),
+        );
+        write_u32_le(&mut payload[unit_start + 80..unit_start + 84], 0xFFFF_FFFF);
+        write_u32_le(
+            &mut payload[unit_start + 88..unit_start + 92],
+            encode_ptr(unit_end, 0),
+        );
+        write_u32_le(
+            &mut payload[table_offset..table_offset + 4],
+            fnv1_32(b"UnitPool"),
+        );
+        write_u32_le(
+            &mut payload[table_offset + 4..table_offset + 8],
+            encode_ptr(4, 0),
+        );
+
+        SaveFile::from_payload(payload).expect("create minimal unit save")
+    }
+
+    #[test]
+    fn test_mastery_command_execute_and_undo_reject_unknown_entry() {
+        let mut save = minimal_unit_save();
+        let mut command = SetUnitMasteryCommand::new(0, 0, 2560);
+        assert!(command.execute(&mut save).is_err());
+        assert_eq!(command.old_exp, None);
+        command.old_exp = Some(0);
+        assert!(command.undo(&mut save).is_err());
+    }
+
+    fn support_matrix_save() -> (SaveFile, std::collections::HashSet<u32>) {
+        let table_offset = 0x3F8;
+        let user_start = 4;
+        let user_end = table_offset;
+        let mut payload = vec![0u8; table_offset + 16];
+        let mut known = std::collections::HashSet::new();
+        for index in 0..40 {
+            known.insert(0x1000 + index);
+        }
+
+        write_u32_le(&mut payload[0..4], encode_ptr(table_offset, 2));
+        write_u32_le(
+            &mut payload[user_start..user_start + 4],
+            encode_ptr(user_end, 0),
+        );
+        write_u32_le(
+            &mut payload[table_offset..table_offset + 4],
+            fnv1_32(b"Header"),
+        );
+        write_u32_le(
+            &mut payload[table_offset + 4..table_offset + 8],
+            encode_ptr(user_start, 0),
+        );
+        write_u32_le(
+            &mut payload[table_offset + 8..table_offset + 12],
+            fnv1_32(b"GameUserData"),
+        );
+        write_u32_le(
+            &mut payload[table_offset + 12..table_offset + 16],
+            encode_ptr(user_start, 0),
+        );
+        for (index, &hash) in known.iter().enumerate() {
+            let offset = user_start + 12 + index * 12;
+            write_u32_le(&mut payload[offset..offset + 4], hash);
+            write_u32_le(&mut payload[offset + 4..offset + 8], 100);
+        }
+
+        let save = SaveFile::from_payload(payload).expect("create support matrix save");
+        (save, known)
+    }
+
+    #[test]
+    fn test_batch_support_points_propagates_missing_entry() {
+        let (mut save, mut known) = support_matrix_save();
+        let payload_before = save.container().payload.clone();
+        known.insert(0x9000);
+        let mut command = BatchSetSupportPointsCommand::new(3200, known.clone());
+        assert!(command.execute(&mut save).is_err());
+        assert_eq!(save.container().payload, payload_before);
+        command.old_points = Some(known.iter().map(|&hash| (hash, 100)).collect());
+        assert!(command.undo(&mut save).is_err());
     }
 }
