@@ -129,7 +129,8 @@ impl UnitPreset {
     ///
     /// Returns an error when serialization fails.
     pub fn to_json(&self) -> Result<String> {
-        serde_json::to_string_pretty(self).map_err(|e| SaveError::Corrupted(e.to_string()))
+        serde_json::to_string_pretty(self)
+            .map_err(|error| crate::error::json_error("preset serialization", error))
     }
 
     /// Parse a preset from JSON.
@@ -138,7 +139,8 @@ impl UnitPreset {
     ///
     /// Returns an error when the input is not a valid preset document.
     pub fn from_json(json: &str) -> Result<Self> {
-        serde_json::from_str(json).map_err(|e| SaveError::Corrupted(e.to_string()))
+        serde_json::from_str(json)
+            .map_err(|error| crate::error::json_error("preset deserialization", error))
     }
 }
 
@@ -178,6 +180,7 @@ mod tests {
             classes: Vec::new(),
             items: Vec::new(),
             skill_lists: Vec::new(),
+            skill_list_ranges: Vec::new(),
         };
 
         let preset = UnitPreset::from_unit(&unit, "Build", "Identity");

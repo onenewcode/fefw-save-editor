@@ -117,7 +117,10 @@ impl FlagDisplayInfo {
     /// Parse strongly-typed [`FlagCategory`] from the stored category string.
     #[must_use]
     pub fn flag_category(&self) -> FlagCategory {
-        self.category.parse().unwrap_or(FlagCategory::General)
+        match self.category.parse::<FlagCategory>() {
+            Ok(FlagCategory::General) | Err(_) => FlagCategory::classify_from_name(&self.name),
+            Ok(cat) => cat,
+        }
     }
 }
 
@@ -134,8 +137,37 @@ impl<'a> FlagDisplayRef<'a> {
     /// Parse strongly-typed [`FlagCategory`] from the borrowed category string slice.
     #[must_use]
     pub fn flag_category(&self) -> FlagCategory {
-        self.category.parse().unwrap_or(FlagCategory::General)
+        match self.category.parse::<FlagCategory>() {
+            Ok(FlagCategory::General) | Err(_) => FlagCategory::classify_from_name(self.name),
+            Ok(cat) => cat,
+        }
     }
+}
+
+/// One selectable unit identity from the active language catalog.
+///
+/// A picker lists these instead of inventing an identity: every choice is a real PID hash the
+/// game catalog names, so a newly inserted save record can carry a character that already
+/// exists in the game data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitChoice {
+    pub hash: u32,
+    /// Canonical identifier from the game data, used as the accessible technical identity.
+    pub pid: String,
+    pub name: String,
+    /// Catalog classification: `char`, `enemy`, `npc`.
+    pub kind: String,
+}
+
+/// One selectable class identity from the active language catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobChoice {
+    pub hash: u32,
+    /// Canonical identifier from the game data.
+    pub jid: String,
+    pub name: String,
+    /// Catalog classification: `basic`, `advanced`, `special`.
+    pub kind: String,
 }
 
 /// Support relationship pair entry (from common/supports.yml).
@@ -162,15 +194,31 @@ pub struct SupportPairArchiveEntry {
 /// Zero-copy common game topology archive (supports & support points).
 #[derive(Archive, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct CommonCatalogArchive {
+    /// Layout version of this archive. Bumped whenever fields change, so a
+    /// `common.rkyv` from an older release is rejected as outdated instead of
+    /// failing deep inside `rkyv` with a pointer-range error.
+    pub format_version: u32,
     pub support_pairs: Vec<SupportPairArchiveEntry>,
     /// Sorted by hash ascending for instant binary search: (pair_hash, char_a, char_b)
     pub support_point_characters: Vec<(u32, String, String)>,
+    /// Sorted by canonical support id for deterministic output and id de-duplication;
+    /// [`super::CatalogResolver`] loads it into a `HashMap` for O(1) lookup.
+    ///
+    /// This mapping is language-free, so a support bond resolves its participants' display
+    /// names from whichever language catalog is active instead of showing the canonical
+    /// English identifiers.
+    pub support_char_pids: Vec<(String, u32)>,
 }
 
+/// Current [`CommonCatalogArchive`] layout version.
+pub const COMMON_CATALOG_FORMAT_VERSION: u32 = 2;
+
 impl CommonCatalogArchive {
-    /// Sort entries to guarantee binary search invariants.
+    /// Sort entries to guarantee deterministic output and de-duplicate support ids.
     pub fn sort_indices(&mut self) {
         self.support_point_characters.sort_by_key(|entry| entry.0);
+        self.support_char_pids.sort_by(|a, b| a.0.cmp(&b.0));
+        self.support_char_pids.dedup_by(|a, b| a.0 == b.0);
     }
 }
 

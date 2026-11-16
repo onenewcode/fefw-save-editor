@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 
+use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
 use crate::components::{
@@ -16,7 +17,8 @@ use crate::components::{
 use crate::state::{ActiveView, AppState, Tab};
 use crate::theme::colors;
 use crate::ui::{
-    ConfirmDialogProps, DialogVariant, DirectoryDialogProps, confirm_dialog, directory_dialog,
+    ConfirmDialogProps, DialogVariant, DirectoryDialogProps, begin_numeric_cancel_generation,
+    cancel_focused_numeric_draft, confirm_dialog, directory_dialog, end_numeric_cancel_generation,
     render_settings_dialog,
 };
 
@@ -34,11 +36,14 @@ pub fn FefwSaveEditorApp(
     _props: FefwSaveEditorAppProps,
     _cx: Scope<FefwSaveEditorAppEvent>,
 ) -> impl IntoElement {
+    let pending_change_count = signal(0usize);
     let state = stored({
         let mut s = AppState::new();
+        s.pending_change_count = Some(pending_change_count);
         s.load_last_session();
         s
     });
+    state.with(|s| s.refresh_pending_change_count());
     let initial_has_save = state.with(|s| s.session.is_some());
     let initial_dirty = state.with(|s| s.is_dirty());
     let initial_status = state.with(|s| s.status_message.clone());
@@ -62,7 +67,35 @@ pub fn FefwSaveEditorApp(
     }));
     let folder_dialog_error = signal(None::<String>);
     let file_revision = signal(0u64);
+    let drafts_revision = signal(0u64);
+    let open_folder_after_close = signal(false);
     effect(move || set_color_scheme(theme_signal.get().into()));
+    // One app-level Escape hook cancels the focused numeric field's draft; each field registers
+    // itself with `ui::number_input` while focused, so no per-field global key hooks accumulate.
+    // The generation stops a new app instance from invoking a closure left by an older one.
+    let numeric_cancel_generation = begin_numeric_cancel_generation();
+    cleanup(move || end_numeric_cancel_generation(numeric_cancel_generation));
+    on_key_with(
+        "escape",
+        KeyOptions {
+            when: When::Always,
+            pass_through: false,
+            ..KeyOptions::default()
+        },
+        move |_| cancel_focused_numeric_draft(numeric_cancel_generation),
+    );
+    effect(move || {
+        let _ = file_revision.get();
+        state.with(|s| s.refresh_pending_change_count());
+    });
+    effect(move || {
+        let _ = drafts_revision.get();
+        state.with(|s| s.refresh_pending_change_count());
+    });
+    effect(move || {
+        let _ = is_dirty.get();
+        state.with(|s| s.refresh_pending_change_count());
+    });
     let confirm_folder = move || {
         let raw_path = folder_dialog_path.get();
         let folder = PathBuf::from(raw_path.trim());
@@ -111,6 +144,9 @@ pub fn FefwSaveEditorApp(
                 folder_dialog_error,
                 lang_signal,
                 file_revision,
+                drafts_revision,
+                pending_change_count,
+                open_folder_after_close,
             },
         ))
         // 2. Main Workspace: Welcome Screen when no save, Full Workbench when save loaded
@@ -139,6 +175,7 @@ pub fn FefwSaveEditorApp(
                         selected_unit,
                         lang_signal,
                         file_revision,
+                        drafts_revision,
                     },
                 )
             },
@@ -180,8 +217,22 @@ pub fn FefwSaveEditorApp(
                 status_text.set(status);
                 has_save.set(false);
                 is_dirty.set(false);
+                if open_folder_after_close.get() {
+                    open_folder_after_close.set(false);
+                    folder_dialog_path.set(state.with(|s| {
+                        s.config
+                            .last_game_folder
+                            .as_ref()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_default()
+                    }));
+                    folder_dialog_error.set(None);
+                    folder_dialog_open.set(true);
+                }
             },
-            move || {},
+            move || {
+                open_folder_after_close.set(false);
+            },
         ))
         .child(directory_dialog(
             folder_dialog_open,

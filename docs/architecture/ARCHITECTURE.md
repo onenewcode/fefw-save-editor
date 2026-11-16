@@ -74,6 +74,7 @@ flowchart TD
         RomFS["RomFS reader"]
         MSBT["MSBT parser"]
         Identifiers["GameData identifiers + prefix-based entity grouping"]
+        ItemTable["native Item.bin item kinds"]
         Export["Dual-pipeline exporter (rkyv & YAML)"]
         Diagnostics["Structured field diagnostics"]
     end
@@ -84,7 +85,7 @@ flowchart TD
     Cli --> Assets
     Application --> Domain
     Domain --> Infrastructure
-    Extractor -.->|"generates catalog.rkyv & YAML"| Assets
+    Extractor -.->|"generates data/<lang>/ catalog.rkyv & YAML"| Assets
 ```
 
 ### Dependency boundaries
@@ -97,8 +98,8 @@ flowchart TD
   assets (`assets/icons/`), and consumes `fefw-core` and `fefw-assets`. Edits go through domain aggregates
   and application commands, while display names are resolved via `fefw-assets`'s `CatalogResolver`.
 - `fefw-cli` depends on `fefw-core`, `fefw-assets`, and `clap`; it exposes `detect`, `inspect`,
-  `verify`, `repair-convoy`, and `locales` (catalog language discovery).
-- `fefw-extractor` depends on `fefw-core` and `fefw-assets`; it produces localized YAML datasets and zero-copy `catalog.rkyv` archives under `crates/fefw-assets/data/<lang>/`. The current command groups entities by canonical identifier prefixes, leaves item kinds unset for the binary exporter's `Other` default, and does not regenerate tracked `data/common/` content. Every skipped, failed, or fallback field is recorded through `diagnostics::ExtractionReport`; the CLI emits per-field examples and a final severity/count summary.
+  `verify`, `repair-convoy`, and `locales` (catalog language archive discovery).
+- `fefw-extractor` depends on `fefw-core` and `fefw-assets`; its `extract` subcommand produces localized YAML datasets and zero-copy `catalog.rkyv` archives under `crates/fefw-assets/data/<lang>/`, groups entities by canonical identifier prefixes, and scans `GameData/Item.bin` identifiers for native item kinds. Its `common` subcommand compiles the language-free topology source (`data/common/support_topology.yml`) into `data/common/common.rkyv`; `extract` never writes `data/common/`, so `data/common/` remains tracked language-free catalog data. Every skipped, failed, or fallback field is recorded through `diagnostics::ExtractionReport`; the CLI emits bounded per-field examples and a final severity/count summary. Fatal conditions produce one `ExtractionReport` error diagnostic and yield a nonzero exit status.
 
 ## 2. Workspace decomposition
 
@@ -119,14 +120,17 @@ fefw-save-editor/
 │   │   ├── data/                   # zero-copy rkyv binary archives (common/, <lang>/)
 │   │   └── src/                    # catalog resolver, model, common enums, locator
 │   ├── fefw-cli/                   # headless CLI binary `fefw-editor` (clap)
-│   │   └── src/main.rs             # detect / inspect / verify / repair-convoy / locales
+│   │   ├── README.md               # command usage & safety notes
+│   │   ├── src/lib.rs              # library target exposing command API and `run`
+│   │   ├── src/commands.rs         # command definitions, dispatch, and output
+│   │   ├── src/main.rs             # tracing, argument parsing, `run`, and failure exit status
+│   │   └── tests/cli.rs            # command adapter regression tests
 │   ├── fefw-ui/                    # Longbridge NSH desktop application
 │   │   ├── assets/                 # static UI assets (icons/github.svg, etc.)
 │   │   ├── locales/                # runtime UI locale packs (en-US, ja-JP, zh-CN, ...)
 │   │   └── src/                    # app, state/, theme, i18n/, components/, views/, main
 │   └── fefw-extractor/             # RomFS unpacker + YAML & rkyv generator
-│       ├── src/                    # main, diagnostics, romfs, msbt, export;
-│       │                           # item_table source exists but is not used by extract
+│       ├── src/                    # main, diagnostics, romfs, msbt, item_table, export
 │       └── tests/                  # CLI extraction logging regression
 └── docs/
     ├── architecture/               # architectural specifications & save format
@@ -143,7 +147,7 @@ Shared dependencies (workspace-level): `clap`, `nucleo-matcher`, `rkyv`, `serde`
 - [Domain model](domain.md) — `SaveFile` aggregate root and child aggregates
 - [Application layer](application.md) — commands, memento, diff, search, batch
 - [Infrastructure layer](infrastructure.md) — binary container, AST, pointer relocation, atomic persistence
-- [Data catalog & i18n](data.md) — runtime locale packs, lazy loading, No-Fallback
+- [Game catalog data](data.md) — language-free topology, on-demand catalogs, No-Fallback
 - [Asset extraction tool](extractor.md) — RomFS/MSBT asset extractor, dual-pipeline catalog generator, structured diagnostics
 - [Presentation layer](presentation.md) — NSH shell, reactive state, views
 - [CLI adapter](cli.md) — `fefw-editor` commands and dependency boundary

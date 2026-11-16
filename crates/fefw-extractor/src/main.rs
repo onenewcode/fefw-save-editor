@@ -2,6 +2,7 @@
 
 mod diagnostics;
 mod export;
+mod item_table;
 mod msbt;
 mod romfs;
 
@@ -9,9 +10,9 @@ use std::collections::{BTreeMap, HashMap, btree_map::Entry};
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use diagnostics::{ExtractionReport, preview, sample_debug};
+use diagnostics::{ExtractionReport, is_safe_path_component, preview, sample_debug};
 use export::{DualCatalogExporter, ExportFormat, LanguageCatalogBundle, LocalizedEntity};
-use fefw_core::Result;
+use fefw_core::{Result, SaveError};
 use tracing::{debug, error, info, warn};
 
 const STAGE: &str = "catalog";
@@ -46,6 +47,17 @@ enum Commands {
         #[arg(short, long, value_enum, default_value_t = ExportFormat::Rkyv)]
         format: ExportFormat,
     },
+
+    /// Compile the tracked language-free support topology into `data/common/common.rkyv`
+    Common {
+        /// Directory holding `support_topology.yml` (defaults to crates/fefw-assets/data/common)
+        #[arg(long)]
+        source: Option<PathBuf>,
+
+        /// Archive output directory (defaults to the same directory as `--source`)
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -63,7 +75,37 @@ fn main() -> Result<()> {
             lang,
             format,
         } => run_extract(rom, out, lang, format),
+        Commands::Common { source, out } => run_common(source, out),
     }
+}
+
+fn run_common(source: Option<PathBuf>, out: Option<PathBuf>) -> Result<()> {
+    let source_dir = source.unwrap_or_else(|| {
+        PathBuf::from("crates")
+            .join("fefw-assets")
+            .join("data")
+            .join("common")
+    });
+    let out_dir = out.unwrap_or_else(|| source_dir.clone());
+    let mut report = ExtractionReport::default();
+    let result = export::compile_common_catalog(&source_dir, &out_dir, &mut report);
+    if let Err(error) = result.as_ref() {
+        report.fatal(
+            STAGE,
+            "common_export_aborted",
+            "no common catalog archive was written",
+            format!(
+                "source={}, out={}, error={error}",
+                source_dir.display(),
+                out_dir.display()
+            ),
+        );
+        error!(error = %error, "common catalog export failed");
+    }
+    report.log_summary();
+    result?;
+    info!("common catalog archive completed successfully");
+    Ok(())
 }
 
 fn run_extract(
@@ -75,12 +117,14 @@ fn run_extract(
     let mut report = ExtractionReport::default();
     let result = extract(&rom, out, lang, format, &mut report);
     if let Err(error) = result.as_ref() {
-        report.fatal(
-            STAGE,
-            "extraction_aborted",
-            "no further catalogs were exported",
-            format!("rom={}, error={error}", rom.display()),
-        );
+        if !report.has_fatal() {
+            report.fatal(
+                STAGE,
+                "extraction_aborted",
+                "no further catalogs were exported",
+                format!("rom={}, error={error}", rom.display()),
+            );
+        }
         error!(rom = %rom.display(), error = %error, "RomFS extraction failed");
     }
     report.log_summary();
@@ -111,6 +155,19 @@ fn extract(
     let mut extractor = romfs::RomFsExtractor::new(rom, report);
 
     let mut languages = extractor.discover_languages(report);
+    languages.retain(|(code, path)| {
+        if is_safe_path_component(code) {
+            true
+        } else {
+            report.failed(
+                STAGE,
+                "unsafe_language_code",
+                "skipping language pack",
+                format!("language={code}, path={}", path.display()),
+            );
+            false
+        }
+    });
     if languages.is_empty() {
         report.fatal(
             STAGE,
@@ -123,7 +180,9 @@ fn extract(
             ),
         );
         warn!(rom = %rom.display(), "no language message directories found in RomFS Msg folder");
-        return Ok(());
+        return Err(SaveError::Corrupted(format!(
+            "{STAGE}: no_language_directories"
+        )));
     }
 
     if let Some(target_lang) = &lang {
@@ -157,7 +216,7 @@ fn extract(
                 target = %target_lang,
                 "specified language not found in RomFS Msg directories"
             );
-            return Ok(());
+            return Err(SaveError::Corrupted(format!("{STAGE}: language_not_found")));
         }
         info!(
             requested = %target_lang,
@@ -221,11 +280,18 @@ fn extract(
         "extracted identifiers and canonical aliases from GameData/"
     );
 
-    report.ignored(
-        STAGE,
-        "native_item_table_unavailable",
-        "using name-based item classification from fefw-assets",
-        "origin/main does not include GameData/Item.bin decoding",
+    let item_table = extractor.load_item_table(report);
+    if item_table.is_empty() {
+        report.fallback(
+            STAGE,
+            "native_item_table_unavailable",
+            "item categories default to Item",
+            format!("path={}", extractor.rom_root.join("GameData").display()),
+        );
+    }
+    info!(
+        count = item_table.len(),
+        "decoded native binary item definitions"
     );
 
     for (lang_code, lang_dir) in &languages {
@@ -242,14 +308,14 @@ fn extract(
         let mut skills = BTreeMap::new();
         let mut units = BTreeMap::new();
         let mut flags = BTreeMap::new();
-        let mut missing_names = Vec::new();
         let mut hash_collisions = Vec::new();
         let mut table_counts: HashMap<&'static str, usize> = HashMap::new();
 
         for identifier in &gamedata_strings {
             let hash = fefw_core::infra::hash::id_hash(identifier);
             let hex_hash = format!("{hash:08x}");
-            let mut candidates = vec![identifier.clone()];
+            let mut candidates: Vec<String> = Vec::with_capacity(6);
+            candidates.push(identifier.clone());
             for (prefix, message_prefix) in [
                 ("IID_", "MIID_"),
                 ("SID_", "MSID_"),
@@ -285,14 +351,16 @@ fn extract(
                             sample_debug(&candidates)
                         ),
                     );
-                    missing_names.push(identifier.clone());
                     identifier.clone()
                 }
             };
 
             let (table, kind) = if identifier.starts_with("IID_") || identifier.starts_with("MIID_")
             {
-                ("items", None)
+                let kind = item_table
+                    .get(identifier)
+                    .map(|kind| kind.as_str().to_string());
+                ("items", kind)
             } else if identifier.starts_with("JID_") || identifier.starts_with("MJID_") {
                 ("jobs", None)
             } else if identifier.starts_with("SID_") || identifier.starts_with("MSID_") {
@@ -312,7 +380,8 @@ fn extract(
                     "units" => (&mut units, "units"),
                     _ => (&mut flags, "flags"),
                 };
-            match target_map.entry(hex_hash.clone()) {
+            let diagnostic_hash = hex_hash.clone();
+            match target_map.entry(hex_hash) {
                 Entry::Vacant(entry) => {
                     entry.insert(LocalizedEntity {
                         name: localized_name,
@@ -326,7 +395,7 @@ fn extract(
                         "hash_collision",
                         "keeping the first catalog entry",
                         format!(
-                            "language={lang_code}, table={table}, hash={hex_hash}, kept={}, ignored={}",
+                            "language={lang_code}, table={table}, hash={diagnostic_hash}, kept={}, ignored={}",
                             preview(entry.get().id_tag.as_deref().unwrap_or("")),
                             preview(identifier)
                         ),
@@ -336,18 +405,6 @@ fn extract(
             }
         }
 
-        if !missing_names.is_empty() {
-            report.fallback(
-                STAGE,
-                "missing_localized_names",
-                "raw identifiers were used as display names; see per-field diagnostics",
-                format!(
-                    "language={lang_code}, count={}, examples={}",
-                    missing_names.len(),
-                    sample_debug(&missing_names)
-                ),
-            );
-        }
         if !hash_collisions.is_empty() {
             report.ignored(
                 STAGE,
@@ -395,7 +452,7 @@ fn build_ja_reverse(
     extractor: &romfs::RomFsExtractor,
     report: &mut ExtractionReport,
 ) -> HashMap<String, String> {
-    let Some(path) = extractor.find_msg_dir("ja") else {
+    let Some(path) = extractor.find_msg_dir("ja", report) else {
         report.fallback(
             STAGE,
             "missing_ja_baseline",

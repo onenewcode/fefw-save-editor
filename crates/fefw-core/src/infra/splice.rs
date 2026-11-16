@@ -50,8 +50,12 @@ pub(crate) fn splice_with_tree(
     }
 
     let node = &tree.nodes[owner];
-    let delta = insert.len() as isize - length as isize;
-    let stop = at + length;
+    let Some(stop) = at.checked_add(length) else {
+        return Err(SaveError::Corrupted(
+            "Splice range end overflows usize".to_string(),
+        ));
+    };
+    let delta = insert.len() as i128 - length as i128;
 
     trace!(
         owner,
@@ -62,14 +66,22 @@ pub(crate) fn splice_with_tree(
         "initiating AST splice operation"
     );
 
-    if (delta & 3) != 0 {
+    if delta.rem_euclid(4) != 0 {
         return Err(SaveError::Corrupted(
             "Splice size delta must be 4-byte aligned".to_string(),
         ));
     }
 
     let limit = if node.is_struct {
-        let v = read_u32_le(&payload[node.start..node.start + 4]);
+        let Some(header_end) = node.start.checked_add(4) else {
+            return Err(SaveError::Corrupted(
+                "Splice owner start overflows usize".to_string(),
+            ));
+        };
+        if header_end > payload.len() {
+            return Err(SaveError::PayloadTooShort(payload.len(), header_end));
+        }
+        let v = read_u32_le(&payload[node.start..header_end]);
         match decode_ptr_usize(v) {
             Some(b) => b,
             None => {
@@ -82,13 +94,15 @@ pub(crate) fn splice_with_tree(
         node.end
     };
 
-    if at < node.start + 4 || stop > limit {
+    let Some(content_start) = node.start.checked_add(4) else {
+        return Err(SaveError::Corrupted(
+            "Splice owner start overflows usize".to_string(),
+        ));
+    };
+    if at < content_start || stop > limit || stop > payload.len() {
         return Err(SaveError::Corrupted(format!(
             "Splice range [0x{:X}..0x{:X}] is outside object content [0x{:X}..0x{:X}]",
-            at,
-            stop,
-            node.start + 4,
-            limit
+            at, stop, content_start, limit
         )));
     }
 
@@ -105,13 +119,9 @@ pub(crate) fn splice_with_tree(
     }
 
     // Construct new payload
-    let new_len = (payload.len() as isize)
-        .checked_add(delta)
-        .filter(|&len| len >= 0)
-        .map(|len| len as usize)
-        .ok_or_else(|| {
-            SaveError::Corrupted("Splice resulting payload length is negative".to_string())
-        })?;
+    let new_len = usize::try_from(payload.len() as i128 + delta).map_err(|_| {
+        SaveError::Corrupted("Splice resulting payload length is outside usize".to_string())
+    })?;
     let mut new_payload = Vec::with_capacity(new_len);
     new_payload.extend_from_slice(&payload[..at]);
     new_payload.extend_from_slice(insert);
@@ -125,10 +135,20 @@ pub(crate) fn splice_with_tree(
         }
 
         let pos = if r.at >= stop {
-            (r.at as isize + delta) as usize
+            usize::try_from(r.at as i128 + delta).map_err(|_| {
+                SaveError::Corrupted("Repositioned pointer offset is outside usize".to_string())
+            })?
         } else {
             r.at
         };
+        let Some(word_end) = pos.checked_add(4) else {
+            return Err(SaveError::Corrupted(
+                "Repositioned pointer offset overflows usize".to_string(),
+            ));
+        };
+        if word_end > new_payload.len() {
+            return Err(SaveError::PayloadTooShort(new_payload.len(), word_end));
+        }
 
         let mut target = r.target;
         if at < target && target < stop {
@@ -141,23 +161,26 @@ pub(crate) fn splice_with_tree(
         if target > stop
             || (target == stop && (!r.is_end || tree.is_ancestor_or_self(r.owner, owner)))
         {
-            target = (target as isize + delta) as usize;
+            target = usize::try_from(target as i128 + delta).map_err(|_| {
+                SaveError::Corrupted("Repositioned pointer target is outside usize".to_string())
+            })?;
         }
 
-        let orig_word = read_u32_le(&new_payload[pos..pos + 4]);
+        let orig_word = read_u32_le(&new_payload[pos..word_end]);
         let top_byte = ptr_top_byte(orig_word);
         let new_word = encode_ptr(target, top_byte);
-        write_u32_le(&mut new_payload[pos..pos + 4], new_word);
+        write_u32_le(&mut new_payload[pos..word_end], new_word);
     }
 
     // Verify AST invariant readback
     let check_tree = SaveTree::read(&new_payload)?;
 
-    let mapped = |x: usize| -> usize {
+    let mapped = |x: usize| -> Result<usize> {
         if x < stop {
-            x
+            Ok(x)
         } else {
-            (x as isize + delta) as usize
+            usize::try_from(x as i128 + delta)
+                .map_err(|_| SaveError::Corrupted("Mapped AST offset is outside usize".to_string()))
         }
     };
 
@@ -165,11 +188,13 @@ pub(crate) fn splice_with_tree(
     for (i, n) in tree.nodes.iter().enumerate() {
         if n.start < at || n.start >= stop {
             let end = if n.end > stop || (n.end == stop && tree.is_ancestor_or_self(i, owner)) {
-                (n.end as isize + delta) as usize
+                usize::try_from(n.end as i128 + delta).map_err(|_| {
+                    SaveError::Corrupted("Mapped AST end is outside usize".to_string())
+                })?
             } else {
                 n.end
             };
-            want.insert((mapped(n.start), end));
+            want.insert((mapped(n.start)?, end));
         }
     }
 
@@ -218,6 +243,12 @@ pub fn copy_object(
     }
 
     let n = &tree.nodes[node_idx];
+    if n.start > n.end || n.end > payload.len() {
+        return Err(SaveError::Corrupted(format!(
+            "Object bounds [0x{:X}..0x{:X}] are outside payload",
+            n.start, n.end
+        )));
+    }
     trace!(
         node_idx,
         orig_start = format_args!("{:#08x}", n.start),
@@ -226,7 +257,7 @@ pub fn copy_object(
         "cloning AST object node"
     );
     let mut buf = payload[n.start..n.end].to_vec();
-    let shift = new_start as isize - n.start as isize;
+    let shift = new_start as i128 - n.start as i128;
 
     for r in &tree.refs {
         if n.start <= r.at && r.at < n.end {
@@ -238,11 +269,21 @@ pub fn copy_object(
             }
 
             let rel_pos = r.at - n.start;
-            let new_target = (r.target as isize + shift) as usize;
-            let orig_word = read_u32_le(&buf[rel_pos..rel_pos + 4]);
+            let Some(rel_end) = rel_pos.checked_add(4) else {
+                return Err(SaveError::Corrupted(
+                    "Object pointer offset overflows usize".to_string(),
+                ));
+            };
+            if rel_end > buf.len() {
+                return Err(SaveError::PayloadTooShort(buf.len(), rel_end));
+            }
+            let new_target = usize::try_from(r.target as i128 + shift).map_err(|_| {
+                SaveError::Corrupted("Relocated pointer target is outside usize".to_string())
+            })?;
+            let orig_word = read_u32_le(&buf[rel_pos..rel_end]);
             let top_byte = ptr_top_byte(orig_word);
             let new_word = encode_ptr(new_target, top_byte);
-            write_u32_le(&mut buf[rel_pos..rel_pos + 4], new_word);
+            write_u32_le(&mut buf[rel_pos..rel_end], new_word);
         }
     }
 
@@ -252,7 +293,7 @@ pub fn copy_object(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::ast::Node;
+    use crate::infra::ast::{Node, Ref};
     use crate::infra::pointer::encode_ptr;
 
     #[test]
@@ -274,6 +315,41 @@ mod tests {
 
         // Negative delta overflow check
         assert!(splice(&dummy_tree, &[0u8; 64], 0, 4, 100, &[]).is_err());
+
+        assert!(splice(&dummy_tree, &[0u8; 64], 0, usize::MAX, 4, &[]).is_err());
+
+        let misaligned_tree = SaveTree {
+            nodes: vec![Node {
+                start: 0,
+                end: 64,
+                is_struct: false,
+                parent: -1,
+                leaf: true,
+            }],
+            refs: vec![Ref {
+                at: 64,
+                target: 64,
+                is_end: true,
+                owner: 0,
+            }],
+            u_starts: vec![],
+            u_ends: vec![],
+        };
+        assert!(splice(&misaligned_tree, &[0u8; 64], 0, 4, 0, &[0; 4]).is_err());
+
+        let invalid_bounds_tree = SaveTree {
+            nodes: vec![Node {
+                start: 0,
+                end: usize::MAX,
+                is_struct: false,
+                parent: -1,
+                leaf: true,
+            }],
+            refs: vec![],
+            u_starts: vec![],
+            u_ends: vec![],
+        };
+        assert!(copy_object(&invalid_bounds_tree, &[0u8; 64], 0, 4).is_err());
 
         // Construct a synthetic 80-byte payload with 2 members and 1 table
         // 0: struct pointing to 64 with 2 members

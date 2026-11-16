@@ -1,9 +1,12 @@
 //! Shared deterministic fixtures for `fefw-ui` integration tests.
 
+#![allow(dead_code)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use fefw_assets::CatalogResolver;
 use fefw_core::domain::{CONVOY_CAPACITY, CarriedItem, ConvoyAggregate, ConvoySlot, SaveFile};
 use fefw_core::infra::endian::{write_u16_le, write_u32_le};
 use fefw_core::infra::hash::fnv1_32;
@@ -24,12 +27,21 @@ pub enum WorkspaceMode {
     Available,
     /// A valid folder exists and the app opens it at startup.
     AutoLoad,
+    /// The app opens a valid folder whose only save has zero character records.
+    EmptySave,
 }
 
 /// Builds a valid synthetic save container with two units and enough convoy items
 /// to exercise pagination.
 pub fn synthetic_save_bytes() -> Vec<u8> {
-    let unit_size = 96;
+    let mut catalog = CatalogResolver::new();
+    catalog.load_active_language("en").expect("test catalog");
+    let mut support_hashes: Vec<u32> = catalog.support_point_hashes().iter().copied().collect();
+    support_hashes.sort_unstable();
+    let support_hashes: Vec<u32> = support_hashes.into_iter().take(40).collect();
+    // Each unit record reserves space for the section chain: the items section plus two
+    // skill lists, so the fixture exercises the same links a real save carries.
+    let unit_size = 124;
     let pool_end = 12 + 2 * unit_size;
     let convoy_start = pool_end;
     let mut convoy_slots = vec![ConvoySlot::empty(); CONVOY_CAPACITY];
@@ -44,7 +56,9 @@ pub fn synthetic_save_bytes() -> Vec<u8> {
     }
     let convoy_end = convoy_start + 4 + convoy_body.len();
     let user_start = convoy_end;
-    let flag_map_start = user_start + 32;
+    let support_start = user_start + 32;
+    let support_end = support_start + support_hashes.len() * 12;
+    let flag_map_start = support_end;
     let header_start = flag_map_start + 12;
     let table = header_start + 32;
     let mut payload = vec![0; table + 32];
@@ -69,7 +83,35 @@ pub fn synthetic_save_bytes() -> Vec<u8> {
         let section = start + 84;
         write_u32_le(&mut payload[start + 72..start + 76], encode_ptr(section, 0));
         write_u32_le(&mut payload[section..section + 4], u32::MAX);
-        write_u32_le(&mut payload[section + 8..section + 12], encode_ptr(end, 0));
+
+        // Section chain: each entry stores its successor's offset, then its payload.
+        // Section 0 (items) is empty here; sections 1 and 2 are skill lists.
+        let arts_start = section + 12;
+        write_u32_le(
+            &mut payload[section + 8..section + 12],
+            encode_ptr(arts_start, 0),
+        );
+        let skills_start = arts_start + 4 + 5;
+        write_u32_le(
+            &mut payload[arts_start..arts_start + 4],
+            encode_ptr(skills_start, 0),
+        );
+        payload[arts_start + 4] = 0x43;
+        write_u32_le(&mut payload[arts_start + 5..arts_start + 9], 0xCD7E_6704);
+        // The second list ends at the record's own end, so the chain terminates there.
+        let known_start = skills_start + 4 + 15;
+        write_u32_le(
+            &mut payload[skills_start..skills_start + 4],
+            encode_ptr(known_start, 0),
+        );
+        for (offset, skill_id) in [0x1C38_6B31u32, 0x30B2_CCB8, 0x2564_4F52]
+            .into_iter()
+            .enumerate()
+        {
+            let at = skills_start + 4 + offset * 5;
+            payload[at] = 0x43;
+            write_u32_le(&mut payload[at + 1..at + 5], skill_id);
+        }
     }
     write_u32_le(
         &mut payload[convoy_start..convoy_start + 4],
@@ -84,6 +126,12 @@ pub fn synthetic_save_bytes() -> Vec<u8> {
     write_u32_le(&mut payload[user_start + 10..user_start + 14], 100);
     write_u32_le(&mut payload[user_start + 14..user_start + 18], 200);
     write_u32_le(&mut payload[user_start + 19..user_start + 23], 300);
+    for (index, hash) in support_hashes.iter().copied().enumerate() {
+        let offset = support_start + index * 12;
+        write_u32_le(&mut payload[offset..offset + 4], hash);
+        write_u32_le(&mut payload[offset + 4..offset + 8], 0);
+        write_u32_le(&mut payload[offset + 8..offset + 12], 0);
+    }
     write_u32_le(
         &mut payload[flag_map_start..flag_map_start + 4],
         encode_ptr(header_start, 0),
@@ -119,6 +167,15 @@ pub fn synthetic_save_bytes() -> Vec<u8> {
         .expect("synthetic container")
 }
 
+/// A valid synthetic save with its character records removed: the real "zero units" shape.
+pub fn synthetic_empty_save_bytes() -> Vec<u8> {
+    let mut save = SaveFile::from_bytes(synthetic_save_bytes(), None).expect("synthetic save");
+    while save.unit_count() > 0 {
+        save.remove_unit(0).expect("remove synthetic unit");
+    }
+    save.to_bytes(3).expect("empty synthetic container")
+}
+
 /// Creates an isolated app directory and optional synthetic save folder.
 pub struct IsolatedApp {
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -138,7 +195,11 @@ impl IsolatedApp {
         let workspace = (mode != WorkspaceMode::None).then(|| directory.path().join("saves"));
         if let Some(root) = workspace.as_ref() {
             fs::create_dir_all(root).expect("workspace directory");
-            let save = synthetic_save_bytes();
+            let save = if mode == WorkspaceMode::EmptySave {
+                synthetic_empty_save_bytes()
+            } else {
+                synthetic_save_bytes()
+            };
             for name in ["Auto", "Chapter_One", "Chapter_Two"] {
                 fs::write(root.join(name), &save).expect("synthetic save");
             }
@@ -148,7 +209,7 @@ impl IsolatedApp {
             fs::write(root.join("Auto.bak"), &save).expect("excluded backup");
         }
         let config = AppConfig {
-            last_game_folder: (mode == WorkspaceMode::AutoLoad)
+            last_game_folder: matches!(mode, WorkspaceMode::AutoLoad | WorkspaceMode::EmptySave)
                 .then(|| workspace.clone())
                 .flatten(),
             current_language: Some(language.to_owned()),

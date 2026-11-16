@@ -47,13 +47,16 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
         let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
         let mut headless = start_headless_at(width, height);
         headless.wait_for("Unit Studio")?;
-        headless.wait_for("role:button[New Unit]")?;
-        headless.wait_for("Level (1..99)")?;
+        headless.wait_for("role:button[Add Character…]")?;
+        headless.wait_for("Level")?;
+        // The field states its own range next to the value, and the dense grids state theirs.
+        headless.wait_for("1–99")?;
+        headless.wait_for("0–999")?;
+        headless.wait_for("text:/Range 0–50/")?;
 
         for selector in [
-            "role:button[New Unit]",
-            "role:button[Clone Selected]",
-            "role:button[Delete Unit]",
+            "role:button[Add Character…]",
+            "role:button[Delete Unit…]",
             "role:button[Save File]",
             "role:button[Files]",
             "role:button[Changes]",
@@ -67,6 +70,15 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
             );
         }
         assert_visible_text_fits(&headless, width, height);
+
+        // The new-record dialog must also fit the minimum supported window.
+        headless.press("role:button[Add Character…]")?;
+        headless.wait_for("role:dialog[Add Character]")?;
+        headless.wait_for("role:dialog[Add Character] >> role:button[Add Character]")?;
+        headless.wait_for("role:dialog[Add Character] >> role:button[Cancel]")?;
+        assert_visible_text_fits(&headless, width, height);
+        headless.press("role:dialog[Add Character] >> role:button[Cancel]")?;
+        headless.wait_for("Character Roster")?;
 
         headless.press("role:button[History]")?;
         headless.wait_for("Version History Catalog")?;
@@ -339,4 +351,68 @@ fn is_kana(character: char) -> bool {
         character as u32,
         0x3040..=0x309F | 0x30A0..=0x30FF | 0x31F0..=0x31FF
     )
+}
+
+/// The unit inspector must show every area at the desktop baseline without page scrolling.
+///
+/// The redesign specification (03 §3.1, §3.3) requires the roster to serve locating while the
+/// detail serves editing, with the detail's areas all reachable in one screen. A single long
+/// column that hides carried items and skill lists below the fold fails that requirement.
+#[test]
+fn unit_inspector_shows_every_area_without_page_scrolling() -> Result<(), String> {
+    let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+    let mut headless = start_headless_at(1280.0, 840.0);
+    headless.wait_for("Unit Studio")?;
+
+    // Every area heading is on screen at once: identity, stats, masteries, arts, items.
+    for heading in [
+        "9 Gained Combat Attributes",
+        "Skill & Weapon Proficiencies",
+        "Combat arts & skills",
+        "Carried Equipment & Items",
+    ] {
+        assert!(
+            headless.screen().shows(heading),
+            "the unit inspector hides the {heading:?} area at 1280x840"
+        );
+    }
+
+    let overflow = lowest_visible_text_bottom(&headless) - 840.0;
+    assert!(
+        overflow <= 0.0,
+        "the unit inspector runs {overflow:.1}pt past the 1280x840 viewport, so content is cut off"
+    );
+    Ok(())
+}
+
+/// The unit inspector must expose combat arts and passive skills, which the record carries.
+#[test]
+fn unit_inspector_shows_combat_arts_and_skill_lists() -> Result<(), String> {
+    let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+    let mut headless = start_headless_at(1280.0, 840.0);
+    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Combat arts & skills")?;
+    let text = headless.screen().texts().join("\n");
+    assert!(
+        text.contains("Equipped arts") && text.contains("Equipped skills"),
+        "the arts & skills area does not group the record's skill lists: {text}"
+    );
+    assert!(
+        text.contains("Combat arts & skills"),
+        "the arts & skills area has no heading: {text}"
+    );
+    Ok(())
+}
+
+/// The largest bottom edge among visible text nodes, in the window's points.
+fn lowest_visible_text_bottom(headless: &nsh_testing::Headless) -> f32 {
+    headless
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .filter(|node| !node.hidden)
+        .filter_map(|node| node.text.map(|text| (text, node.bounds)))
+        .filter(|(text, _)| !text.text.visible_text().trim().is_empty())
+        .map(|(_, bounds)| bounds.origin.y.0 + bounds.size.height.0)
+        .fold(0.0f32, f32::max)
 }

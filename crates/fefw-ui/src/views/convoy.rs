@@ -17,7 +17,12 @@ use fefw_assets::ItemKind;
 use fefw_core::app::commands::ReplaceConvoySlotCommand;
 use fefw_core::app::search::{SearchEngine, SearchResultType};
 use fefw_core::app::workspace::NumericField;
-use fefw_core::domain::ConvoySlot;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use fefw_core::app::workspace::FieldId;
+use fefw_core::domain::{CONVOY_CAPACITY, ConvoySlot};
 
 use crate::state::AppState;
 use crate::theme::colors;
@@ -44,6 +49,7 @@ pub fn convoy_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
+    drafts_revision: Signal<u64>,
     compact: bool,
 ) -> impl IntoElement {
     let convoy_rev = signal(0usize);
@@ -52,6 +58,38 @@ pub fn convoy_pane(
     let current_page = signal(0usize);
     let page_size = signal(50usize);
     let number_labels = number_input_labels(state);
+    // Repeated rows need pane-owned signals for presets and per-row reset tokens. Create the
+    // full capacity up front so structural repair/salvage can populate slots without creating
+    // signals from a button handler (whose reactive owner may already be disposed).
+    let initial_quantities: HashMap<usize, u16> = state.with(|s| {
+        s.save_file
+            .as_ref()
+            .and_then(|save| save.convoy().ok().flatten())
+            .map(|convoy| {
+                convoy
+                    .slots
+                    .iter()
+                    .enumerate()
+                    .map(|(slot_idx, slot)| (slot_idx, slot.qty))
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    let row_qty: Rc<RefCell<HashMap<usize, Signal<u16>>>> = Rc::new(RefCell::new(
+        (0..CONVOY_CAPACITY)
+            .map(|slot_idx| {
+                (
+                    slot_idx,
+                    signal(initial_quantities.get(&slot_idx).copied().unwrap_or(0)),
+                )
+            })
+            .collect(),
+    ));
+    let row_resets: Rc<RefCell<HashMap<usize, Signal<u64>>>> = Rc::new(RefCell::new(
+        (0..CONVOY_CAPACITY)
+            .map(|slot_idx| (slot_idx, signal(0u64)))
+            .collect(),
+    ));
 
     // Category pills bar
     let cat_names = state.with(|s| {
@@ -139,32 +177,81 @@ pub fn convoy_pane(
                                 repair_text,
                                 ButtonVariant::Primary,
                                 ButtonSize::Sm,
-                                move || {
-                                    let status = state.with(|s| {
-                                        s.repair_convoy();
-                                        s.status_message.clone()
-                                    });
-                                    status_text.set(status);
-                                    is_dirty.set(state.with(|s| s.is_dirty()));
-                                    convoy_rev.set(convoy_rev.get().wrapping_add(1));
+                                {
+                                    let row_qty = row_qty.clone();
+                                    let row_resets = row_resets.clone();
+                                    move || {
+                                        let (result, status) = state.with(|s| {
+                                            let result = s.repair_convoy();
+                                            (result, s.status_message.clone())
+                                        });
+                                        if result.is_ok() {
+                                            sync_convoy_maps(state, &row_qty, &row_resets);
+                                            clear_all_convoy_drafts(state);
+                                            drafts_revision.update(|revision| {
+                                                *revision = revision.wrapping_add(1);
+                                            });
+                                        }
+                                        status_text.set(status);
+                                        is_dirty.set(state.with(|s| s.is_dirty()));
+                                        convoy_rev.set(convoy_rev.get().wrapping_add(1));
+                                    }
                                 },
                             ))
                             .child(ui_button(
                                 max_all_text,
                                 ButtonVariant::Secondary,
                                 ButtonSize::Sm,
-                                move || {
-                                    let edits = state.with(|s| convoy_quantity_edits(s));
-                                    let success_message =
-                                        state.with(|s| s.t("convoy.all_quantities_max"));
-                                    let result = state.with(|s| {
-                                        apply_convoy_quantity_batch(s, &edits, &success_message)
-                                    });
-                                    let succeeded = result.is_applied();
-                                    is_dirty.set(state.with(|s| s.is_dirty()));
-                                    status_text.set(Some(result.status()));
-                                    if succeeded {
-                                        convoy_rev.set(convoy_rev.get().wrapping_add(1));
+                                {
+                                    let row_qty = row_qty.clone();
+                                    let row_resets = row_resets.clone();
+                                    move || {
+                                        let edits = state.with(|s| convoy_quantity_edits(s));
+                                        let success_message =
+                                            state.with(|s| s.t("convoy.all_quantities_max"));
+                                        let result = state.with(|s| {
+                                            apply_convoy_quantity_batch(s, &edits, &success_message)
+                                        });
+                                        let succeeded = result.is_applied();
+                                        if succeeded {
+                                            let slots: Vec<usize> = state.with(|s| {
+                                                s.save_file
+                                                    .as_ref()
+                                                    .and_then(|save| save.convoy().ok().flatten())
+                                                    .map(|convoy| {
+                                                        convoy
+                                                            .slots
+                                                            .iter()
+                                                            .enumerate()
+                                                            .filter(|(_, slot)| !slot.is_empty())
+                                                            .map(|(slot_idx, _)| slot_idx)
+                                                            .collect()
+                                                    })
+                                                    .unwrap_or_default()
+                                            });
+                                            clear_convoy_drafts(state, &slots);
+                                            for slot_idx in &slots {
+                                                if let Some(signal) = row_qty.borrow().get(slot_idx)
+                                                {
+                                                    signal.set(99);
+                                                }
+                                                if let Some(token) =
+                                                    row_resets.borrow().get(slot_idx)
+                                                {
+                                                    token.update(|revision| {
+                                                        *revision = revision.wrapping_add(1);
+                                                    });
+                                                }
+                                            }
+                                            drafts_revision.update(|revision| {
+                                                *revision = revision.wrapping_add(1);
+                                            });
+                                        }
+                                        is_dirty.set(state.with(|s| s.is_dirty()));
+                                        status_text.set(Some(result.status()));
+                                        if succeeded {
+                                            convoy_rev.set(convoy_rev.get().wrapping_add(1));
+                                        }
                                     }
                                 },
                             )),
@@ -201,6 +288,8 @@ pub fn convoy_pane(
     );
 
     let data_table_container = dynamic(move || {
+        let row_qty = row_qty.clone();
+        let row_resets = row_resets.clone();
         let _ = convoy_rev.get();
         let _ = current_page.get();
         let _ = page_size.get();
@@ -387,7 +476,27 @@ pub fn convoy_pane(
                             .font_family("monospace"),
                     )
                 } else {
-                    let qty_sig = signal(item_qty);
+                    let qty_sig = row_qty
+                        .borrow()
+                        .get(&slot_idx)
+                        .copied()
+                        .unwrap_or_else(|| signal(item_qty));
+                    let row_reset = row_resets
+                        .borrow()
+                        .get(&slot_idx)
+                        .copied()
+                        .unwrap_or_else(|| signal(0u64));
+                    let draft_key = state.with(|s| {
+                        s.current_file_id
+                            .map(|file_id| format!("convoy:{}:{slot_idx}", file_id.0))
+                    });
+                    let draft = draft_key.as_ref().and_then(|key| {
+                        state.with(|s| {
+                            s.drafts
+                                .get(key)
+                                .map(|draft| SharedString::from(draft.raw_text.clone()))
+                        })
+                    });
                     view().w(px(quantity_width)).child(ui_number_input(
                         NumberInputProps::new(
                             qty_sig,
@@ -420,10 +529,20 @@ pub fn convoy_pane(
                                         state.with(|s| current_convoy_quantity(s, slot_idx));
                                     qty_sig.set(confirmed.unwrap_or(item_qty));
                                 }
+                                succeeded
                             },
                         )
                         .accessibility_label(format!("{} {}", row_quantity_label, slot_idx + 1))
-                        .suffix("x"),
+                        .initial_draft(draft)
+                        .reset_token(row_reset)
+                        .on_draft(convoy_draft_callback(
+                            state,
+                            is_dirty,
+                            drafts_revision,
+                            draft_key,
+                            slot_idx,
+                        ))
+                        .compact(),
                     ))
                 };
 
@@ -448,16 +567,36 @@ pub fn convoy_pane(
                         clear_lbl,
                         ButtonVariant::Danger,
                         ButtonSize::Sm,
-                        move || {
-                            let status = state.with(|s| {
-                                let cmd =
-                                    ReplaceConvoySlotCommand::new(slot_idx, ConvoySlot::empty());
-                                let _ = s.dispatch_command(Box::new(cmd));
-                                s.status_message.clone()
-                            });
-                            status_text.set(status);
-                            is_dirty.set(state.with(|s| s.is_dirty()));
-                            convoy_rev.set(convoy_rev.get().wrapping_add(1));
+                        {
+                            let row_qty = row_qty.clone();
+                            let row_resets = row_resets.clone();
+                            move || {
+                                let result = state.with(|s| {
+                                    let cmd = ReplaceConvoySlotCommand::new(
+                                        slot_idx,
+                                        ConvoySlot::empty(),
+                                    );
+                                    s.dispatch_command(Box::new(cmd))
+                                });
+                                let status = state.with(|s| s.status_message.clone());
+                                if result.is_ok() {
+                                    clear_convoy_drafts(state, &[slot_idx]);
+                                    if let Some(signal) = row_qty.borrow().get(&slot_idx) {
+                                        signal.set(0);
+                                    }
+                                    if let Some(token) = row_resets.borrow().get(&slot_idx) {
+                                        token.update(|revision| {
+                                            *revision = revision.wrapping_add(1);
+                                        });
+                                    }
+                                    drafts_revision.update(|revision| {
+                                        *revision = revision.wrapping_add(1);
+                                    });
+                                }
+                                status_text.set(status);
+                                is_dirty.set(state.with(|s| s.is_dirty()));
+                                convoy_rev.set(convoy_rev.get().wrapping_add(1));
+                            }
                         },
                     ))
                 };
@@ -512,6 +651,133 @@ pub fn convoy_pane(
                 .h_full()
                 .child(data_table_container),
         )
+}
+
+fn current_convoy_quantities(state: Stored<AppState>) -> HashMap<usize, u16> {
+    state.with(|s| {
+        s.save_file
+            .as_ref()
+            .and_then(|save| save.convoy().ok().flatten())
+            .map(|convoy| {
+                convoy
+                    .slots
+                    .iter()
+                    .enumerate()
+                    .map(|(slot_idx, slot)| (slot_idx, slot.qty))
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// Re-synchronizes pane-owned row signals/tokens after a structural convoy change.
+fn sync_convoy_maps(
+    state: Stored<AppState>,
+    row_qty: &Rc<RefCell<HashMap<usize, Signal<u16>>>>,
+    row_resets: &Rc<RefCell<HashMap<usize, Signal<u64>>>>,
+) {
+    let quantities = current_convoy_quantities(state);
+    {
+        let signals = row_qty.borrow();
+        for (slot_idx, qty) in &quantities {
+            if let Some(signal) = signals.get(slot_idx) {
+                signal.set(*qty);
+            }
+        }
+    }
+    let tokens = row_resets.borrow();
+    for slot_idx in quantities.keys() {
+        if let Some(token) = tokens.get(slot_idx) {
+            token.update(|revision| *revision = revision.wrapping_add(1));
+        }
+    }
+}
+
+/// Removes every convoy quantity draft for the active document.
+fn clear_all_convoy_drafts(state: Stored<AppState>) {
+    state.with(|s| {
+        let Some(file_id) = s.current_file_id else {
+            return;
+        };
+        let keys: Vec<String> = s
+            .drafts
+            .drafts
+            .iter()
+            .filter(|(_, draft)| {
+                draft.file_id == Some(file_id)
+                    && draft
+                        .field_id
+                        .as_str()
+                        .strip_prefix("convoy.")
+                        .is_some_and(|rest| rest.starts_with("slot."))
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            s.drafts.remove(&key);
+        }
+    });
+}
+
+fn convoy_draft_field(slot_idx: usize) -> FieldId {
+    FieldId::new(format!("convoy.slot.{slot_idx}.qty"))
+}
+
+fn convoy_draft_callback(
+    state: Stored<AppState>,
+    is_dirty: Signal<bool>,
+    drafts_revision: Signal<u64>,
+    key: Option<String>,
+    slot_idx: usize,
+) -> crate::ui::DraftCallback {
+    Box::new(move |opt_text, is_invalid| {
+        let dirty = state.with(|s| {
+            let Some(key) = key.as_ref() else {
+                return s.is_dirty();
+            };
+            if let Some(text) = opt_text {
+                if let Some(file_id) = s.current_file_id {
+                    s.drafts.set_file_text(
+                        key,
+                        file_id,
+                        convoy_draft_field(slot_idx),
+                        text.to_string(),
+                        false,
+                    );
+                }
+                let validation_error = is_invalid.then(|| s.t("units.invalid_draft"));
+                if let (true, Some(draft)) = (is_invalid, s.drafts.drafts.get_mut(key)) {
+                    draft.validation_error = validation_error;
+                }
+            } else {
+                s.drafts.remove(key);
+            }
+            s.is_dirty()
+        });
+        is_dirty.set(dirty);
+        drafts_revision.update(|revision| *revision = revision.wrapping_add(1));
+    })
+}
+
+fn clear_convoy_drafts(state: Stored<AppState>, slots: &[usize]) {
+    state.with(|s| {
+        let Some(file_id) = s.current_file_id else {
+            return;
+        };
+        for slot_idx in slots {
+            s.drafts
+                .remove_field(file_id, &convoy_draft_field(*slot_idx), None);
+        }
+    });
+}
+
+/// Resolves a convoy slot item name for a stored draft row.
+pub(crate) fn convoy_slot_title(state: &AppState, slot_idx: usize) -> Option<String> {
+    let save = state.save_file.as_ref()?;
+    let convoy = save.convoy().ok().flatten()?;
+    let slot = convoy.slots.get(slot_idx).filter(|slot| !slot.is_empty())?;
+    let item = slot.item.as_ref()?;
+    Some(state.item_name(item.id))
 }
 
 fn convoy_quantity_edits(state: &AppState) -> Vec<(NumericField, i64)> {

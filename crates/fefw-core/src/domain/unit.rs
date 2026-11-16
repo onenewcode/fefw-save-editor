@@ -168,6 +168,14 @@ pub struct UnitAggregate {
     pub classes: Vec<UnitClassEntry>,
     pub items: Vec<CarriedItem>,
     pub skill_lists: Vec<Vec<u32>>,
+    /// Byte ranges of each skill list section body, in `skill_lists` order.
+    ///
+    /// A list body starts just after its section's successor pointer and ends where the next
+    /// section begins. The tuple is `(body_start, body_end, entry_offsets)`, where each entry
+    /// offset points at the entry's tag byte. Editing a slot in place needs these bounds so the
+    /// write never crosses into a neighbouring section or another object, and so a same-size
+    /// replacement never has to move any byte.
+    pub skill_list_ranges: Vec<(usize, usize, Vec<usize>)>,
 }
 
 impl UnitAggregate {
@@ -274,6 +282,7 @@ impl UnitAggregate {
         // Parse sections: Section 0 is items, Section 1..N are skill lists
         let mut items = Vec::new();
         let mut skill_lists = Vec::new();
+        let mut skill_list_ranges = Vec::new();
         let mut cur = sec + 8;
         let mut sec_idx = 0;
 
@@ -296,16 +305,21 @@ impl UnitAggregate {
                     }
                 }
             } else {
-                // Skills / Arts
+                // Skills / Arts. Each entry is a tagged record; the slot offsets are kept so a
+                // value can be replaced in place without moving any other byte.
+                let body_start = cur + 4;
                 let mut skills = Vec::new();
+                let mut offsets = Vec::new();
                 while j + 5 <= nxt {
                     let b = payload[j];
                     if b == 0x43 || b == 0x41 {
                         let id = read_u32_le(&payload[j + 1..j + 5]);
+                        offsets.push(j);
                         skills.push(id);
                         j += 5;
                     } else if b == 0x61 && j + 13 <= nxt {
                         let id = read_u32_le(&payload[j + 1..j + 5]);
+                        offsets.push(j);
                         skills.push(id);
                         j += 13;
                     } else {
@@ -313,6 +327,7 @@ impl UnitAggregate {
                     }
                 }
                 skill_lists.push(skills);
+                skill_list_ranges.push((body_start, nxt, offsets));
             }
 
             cur = nxt;
@@ -335,6 +350,7 @@ impl UnitAggregate {
             classes,
             items,
             skill_lists,
+            skill_list_ranges,
         })
     }
 
@@ -403,6 +419,57 @@ impl UnitAggregate {
         if off < payload.len() {
             payload[off] = value;
         }
+    }
+
+    /// Replaces one skill list entry's id in place, keeping the entry's tag and size.
+    ///
+    /// The write is rejected when the slot does not exist or its recorded entry offsets are
+    /// stale relative to the current payload, because a wrong target would silently attribute a
+    /// different combat art or passive skill to the record.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaveError::Corrupted`] for an unknown list index, an unknown entry index, or
+    /// entry offsets outside the record's own section range.
+    pub fn write_skill_in_place(
+        &self,
+        payload: &mut [u8],
+        list_idx: usize,
+        entry_idx: usize,
+        skill_id: u32,
+    ) -> Result<()> {
+        let (body_start, body_end, offsets) =
+            self.skill_list_ranges.get(list_idx).ok_or_else(|| {
+                SaveError::Corrupted(format!(
+                    "skill list {list_idx} is outside this record's {} lists",
+                    self.skill_list_ranges.len()
+                ))
+            })?;
+        let offset = *offsets.get(entry_idx).ok_or_else(|| {
+            SaveError::Corrupted(format!(
+                "skill entry {entry_idx} is outside list {list_idx}'s {} entries",
+                offsets.len()
+            ))
+        })?;
+        if offset < *body_start || offset + 5 > *body_end {
+            return Err(SaveError::Corrupted(format!(
+                "skill entry {entry_idx} of list {list_idx} lies outside its section body"
+            )));
+        }
+        if offset + 5 > payload.len() {
+            return Err(SaveError::Corrupted(
+                "skill entry lies outside the payload".to_string(),
+            ));
+        }
+        // Only id-tagged entries are writable: their size is fixed, so no byte moves.
+        let tag = payload[offset];
+        if tag != 0x43 && tag != 0x41 {
+            return Err(SaveError::Corrupted(format!(
+                "skill entry {entry_idx} of list {list_idx} has an unsupported tag 0x{tag:02X}"
+            )));
+        }
+        write_u32_le(&mut payload[offset + 1..offset + 5], skill_id);
+        Ok(())
     }
 }
 

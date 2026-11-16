@@ -21,7 +21,7 @@ pub fn decode_ptr_usize(v: u32) -> Option<usize> {
 /// preserving the provided top 8 bits.
 #[inline]
 pub fn encode_ptr(target: usize, top_byte: u8) -> u32 {
-    let raw_ptr = (target + 32) as u32;
+    let raw_ptr = target.wrapping_add(32) as u32;
     ((top_byte as u32) << 24) | (raw_ptr & 0x00FF_FFFF)
 }
 
@@ -42,5 +42,6 @@ mod tests {
         assert_eq!(decode_ptr_usize(0), None);
         assert_eq!(decode_ptr_usize(encode_ptr(0x1200, 5)), Some(0x1200));
         assert_eq!(ptr_top_byte(encode_ptr(0x1200, 5)), 5);
+        assert_eq!(encode_ptr(usize::MAX, 0), 31);
     }
 }

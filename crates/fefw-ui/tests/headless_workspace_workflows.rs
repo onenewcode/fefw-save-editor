@@ -80,9 +80,9 @@ fn dirty_close_cancel_preserves_the_workspace_and_confirm_discards_it() -> Resul
     let mut headless = start_headless();
 
     headless.wait_for("Unit Studio")?;
-    headless.clear("label:Level (1..99)")?;
-    headless.type_text("label:Level (1..99)", "17")?;
-    headless.submit("label:Level (1..99)")?;
+    headless.clear("label:Level")?;
+    headless.type_text("label:Level", "17")?;
+    headless.submit("label:Level")?;
     headless.wait_for("Unsaved Changes")?;
 
     headless.press("role:button[Close Save]")?;
@@ -107,9 +107,9 @@ fn save_file_creates_a_version_and_reports_success() -> Result<(), String> {
     let mut headless = start_headless();
 
     headless.wait_for("Unit Studio")?;
-    headless.clear("label:Level (1..99)")?;
-    headless.type_text("label:Level (1..99)", "17")?;
-    headless.submit("label:Level (1..99)")?;
+    headless.clear("label:Level")?;
+    headless.type_text("label:Level", "17")?;
+    headless.submit("label:Level")?;
     headless.press("role:button[/Save File/]")?;
     headless.wait_for("role:button[Save File]")?;
     headless.wait_for("text:/version #2/")?;

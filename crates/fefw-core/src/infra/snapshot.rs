@@ -4,11 +4,12 @@
 //! allowing 1-click historical rollbacks with zero data loss.
 
 use std::fs;
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 use crate::error::{Result, SaveError};
 
@@ -51,11 +52,12 @@ pub(crate) fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp_path = path_with_suffix(target, ".tmp");
-    if let Err(e) = fs::write(&tmp_path, bytes) {
+    let (tmp_path, mut file) = unique_temp_file(target)?;
+    if let Err(e) = file.write_all(bytes).and_then(|_| file.flush()) {
         let _ = fs::remove_file(&tmp_path);
         return Err(SaveError::Io(e));
     }
+    drop(file);
     if let Err(e) = fs::rename(&tmp_path, target) {
         let _ = fs::remove_file(&tmp_path);
         return Err(SaveError::Io(e));
@@ -64,11 +66,16 @@ pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub(crate) fn atomic_copy(source: &Path, target: &Path) -> Result<()> {
-    let tmp_path = path_with_suffix(target, ".tmp");
-    if let Err(e) = fs::copy(source, &tmp_path) {
+    let (tmp_path, mut file) = unique_temp_file(target)?;
+    let copy_result = fs::File::open(source).and_then(|mut source_file| {
+        io::copy(&mut source_file, &mut file)?;
+        file.flush()
+    });
+    if let Err(e) = copy_result {
         let _ = fs::remove_file(&tmp_path);
         return Err(SaveError::Io(e));
     }
+    drop(file);
     if let Err(e) = fs::rename(&tmp_path, target) {
         let _ = fs::remove_file(&tmp_path);
         return Err(SaveError::Io(e));
@@ -93,17 +100,28 @@ pub(crate) fn backup_once(target: &Path) -> Result<()> {
     };
 
     if !bak_path.exists() {
-        let tmp_path = path_with_suffix(&bak_path, ".tmp");
-        if let Err(e) = fs::copy(target, &tmp_path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(SaveError::Io(e));
-        }
-        if let Err(e) = fs::rename(&tmp_path, &bak_path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(SaveError::Io(e));
-        }
+        atomic_copy(target, &bak_path)?;
     }
     Ok(())
+}
+
+fn unique_temp_file(target: &Path) -> Result<(PathBuf, fs::File)> {
+    for sequence in 0..u16::MAX {
+        let suffix = format!(".{}.{}.tmp", std::process::id(), sequence);
+        let path = path_with_suffix(target, &suffix);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(SaveError::Io(error)),
+        }
+    }
+    Err(SaveError::Io(io::Error::other(
+        "could not reserve a unique temporary path",
+    )))
 }
 
 /// Create a new milestone snapshot of a save slot file.
@@ -130,10 +148,10 @@ pub fn create_snapshot(save_path: impl AsRef<Path>, label: &str) -> Result<Snaps
     };
     fs::create_dir_all(&snapshots_dir)?;
 
-    let now_secs = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let clock = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let now_secs = clock.as_secs();
 
     let slot_name = save_path
         .file_name()
@@ -141,7 +159,7 @@ pub fn create_snapshot(save_path: impl AsRef<Path>, label: &str) -> Result<Snaps
         .unwrap_or("save")
         .to_string();
 
-    let id = format!("{}_{}", slot_name, now_secs);
+    let id = format!("{}_{}_{}", slot_name, now_secs, clock.subsec_nanos());
     let snapshot_file_name = format!("{}.snap", id);
     let target_path = snapshots_dir.join(&snapshot_file_name);
 
@@ -159,9 +177,8 @@ pub fn create_snapshot(save_path: impl AsRef<Path>, label: &str) -> Result<Snaps
     };
 
     let meta_path = snapshots_dir.join(format!("{}.meta.json", id));
-    let meta_json = serde_json::to_string_pretty(&meta).map_err(|e| {
-        SaveError::Corrupted(format!("snapshot metadata serialization failed: {e}"))
-    })?;
+    let meta_json = serde_json::to_string_pretty(&meta)
+        .map_err(|error| crate::error::json_error("snapshot metadata serialization", error))?;
     if let Err(e) = atomic_write(&meta_path, meta_json.as_bytes()) {
         let _ = fs::remove_file(&target_path);
         return Err(e);
@@ -205,18 +222,28 @@ pub fn list_snapshots(save_path: impl AsRef<Path>) -> Result<Vec<SnapshotMeta>> 
     for entry in fs::read_dir(snapshots_dir)? {
         let entry = entry?;
         let p = entry.path();
-        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+        if !p
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".meta.json"))
+        {
             continue;
         }
-        let content = match fs::read_to_string(&p) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-        if let Some(meta) = serde_json::from_str::<SnapshotMeta>(&content)
-            .ok()
-            .filter(|m| m.slot_name == slot_name && m.file_path.exists())
-        {
-            results.push(meta);
+        match fs::read_to_string(&p)
+            .map_err(SaveError::Io)
+            .and_then(|content| {
+                serde_json::from_str::<SnapshotMeta>(&content).map_err(|error| {
+                    crate::error::json_error(
+                        format_args!("snapshot metadata at {}", p.display()),
+                        error,
+                    )
+                })
+            }) {
+            Ok(meta) if meta.slot_name == slot_name && meta.file_path.exists() => {
+                results.push(meta)
+            }
+            Ok(_) => {}
+            Err(error) => warn!(path = %p.display(), %error, "skipping snapshot metadata"),
         }
     }
 
@@ -287,6 +314,78 @@ mod tests {
             fs::read(path_with_suffix(&save_path, ".bak")).unwrap(),
             b"CORRUPTED_OVERWRITTEN_SAVE"
         );
+
+        let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn test_atomic_write_uses_unique_temporary_and_cleans_up() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "fefw_snapshot_metadata_test_{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let save_path = temp_dir.join("Chapter_01");
+        fs::write(&save_path, b"ORIGINAL_SAVE_PAYLOAD").expect("write save");
+        let snapshots_dir = temp_dir.join(SNAPSHOTS_DIR_NAME);
+        fs::create_dir_all(&snapshots_dir).expect("create snapshots dir");
+
+        atomic_write(&save_path, b"ORIGINAL_SAVE_PAYLOAD").expect("exercise atomic write");
+        assert_eq!(
+            fs::read(&save_path).expect("read save"),
+            b"ORIGINAL_SAVE_PAYLOAD"
+        );
+        assert!(
+            fs::read_dir(&temp_dir)
+                .expect("read temp dir")
+                .all(|entry| !entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".tmp"))
+        );
+
+        let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn test_list_snapshots_skips_corrupt_metadata() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "fefw_snapshot_corrupt_metadata_test_{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let save_path = temp_dir.join("Chapter_01");
+        fs::write(&save_path, b"ORIGINAL_SAVE_PAYLOAD").expect("write save");
+        let snapshots_dir = temp_dir.join(SNAPSHOTS_DIR_NAME);
+        fs::create_dir_all(&snapshots_dir).expect("create snapshots dir");
+        fs::write(snapshots_dir.join("broken.meta.json"), b"not json").expect("write metadata");
+
+        assert!(
+            list_snapshots(&save_path)
+                .expect("list snapshots")
+                .is_empty()
+        );
+
+        let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn test_list_snapshots_keeps_valid_metadata_beside_corrupt_metadata() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "fefw_snapshot_mixed_metadata_test_{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let save_path = temp_dir.join("Chapter_01");
+        fs::write(&save_path, b"ORIGINAL_SAVE_PAYLOAD").expect("write save");
+        let meta = create_snapshot(&save_path, "Before Boss Fight").expect("create snapshot");
+        let snapshots_dir = temp_dir.join(SNAPSHOTS_DIR_NAME);
+        fs::write(snapshots_dir.join("broken.meta.json"), b"not json").expect("write metadata");
+
+        let snapshots = list_snapshots(&save_path).expect("list snapshots");
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].id, meta.id);
 
         let _ = fs::remove_dir_all(temp_dir);
     }

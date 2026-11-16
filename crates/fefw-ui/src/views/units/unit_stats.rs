@@ -5,7 +5,7 @@
 //! - Bounded numeric inputs (0..=50) with stable-record batch publication
 //! - God Mode and Base Reset presets with guarded modal confirmation
 
-use fefw_core::app::workspace::{NumericField, OpaqueRecordId, UnitStat};
+use fefw_core::app::workspace::{FieldId, NumericField, OpaqueRecordId, UnitStat};
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
@@ -15,14 +15,33 @@ use crate::ui::{
     confirm_dialog, ui_button, ui_number_input,
 };
 use crate::views::number_input_labels;
+use crate::views::units::{unit_draft_callback, unit_draft_key};
+
+/// Stable draft field ids for the nine stats, in `UnitStat::to_array` order.
+fn stat_draft_field_id(index: usize) -> &'static str {
+    const IDS: [&str; 9] = [
+        "unit.stat.hp",
+        "unit.stat.str",
+        "unit.stat.mag",
+        "unit.stat.dex",
+        "unit.stat.spd",
+        "unit.stat.lck",
+        "unit.stat.def",
+        "unit.stat.res",
+        "unit.stat.cha",
+    ];
+    IDS[index]
+}
 
 /// Renders the 9-dimensional gained battle stats panel for `unit_idx`.
 pub fn render_unit_stats(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
+    drafts_revision: Signal<u64>,
+    inspector_rev: Signal<usize>,
     unit_idx: usize,
-    compact: bool,
+    _compact: bool,
 ) -> impl IntoElement {
     let confirm_reset_open = signal(false);
     let record_id = state.with(|s| s.unit_record_id(unit_idx));
@@ -60,128 +79,140 @@ pub fn render_unit_stats(
 
     let stat_labels = state.with(|s| {
         [
-            ("HP", s.t("stats.hp")),
-            ("Str", s.t("stats.str")),
-            ("Mag", s.t("stats.mag")),
-            ("Dex", s.t("stats.dex")),
-            ("Spd", s.t("stats.spd")),
-            ("Lck", s.t("stats.lck")),
-            ("Def", s.t("stats.def")),
-            ("Res", s.t("stats.res")),
-            ("Cha", s.t("stats.cha")),
+            s.t("stats.hp"),
+            s.t("stats.str"),
+            s.t("stats.mag"),
+            s.t("stats.dex"),
+            s.t("stats.spd"),
+            s.t("stats.lck"),
+            s.t("stats.def"),
+            s.t("stats.res"),
+            s.t("stats.cha"),
         ]
     });
     let number_labels = number_input_labels(state);
 
-    let (stats_title, god_mode_lbl, reset_lbl, reset_dlg_title, reset_dlg_desc, cancel_lbl) = state
-        .with(|s| {
-            (
-                s.t("units.stats_title"),
-                s.t("units.stats_god_mode"),
-                s.t("units.stats_reset_gained"),
-                s.t("units.stats_reset_dialog_title"),
-                s.t("units.stats_reset_dialog_desc"),
-                s.t("action.cancel"),
-            )
-        });
-    let columns = if compact { 3 } else { 2 };
+    let (
+        stats_title,
+        stats_desc,
+        god_mode_lbl,
+        reset_lbl,
+        reset_dlg_title,
+        reset_dlg_desc,
+        cancel_lbl,
+    ) = state.with(|s| {
+        (
+            s.t("units.stats_title"),
+            s.t("units.stats_desc"),
+            s.t("units.stats_god_mode"),
+            s.t("units.stats_reset_gained"),
+            s.t("units.stats_reset_dialog_title"),
+            s.t("units.stats_reset_dialog_desc"),
+            s.t("action.cancel"),
+        )
+    });
+    // Three columns of short rows: nine stats fit in three compact rows.
+    let columns = 3;
 
     card_panel(
         stats_title,
-        None::<String>,
+        Some(stats_desc),
         view()
             .flex_col()
             .gap(px(8.0))
             // 1. Stats Grid
-            .child(
-                view().grid().grid_cols(columns).gap(px(6.0)).children(
-                    stat_labels
-                        .iter()
-                        .enumerate()
-                        .map(|(stat_idx, (code, full_name))| {
-                            let sig = stat_signals[stat_idx];
-                            let stat = stat_fields[stat_idx];
+            .child(view().grid().grid_cols(columns).gap(px(6.0)).children(
+                stat_labels.iter().enumerate().map(|(stat_idx, full_name)| {
+                    let sig = stat_signals[stat_idx];
+                    let stat = stat_fields[stat_idx];
+                    let draft_key = unit_draft_key(state, record_id, &format!("stat.{stat_idx}"));
+                    let draft = draft_key.as_ref().and_then(|key| {
+                        state.with(|s| {
+                            s.drafts
+                                .get(key)
+                                .map(|draft| SharedString::from(draft.raw_text.clone()))
+                        })
+                    });
 
+                    // One compact row per stat: the localized name on the left, the value
+                    // control on the right. Only the name is shown: the abbreviation adds
+                    // no information beside it, and dropping it keeps the localized name
+                    // from truncating in a third-width cell. The progress bar is gone
+                    // because the number already states the value.
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .min_w(px(0.0))
+                        .gap(px(4.0))
+                        .px(px(5.0))
+                        .py(px(2.0))
+                        .rounded_sm()
+                        .bg(colors::BG_CARD_SUBTLE)
+                        .child(
                             view()
-                                .flex_col()
+                                .flex_row()
+                                .flex_1()
                                 .min_w(px(0.0))
+                                .items_center()
                                 .gap(px(4.0))
-                                .p(px(5.0))
-                                .rounded_md()
-                                .bg(colors::BG_CARD_SUBTLE)
-                                .border(px(1.0))
-                                .border_color(colors::BORDER_SUBTLE)
                                 .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(
-                                            text(*code)
-                                                .w(px(28.0))
-                                                .text_xs()
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(colors::TEXT_ACCENT),
-                                        )
-                                        .child(
-                                            text(full_name.clone())
-                                                .flex_1()
-                                                .min_w(px(0.0))
-                                                .truncate()
-                                                .text_xs()
-                                                .text_color(colors::TEXT_SECONDARY),
-                                        ),
-                                )
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(
-                                            view()
-                                                .flex_1()
-                                                .min_w(px(24.0))
-                                                .h(px(4.0))
-                                                .bg(colors::BG_INPUT)
-                                                .rounded_full()
-                                                .child(
-                                                    view()
-                                                        .h_full()
-                                                        .rounded_full()
-                                                        .bg(colors::TEXT_ACCENT)
-                                                        .w(move || {
-                                                            let val = sig.get().clamp(0, 50) as f32;
-                                                            relative(val / 50.0)
-                                                        }),
-                                                ),
-                                        )
-                                        .child(ui_number_input(
-                                            NumberInputProps::new(
-                                                sig,
-                                                0i16,
-                                                50i16,
-                                                1i16,
-                                                number_labels.clone(),
-                                                move |new_val: i16| {
-                                                    sig.set(new_val);
-                                                    let success_message =
-                                                        state.with(|s| s.t("units.stats_updated"));
-                                                    publish_unit_stat_batch(
-                                                        state,
-                                                        status_text,
-                                                        is_dirty,
-                                                        record_id,
-                                                        &[(stat, i64::from(new_val))],
-                                                        &success_message,
-                                                    );
-                                                },
-                                            )
-                                            .accessibility_label(full_name.clone()),
-                                        )),
-                                )
-                        }),
-                ),
-            )
+                                    text(full_name.clone())
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors::TEXT_SECONDARY),
+                                ),
+                        )
+                        .child(ui_number_input(
+                            NumberInputProps::new(
+                                sig,
+                                0i16,
+                                50i16,
+                                1i16,
+                                number_labels.clone(),
+                                move |new_val: i16| {
+                                    let success_message =
+                                        state.with(|s| s.t("units.stats_updated"));
+                                    let succeeded = publish_unit_stat_batch(
+                                        state,
+                                        status_text,
+                                        is_dirty,
+                                        record_id,
+                                        &[(stat, i64::from(new_val))],
+                                        &success_message,
+                                    );
+                                    if succeeded {
+                                        sig.set(new_val);
+                                    } else {
+                                        let confirmed = state.with(|s| {
+                                            s.save_file
+                                                .as_ref()
+                                                .and_then(|save| save.unit_at(unit_idx).ok())
+                                                .map(|unit| unit.stats.to_array()[stat_idx])
+                                                .unwrap_or_default()
+                                        });
+                                        sig.set(confirmed);
+                                    }
+                                    succeeded
+                                },
+                            )
+                            .compact()
+                            .accessibility_label(full_name.clone())
+                            .initial_draft(draft)
+                            .on_draft(unit_draft_callback(
+                                state,
+                                is_dirty,
+                                drafts_revision,
+                                draft_key,
+                                record_id,
+                                stat_draft_field_id(stat_idx),
+                            )),
+                        ))
+                }),
+            ))
             // 2. Presets Action Bar
             .child(
                 view()
@@ -205,9 +236,17 @@ pub fn render_unit_stats(
                                 &values,
                                 &success_message,
                             ) {
+                                clear_stat_drafts(state, record_id);
+                                is_dirty.set(state.with(|s| s.is_dirty()));
+                                drafts_revision.update(|revision| {
+                                    *revision = revision.wrapping_add(1);
+                                });
                                 for signal in &stat_signals {
                                     signal.set(50);
                                 }
+                                inspector_rev.update(|revision| {
+                                    *revision = revision.wrapping_add(1);
+                                });
                             }
                         },
                     ))
@@ -242,14 +281,41 @@ pub fn render_unit_stats(
                         &values,
                         &success_message,
                     ) {
+                        clear_stat_drafts(state, record_id);
+                        is_dirty.set(state.with(|s| s.is_dirty()));
+                        drafts_revision.update(|revision| {
+                            *revision = revision.wrapping_add(1);
+                        });
                         for signal in &stat_signals {
                             signal.set(0);
                         }
+                        inspector_rev.update(|revision| {
+                            *revision = revision.wrapping_add(1);
+                        });
                     }
                 },
                 move || {},
             )),
     )
+}
+
+/// Batch presets replace every stat, so any restored per-stat draft is stale afterwards.
+fn clear_stat_drafts(state: Stored<AppState>, record_id: Option<OpaqueRecordId>) {
+    let Some(record_id) = record_id else {
+        return;
+    };
+    state.with(|s| {
+        let Some(file_id) = s.current_file_id else {
+            return;
+        };
+        for index in 0..9 {
+            s.drafts.remove_field(
+                file_id,
+                &FieldId::new(stat_draft_field_id(index)),
+                Some(record_id),
+            );
+        }
+    });
 }
 
 fn publish_unit_stat_batch(

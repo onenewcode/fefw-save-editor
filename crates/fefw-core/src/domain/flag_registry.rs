@@ -193,26 +193,35 @@ impl FlagRegistryAggregate {
         for map in &mut self.maps {
             for fl in &mut map.flags {
                 if fl.hash == hash {
-                    if fl.is_wide {
+                    let needs_wide = !(0..=254).contains(&new_val);
+                    if fl.is_wide == needs_wide {
                         fl.value = new_val;
                         if fl.val_offset + 4 <= payload.len() {
-                            write_i32_le(&mut payload[fl.val_offset..fl.val_offset + 4], new_val);
+                            if fl.is_wide {
+                                write_i32_le(
+                                    &mut payload[fl.val_offset..fl.val_offset + 4],
+                                    new_val,
+                                );
+                            } else {
+                                payload[fl.val_offset] = new_val as u8;
+                            }
                             return Ok(true);
                         }
-                    } else if (0..=254).contains(&new_val) {
-                        fl.value = new_val;
-                        if fl.val_offset < payload.len() {
-                            payload[fl.val_offset] = new_val as u8;
-                            return Ok(true);
-                        }
-                    } else {
-                        // Narrow flag converting to wide requires AST splice
-                        return Ok(false);
                     }
+                    return Ok(false);
                 }
             }
         }
         Ok(false)
+    }
+
+    pub fn find(&self, hash: u32) -> Option<(usize, usize)> {
+        self.maps.iter().enumerate().find_map(|(map_index, map)| {
+            map.flags
+                .iter()
+                .position(|flag| flag.hash == hash)
+                .map(|flag_index| (map_index, flag_index))
+        })
     }
 }
 

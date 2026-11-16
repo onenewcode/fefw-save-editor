@@ -144,8 +144,14 @@ pub fn history_restore_pane(
                                     }
                                     Err(error) => {
                                         tracing::warn!(%error, "version restore failed");
-                                        s.status_message =
-                                            Some((s.t("history.restore_failed"), true));
+                                        let message =
+                                            if error.to_string().contains("unsettled field inputs")
+                                            {
+                                                s.t("history.restore_blocked_dirty")
+                                            } else {
+                                                s.t("history.restore_failed")
+                                            };
+                                        s.status_message = Some((message, true));
                                     }
                                 }
                                 s.status_message.clone()

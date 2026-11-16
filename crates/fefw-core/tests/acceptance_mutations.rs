@@ -1,9 +1,10 @@
 //! Comprehensive Acceptance Testing for All 38 Save Mutation Operations.
 //! Validates 100% functional equivalence against AC-MUT-01 through AC-MUT-38.
 
+use fefw_core::SaveFile;
 use fefw_core::domain::convoy::{CONVOY_CAPACITY, ConvoyAggregate, ConvoySlot};
 use fefw_core::domain::economy::{EconomyAggregate, GameSettings};
-use fefw_core::domain::flag_registry::FlagMap;
+use fefw_core::domain::flag_registry::{FlagMap, FlagRegistryAggregate};
 use fefw_core::domain::mounts::{
     LEGION_CAPACITY, Legion, LegionPool, RIDE_CAPACITY, Ride, RidePool,
 };
@@ -14,6 +15,46 @@ use fefw_core::infra::endian::{read_u16_le, read_u32_le, write_u16_le, write_u32
 use fefw_core::infra::hash::{fnv1_32, fnv1a_32, id_hash};
 use fefw_core::infra::pointer::encode_ptr;
 use fefw_core::infra::splice::splice;
+
+fn flag_save() -> SaveFile {
+    let mut map = FlagMap {
+        map_index: 0,
+        start: 4,
+        flags: Vec::new(),
+    };
+    map.add_flag(0xAA11, 1);
+    let mut body = map.serialize_body().expect("serialize flag map");
+    while !body.len().is_multiple_of(4) {
+        body.push(0);
+    }
+    let node_start = 4;
+    let node_end = node_start + 4 + body.len();
+    let table_offset = node_end + 8;
+    let mut payload = vec![0u8; table_offset + 8];
+    write_u32_le(&mut payload[0..4], encode_ptr(table_offset, 1));
+    write_u32_le(
+        &mut payload[node_start..node_start + 4],
+        encode_ptr(node_end, 0),
+    );
+    payload[node_start + 4..node_end].copy_from_slice(&body);
+    write_u32_le(
+        &mut payload[table_offset..table_offset + 4],
+        fnv1_32(b"GameUserData"),
+    );
+    write_u32_le(
+        &mut payload[table_offset + 4..table_offset + 8],
+        encode_ptr(node_start, 0),
+    );
+
+    let save = SaveFile::from_payload(payload).expect("parse flag save");
+    assert_eq!(
+        FlagRegistryAggregate::scan(&save.container().payload, node_start, node_end)
+            .maps
+            .len(),
+        1
+    );
+    save
+}
 
 #[test]
 fn test_ac_mut_01_to_08_unit_attributes_and_masteries() {
@@ -35,6 +76,7 @@ fn test_ac_mut_01_to_08_unit_attributes_and_masteries() {
         classes: Vec::new(),
         items: Vec::new(),
         skill_lists: Vec::new(),
+        skill_list_ranges: Vec::new(),
     };
 
     let target_stats = UnitStats {
@@ -263,6 +305,20 @@ fn test_ac_mut_30_to_35_flags_economy_and_settings() {
     assert!(map.remove_flag(0xAA11));
     assert_eq!(map.flags.len(), 1);
     assert!(!map.remove_flag(0xAA11)); // already removed
+
+    let mut save = flag_save();
+    assert_eq!(save.get_flag_value(0xAA11), Some(1));
+    save.set_flag(0xAA11, 500_000).expect("promote narrow flag");
+    assert_eq!(save.get_flag_value(0xAA11), Some(500_000));
+    assert!(save.flags().maps[0].flags[0].is_wide);
+    save.set_flag(0xAA11, -1).expect("update wide flag");
+    assert_eq!(save.get_flag_value(0xAA11), Some(-1));
+    save.set_flag(0xAA11, 7).expect("demote wide flag");
+    assert_eq!(save.get_flag_value(0xAA11), Some(7));
+    assert!(!save.flags().maps[0].flags[0].is_wide);
+    assert!(save.remove_flag(0xAA11).expect("remove flag"));
+    assert_eq!(save.get_flag_value(0xAA11), None);
+    assert!(!save.remove_flag(0xAA11).expect("remove missing flag"));
 
     // AC-MUT-33: set_gold (GameUserData +6)
     let mut user_data = vec![0u8; 32];

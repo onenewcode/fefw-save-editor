@@ -13,8 +13,8 @@ use nsh_core::prelude::*;
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    ButtonSize, ButtonVariant, DraftCallback, NumberInputProps, card_panel, ui_button,
-    ui_number_input,
+    ButtonSize, ButtonVariant, DraftCallback, NumberInputProps, card_panel, format_integer,
+    ui_button, ui_number_input,
 };
 use crate::views::number_input_labels;
 
@@ -45,6 +45,10 @@ pub fn economy_pane(
     let gold_sig = signal(cur_gold);
     let renown_sig = signal(cur_renown);
     let karma_sig = signal(cur_karma);
+    // Preset buttons must also reset a mounted field that still contains a local draft.
+    let gold_reset = signal(0u64);
+    let renown_reset = signal(0u64);
+    let karma_reset = signal(0u64);
     let diff_sig = signal(cur_diff);
     let mode_sig = signal(cur_mode);
     let playthrough_sig = signal(cur_playthrough);
@@ -101,6 +105,7 @@ pub fn economy_pane(
                     1000,
                     gold_suffix,
                     &[50_000, 500_000],
+                    gold_reset,
                     state,
                     status_text,
                     is_dirty,
@@ -116,6 +121,7 @@ pub fn economy_pane(
                     500,
                     points_suffix,
                     &[10_000],
+                    renown_reset,
                     state,
                     status_text,
                     is_dirty,
@@ -131,6 +137,7 @@ pub fn economy_pane(
                     100,
                     shards_suffix,
                     &[5_000],
+                    karma_reset,
                     state,
                     status_text,
                     is_dirty,
@@ -142,11 +149,6 @@ pub fn economy_pane(
                     ButtonVariant::Primary,
                     ButtonSize::Sm,
                     move || {
-                        state.with(|s| {
-                            s.drafts.remove("economy:gold");
-                            s.drafts.remove("economy:renown");
-                            s.drafts.remove("economy:karma");
-                        });
                         let applied = publish_numeric_edits(
                             state,
                             status_text,
@@ -159,9 +161,19 @@ pub fn economy_pane(
                             &state.with(|s| s.t("status.command_succeeded")),
                         );
                         if applied {
+                            state.with(|s| {
+                                s.drafts.remove("economy:gold");
+                                s.drafts.remove("economy:renown");
+                                s.drafts.remove("economy:karma");
+                            });
+                            is_dirty.set(state.with(|s| s.is_dirty()));
+                            state.with(|s| s.refresh_pending_change_count());
                             gold_sig.set(9_999_999);
                             renown_sig.set(999_999);
                             karma_sig.set(999_999);
+                            for token in [gold_reset, renown_reset, karma_reset] {
+                                token.update(|revision| *revision = revision.wrapping_add(1));
+                            }
                         }
                     },
                 ))),
@@ -249,7 +261,7 @@ pub fn economy_pane(
                                         is_dirty,
                                         &[(NumericField::Playthrough, i64::from(new_pt))],
                                         &state.with(|s| s.t("status.command_succeeded")),
-                                    );
+                                    )
                                 },
                             )
                             .accessibility_label(pt_lbl)
@@ -277,6 +289,7 @@ pub fn economy_pane(
                                         s.is_dirty()
                                     });
                                     is_dirty.set(dirty);
+                                    state.with(|s| s.refresh_pending_change_count());
                                 },
                             )),
                         )),
@@ -294,6 +307,7 @@ fn currency_control_row(
     step: u32,
     suffix: String,
     presets: &[u32],
+    reset_token: Signal<u64>,
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
@@ -323,6 +337,7 @@ fn currency_control_row(
             s.is_dirty()
         });
         is_dirty.set(dirty);
+        state.with(|s| s.refresh_pending_change_count());
     });
 
     let mut row_view = view()
@@ -344,25 +359,23 @@ fn currency_control_row(
                         is_dirty,
                         &[(field, i64::from(val))],
                         &success_message,
-                    );
+                    )
                 },
             )
             .accessibility_label(input_label)
             .suffix(suffix.clone())
+            .reset_token(reset_token)
             .on_draft(on_draft),
         ));
 
     for &add_amount in presets {
-        let btn_label = format!("+{add_amount}");
+        let btn_label = format!("+{}", format_integer(i64::from(add_amount)));
         let draft_key_preset = draft_key.clone();
         row_view = row_view.child(ui_button(
             btn_label,
             ButtonVariant::Secondary,
             ButtonSize::Sm,
             move || {
-                state.with(|s| {
-                    s.drafts.remove(&draft_key_preset);
-                });
                 let next = state.with(|s| (query_fn(s) + add_amount).min(max_val));
                 let success_message = state.with(|s| s.t("status.command_succeeded"));
                 if publish_numeric_edits(
@@ -372,7 +385,13 @@ fn currency_control_row(
                     &[(field, i64::from(next))],
                     &success_message,
                 ) {
+                    state.with(|s| {
+                        s.drafts.remove(&draft_key_preset);
+                    });
+                    is_dirty.set(state.with(|s| s.is_dirty()));
+                    state.with(|s| s.refresh_pending_change_count());
                     sig.set(next);
+                    reset_token.update(|revision| *revision = revision.wrapping_add(1));
                 }
             },
         ));
@@ -381,17 +400,14 @@ fn currency_control_row(
     let draft_key_max = draft_key;
     let max_label = state.with(|s| {
         s.t("economy.set_max")
-            .replace("{max}", &max_val.to_string())
+            .replace("{max}", &format_integer(i64::from(max_val)))
             .replace("{suffix}", &suffix)
     });
     row_view = row_view.child(ui_button(
         max_label,
-        ButtonVariant::Primary,
+        ButtonVariant::Secondary,
         ButtonSize::Sm,
         move || {
-            state.with(|s| {
-                s.drafts.remove(&draft_key_max);
-            });
             let success_message = state.with(|s| s.t("status.command_succeeded"));
             if publish_numeric_edits(
                 state,
@@ -400,7 +416,13 @@ fn currency_control_row(
                 &[(field, i64::from(max_val))],
                 &success_message,
             ) {
+                state.with(|s| {
+                    s.drafts.remove(&draft_key_max);
+                });
+                is_dirty.set(state.with(|s| s.is_dirty()));
+                state.with(|s| s.refresh_pending_change_count());
                 sig.set(max_val);
+                reset_token.update(|revision| *revision = revision.wrapping_add(1));
             }
         },
     ));
@@ -433,17 +455,21 @@ fn publish_numeric_edits(
     succeeded
 }
 
+/// One labelled form row: the label keeps a stable width so fields align down the card,
+/// while the control group starts immediately after it instead of floating at the window edge.
 fn setting_row(label: impl Into<String>, controls: impl IntoElement) -> impl IntoElement {
     view()
         .flex_row()
+        .flex_wrap()
         .items_center()
-        .justify_between()
+        .gap(px(12.0))
         .px(px(12.0))
         .py(px(8.0))
         .bg(colors::BG_CARD_SUBTLE)
         .rounded_md()
         .child(
             text(label.into())
+                .w(px(150.0))
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(colors::TEXT_PRIMARY),

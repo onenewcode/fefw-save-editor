@@ -4,9 +4,11 @@ use std::collections::{HashMap, hash_map::Entry};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use fefw_assets::ItemKind;
 use tracing::{debug, info};
 
 use crate::diagnostics::{ExtractionReport, preview, sample_debug};
+use crate::item_table::ItemTableReader;
 use crate::msbt::{MsbtFile, MsbtReport};
 
 const STAGE: &str = "romfs";
@@ -185,25 +187,47 @@ impl RomFsExtractor {
     }
 
     /// Locate message directory for a specific language code.
-    pub fn find_msg_dir(&self, lang: &str) -> Option<PathBuf> {
+    pub fn find_msg_dir(&self, lang: &str, report: &mut ExtractionReport) -> Option<PathBuf> {
         let candidate = self.rom_root.join("Msg").join(lang);
         if candidate.is_dir() {
             return Some(candidate);
         }
         let msg_root = self.rom_root.join("Msg");
-        let Ok(entries) = fs::read_dir(&msg_root) else {
-            return None;
+        let entries = match fs::read_dir(&msg_root) {
+            Ok(entries) => entries,
+            Err(error) => {
+                report.failed(
+                    STAGE,
+                    "unreadable_msg_root",
+                    "continuing without Japanese identifier aliases",
+                    format!("path={}, error={error}", msg_root.display()),
+                );
+                return None;
+            }
         };
-        entries
-            .filter_map(Result::ok)
-            .find(|entry| {
-                entry.path().is_dir()
-                    && entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|name| normalize_language_code(name) == lang)
-            })
-            .map(|entry| entry.path())
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    report.failed(
+                        STAGE,
+                        "unreadable_directory_entry",
+                        "continuing Japanese language lookup",
+                        format!("path={}, error={error}", msg_root.display()),
+                    );
+                    continue;
+                }
+            };
+            if entry.path().is_dir()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| normalize_language_code(name) == lang)
+            {
+                return Some(entry.path());
+            }
+        }
+        None
     }
 
     /// Read all MSBT files in a language folder into a label -> text dictionary.
@@ -237,7 +261,13 @@ impl RomFsExtractor {
                         );
                         continue;
                     };
-                    if !file_name.contains(".msbt") {
+                    let is_msbt = ["msbt", "zst"].contains(
+                        &path
+                            .extension()
+                            .and_then(|extension| extension.to_str())
+                            .unwrap_or_default(),
+                    ) && file_name.contains(".msbt");
+                    if !is_msbt {
                         ignored_entries.push(file_name.to_string());
                         continue;
                     }
@@ -331,7 +361,7 @@ impl RomFsExtractor {
         }
 
         if map.is_empty() {
-            report.failed(
+            report.fallback(
                 STAGE,
                 "empty_message_catalog",
                 "falling back to raw identifiers",
@@ -339,6 +369,42 @@ impl RomFsExtractor {
             );
         }
         map
+    }
+
+    /// Decode native item kind metadata from `GameData/Item.bin`.
+    pub fn load_item_table(&self, report: &mut ExtractionReport) -> HashMap<String, ItemKind> {
+        let path = self.rom_root.join("GameData").join("Item.bin");
+        let raw = match fs::read(&path) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                report.failed(
+                    STAGE,
+                    "missing_item_table",
+                    "continuing without native item categories",
+                    format!("path={}", path.display()),
+                );
+                return HashMap::new();
+            }
+            Err(error) => {
+                report.failed(
+                    STAGE,
+                    "unreadable_item_table",
+                    "continuing without native item categories",
+                    format!("path={}, error={error}", path.display()),
+                );
+                return HashMap::new();
+            }
+        };
+        let item_table = ItemTableReader::parse_bytes(&raw, report);
+        if item_table.is_empty() {
+            report.failed(
+                STAGE,
+                "empty_item_table",
+                "continuing without native item categories",
+                format!("path={}, bytes={}", path.display(), raw.len()),
+            );
+        }
+        item_table
     }
 
     /// Extract strings from game binary data files (`GameData/*.bin`).

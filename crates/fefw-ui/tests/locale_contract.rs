@@ -321,6 +321,8 @@ fn retired_application_actions_do_not_return_to_the_ui() {
         "action.redo",
         "action.open",
         "action.save_as",
+        "units.clone_unit",
+        "units.units_cloned",
     ];
 
     for (code, entries) in load_locales() {

@@ -24,6 +24,7 @@ pub struct WorkspaceShellProps {
     pub selected_unit: Signal<usize>,
     pub lang_signal: Signal<String>,
     pub file_revision: Signal<u64>,
+    pub drafts_revision: Signal<u64>,
 }
 
 pub fn render_workspace_shell(
@@ -38,6 +39,7 @@ pub fn render_workspace_shell(
         selected_unit,
         lang_signal,
         file_revision,
+        drafts_revision,
     } = props;
 
     dynamic(move || {
@@ -70,6 +72,8 @@ pub fn render_workspace_shell(
                     status_text,
                     is_dirty,
                     active_view,
+                    drafts_revision,
+                    file_revision,
                 ))
                 .into_element(),
             ActiveView::History => scroll()
@@ -92,6 +96,7 @@ pub fn render_workspace_shell(
                 selected_unit,
                 lang_signal,
                 file_revision,
+                drafts_revision,
                 compact,
             ),
         }
@@ -107,6 +112,7 @@ fn render_editor_workspace(
     selected_unit: Signal<usize>,
     lang_signal: Signal<String>,
     file_revision: Signal<u64>,
+    drafts_revision: Signal<u64>,
     compact: bool,
 ) -> AnyElement {
     let title = view()
@@ -186,18 +192,27 @@ fn render_editor_workspace(
                     let _ = file_revision.get();
                     let _ = lang_signal.get();
                     match active_tab.get() {
-                        Tab::Units => {
-                            units_pane(state, status_text, selected_unit, is_dirty, compact)
-                                .into_element()
-                        }
+                        Tab::Units => units_pane(
+                            state,
+                            status_text,
+                            selected_unit,
+                            is_dirty,
+                            drafts_revision,
+                            compact,
+                        )
+                        .into_element(),
                         Tab::Convoy => {
-                            convoy_pane(state, status_text, is_dirty, compact).into_element()
+                            convoy_pane(state, status_text, is_dirty, drafts_revision, compact)
+                                .into_element()
                         }
                         Tab::Economy => scroll()
                             .flex_1()
                             .child(economy_pane(state, status_text, is_dirty))
                             .into_element(),
-                        Tab::Supports => supports_pane(state, status_text, compact).into_element(),
+                        Tab::Supports => {
+                            supports_pane(state, status_text, is_dirty, drafts_revision, compact)
+                                .into_element()
+                        }
                         Tab::Flags => flags_pane(state, status_text, compact).into_element(),
                     }
                 })),

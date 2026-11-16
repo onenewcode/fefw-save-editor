@@ -16,7 +16,7 @@ pub fn render_unit_inventory(
     state: Stored<AppState>,
     _status_text: Signal<Option<(String, bool)>>,
     unit_idx: usize,
-    compact: bool,
+    _compact: bool,
 ) -> impl IntoElement {
     let empty_slot_lbl = state.with(|s| s.t("units.empty_slot"));
     let empty_lbl_clone = empty_slot_lbl.clone();
@@ -52,7 +52,7 @@ pub fn render_unit_inventory(
             s.t("catalog.item_id"),
         )
     });
-    let columns = if compact { 3 } else { 6 };
+    let columns = 3;
 
     card_panel(
         title_text,
@@ -78,6 +78,11 @@ pub fn render_unit_inventory(
                 } else {
                     item_opt.map(|(_, _, n, _)| n.clone()).unwrap_or_default()
                 };
+                // An item the catalog cannot name falls back to "Item 0x…", which is why its id
+                // must stay visible exactly then.
+                let name_is_unresolved = display_name.starts_with("Item 0x")
+                    || display_name.starts_with("道具 0x")
+                    || display_name.starts_with("アイテム 0x");
 
                 view()
                     .min_w(px(0.0))
@@ -120,15 +125,22 @@ pub fn render_unit_inventory(
                                         colors::TEXT_PRIMARY
                                     }),
                             )
-                            .child(
-                                text(if is_empty {
-                                    "--".to_string()
-                                } else {
-                                    item_label.replace("{id}", &format!("{item_id:#010x}"))
-                                })
-                                .text_xs()
-                                .text_color(colors::TEXT_MUTED),
-                            ),
+                            // A raw item id is an implementation value, not something a player
+                            // reads: the localized name already identifies the item, and the id
+                            // beside every card only adds noise. Only an unnamed item keeps its
+                            // hex identity, so nothing looks resolved that is not.
+                            .child(when(
+                                move || is_empty || name_is_unresolved,
+                                move || {
+                                    text(if is_empty {
+                                        "--".to_string()
+                                    } else {
+                                        item_label.replace("{id}", &format!("{item_id:#010x}"))
+                                    })
+                                    .text_xs()
+                                    .text_color(colors::TEXT_MUTED)
+                                },
+                            )),
                     )
             })),
     )
