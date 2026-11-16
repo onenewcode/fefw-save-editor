@@ -3,7 +3,7 @@
 The application layer (`fefw-core::app`) orchestrates domain mutations and queries.
 
 - **Commands + Memento.** Reversible application edits are `Command` objects (`SetGoldCommand`,
-  `SetUnitLevelExpCommand`, `SetUnitStatsCommand`, `SetUnitMasteryCommand`, `SetUnitClassCommand`,
+  `SetUnitLevelExpCommand`, `SetUnitStatsCommand`, `SetUnitMasteryCommand`, `SetUnitSkillCommand`, `SetUnitClassCommand`,
   `SetUnitHpCommand`, `SetConvoySlotQtyCommand`, `ReplaceConvoySlotCommand`, `RepairConvoyCommand`,
   `MaxAllConvoyCommand`, `SetFlagCommand`, `SetGameSettingsCommand`, …) executed
   through `UndoRedoManager`, which keeps a bounded undo/redo stack of reversible
@@ -41,7 +41,7 @@ The application layer (`fefw-core::app`) orchestrates domain mutations and queri
 
 | File | Contents |
 | :--- | :--- |
-| `commands.rs` | `Command` trait; `SetGoldCommand`, `SetRenownCommand`, `SetKarmaCommand`, `SetUnitLevelExpCommand`, `SetUnitStatsCommand`, `SetUnitMasteryCommand`, `SetUnitClassCommand`, `SetUnitHpCommand`, `SetConvoySlotQtyCommand`, `ReplaceConvoySlotCommand`, `RepairConvoyCommand`, `MaxAllConvoyCommand`, `SetFlagCommand`, `SetSupportPairPointsCommand`, `BatchSetSupportPointsCommand`, `BatchUnlockSupportConversationsCommand`, `SetGameSettingsCommand` |
+| `commands.rs` | `Command` trait; `SetGoldCommand`, `SetRenownCommand`, `SetKarmaCommand`, `SetUnitLevelExpCommand`, `SetUnitStatsCommand`, `SetUnitMasteryCommand`, `SetUnitSkillCommand`, `SetUnitClassCommand`, `SetUnitHpCommand`, `SetConvoySlotQtyCommand`, `ReplaceConvoySlotCommand`, `RepairConvoyCommand`, `MaxAllConvoyCommand`, `SetFlagCommand`, `SetSupportPairPointsCommand`, `BatchSetSupportPointsCommand`, `BatchUnlockSupportConversationsCommand`, `SetGameSettingsCommand` |
 | `memento.rs` | `UndoRedoManager` (bounded undo/redo stack) |
 | `diff.rs` | `SaveDiff::compute` |
 | `search.rs` | `SearchEngine` (nucleo-matcher) |

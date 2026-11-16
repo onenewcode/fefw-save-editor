@@ -11,6 +11,9 @@ pub enum ButtonVariant {
     Secondary,
     Danger,
     Ghost,
+    /// A destructive secondary action: no filled red surface, error-colored text, and a
+    /// neutral hover wash. It still opens a confirmation before anything is written.
+    DangerGhost,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +41,7 @@ pub fn ui_button(
         ButtonVariant::Secondary => colors::BG_BTN_SECONDARY,
         ButtonVariant::Danger => colors::BG_BTN_DANGER,
         ButtonVariant::Ghost => colors::BG_HEADER,
+        ButtonVariant::DangerGhost => colors::TRANSPARENT,
     };
 
     let bg_active = match variant {
@@ -45,6 +49,7 @@ pub fn ui_button(
         ButtonVariant::Secondary => colors::BG_BTN_SECONDARY_ACTIVE,
         ButtonVariant::Danger => colors::BG_BTN_DANGER_ACTIVE,
         ButtonVariant::Ghost => colors::BG_BTN_GHOST_HOVER,
+        ButtonVariant::DangerGhost => colors::BG_BTN_SECONDARY_ACTIVE,
     };
 
     let text_col = match variant {
@@ -52,6 +57,7 @@ pub fn ui_button(
         ButtonVariant::Danger => colors::TEXT_ON_DANGER,
         ButtonVariant::Secondary => colors::TEXT_PRIMARY,
         ButtonVariant::Ghost => colors::TEXT_SECONDARY,
+        ButtonVariant::DangerGhost => colors::TEXT_DANGER,
     };
 
     let txt = if is_sm {
@@ -74,6 +80,7 @@ pub fn ui_button(
         .border_color(match variant {
             ButtonVariant::Primary => colors::BG_BTN_PRIMARY_HOVER,
             ButtonVariant::Danger => colors::BG_BTN_DANGER_HOVER,
+            ButtonVariant::Ghost | ButtonVariant::DangerGhost => colors::TRANSPARENT,
             _ => colors::BORDER_DEFAULT,
         })
         .bg(bg_normal)
@@ -83,6 +90,7 @@ pub fn ui_button(
                 ButtonVariant::Secondary => colors::BG_BTN_SECONDARY_HOVER,
                 ButtonVariant::Danger => colors::BG_BTN_DANGER_HOVER,
                 ButtonVariant::Ghost => colors::BG_BTN_GHOST_HOVER,
+                ButtonVariant::DangerGhost => colors::BG_BTN_SECONDARY_HOVER,
             })
         })
         .active(move |s| s.bg(bg_active))

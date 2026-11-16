@@ -36,6 +36,59 @@ impl std::fmt::Debug for SaveFile {
     }
 }
 
+/// Section list starts on a 4-byte boundary after the mastery/class lists. A fresh record has no
+/// entries, so only the two zero count bytes and two alignment bytes precede it.
+const UNIT_SECTION_PREFIX_REL: usize = 80;
+
+/// Builds a byte-exact fresh unit record at absolute payload offset `at`.
+///
+/// Layout: header (identity, level 1, 0 EXP, 0 stats, 20/20 HP) · zero mastery count · zero class
+/// count · section-list prefix · `section_count` empty sections. Every section has an empty body
+/// (`[0, u16 count = 0]` plus one alignment byte), so items, arts, and skills start empty.
+fn synthesize_unit_record(at: usize, pid: u32, class_jid: u32, skill_list_count: usize) -> Vec<u8> {
+    let section_count = skill_list_count.saturating_add(1).min(15);
+    let total_len = UNIT_SECTION_PREFIX_REL + 8 + section_count * 8;
+    let mut record = vec![0u8; total_len];
+
+    // Header: end pointer, magic signature, identity, level/EXP, HP, section pointer.
+    write_u32_le(
+        &mut record[0..4],
+        crate::infra::pointer::encode_ptr(at + total_len, 0),
+    );
+    write_u16_le(&mut record[4..6], 36);
+    write_u32_le(&mut record[10..14], pid);
+    write_u32_le(&mut record[14..18], class_jid);
+    record[59] = 1;
+    write_u16_le(&mut record[64..66], 20);
+    write_u16_le(&mut record[66..68], 20);
+    write_u32_le(
+        &mut record[72..76],
+        crate::infra::pointer::encode_ptr(at + UNIT_SECTION_PREFIX_REL, 0),
+    );
+
+    // Section-list prefix uses the same sentinel word as shipped records.
+    write_u32_le(
+        &mut record[UNIT_SECTION_PREFIX_REL..UNIT_SECTION_PREFIX_REL + 4],
+        0xFFFF_FFFF,
+    );
+
+    for section in 0..section_count {
+        let section_rel = UNIT_SECTION_PREFIX_REL + 8 + section * 8;
+        let next_rel = if section + 1 < section_count {
+            section_rel + 8
+        } else {
+            total_len
+        };
+        write_u32_le(
+            &mut record[section_rel..section_rel + 4],
+            crate::infra::pointer::encode_ptr(at + next_rel, 0),
+        );
+        // Body at section_rel + 4: `[u8 0, u16 count = 0, u8 padding]`, already zeroed.
+    }
+
+    record
+}
+
 #[derive(Debug, Clone, Copy)]
 struct UnitSpliceTarget {
     at: usize,
@@ -576,11 +629,11 @@ impl SaveFile {
                 "unit insertion index is outside the pool".to_string(),
             ));
         }
+        let source_unit = source.unit_at(source_index)?;
         let mut target = self.unit_splice_target(&units, None)?;
         if let Some(next) = units.get(insert_index) {
             target.at = next.start;
         }
-        let source_unit = source.unit_at(source_index)?;
         let node = source
             .tree
             .node_at(source_unit.start)
@@ -589,66 +642,38 @@ impl SaveFile {
         self.apply_unit_splice(target, &bytes)
     }
 
-    /// Duplicate a unit within this same save file without cloning the entire SaveFile.
-    pub fn copy_unit_within(
-        &mut self,
-        src_unit_idx: usize,
-        replace_idx: Option<usize>,
-    ) -> Result<()> {
-        let src_unit = self.unit_at(src_unit_idx)?;
-        let src_node_idx = self.tree.node_at(src_unit.start).ok_or_else(|| {
-            SaveError::Corrupted("Source unit is not a top-level node".to_string())
-        })?;
-
-        let units = self.units()?;
-        let target = self.unit_splice_target(&units, replace_idx)?;
-
-        let unit_bytes = copy_object(&self.tree, &self.container.payload, src_node_idx, target.at)?;
-        self.apply_unit_splice(target, &unit_bytes)?;
-
-        info!(
-            replace_idx = ?replace_idx,
-            pid = format_args!("{:#010x}", src_unit.person_id),
-            "cloned unit within UnitPool"
-        );
-
-        Ok(())
-    }
-
-    /// Synthesizes a new character unit from an existing template (AC-MUT-17).
+    /// Synthesizes a fresh character unit record (AC-MUT-17).
     ///
-    /// Clones the template, then zeroes gained stats, sets level 1, EXP 0, and updates PID and class.
+    /// A new character must not inherit the template's inventory, learned arts/skills, mastery
+    /// progress, or class history: those bytes belong to another character. The record is built
+    /// from the documented layout instead: a zeroed header with only the new identity, level 1,
+    /// 0 EXP, 0 gained stats, 20/20 HP, no masteries, no class history, no carried items and empty
+    /// skill lists. `template_idx` only supplies the section count so the record keeps the same
+    /// structural shape as the file it is appended to. The identity tail (mount/battalion/name
+    /// blobs) is not synthesized because its schema is not decoded yet; the game-facing effect of
+    /// that omission is tracked in the implementation-status document.
+    ///
+    /// Character identities are unique within a save file: a duplicate PID is rejected before any
+    /// byte is written.
     pub fn new_unit(&mut self, template_idx: usize, pid: u32, class_jid: u32) -> Result<()> {
         let units = self.units()?;
+        if units.iter().any(|unit| unit.person_id == pid) {
+            return Err(SaveError::DuplicateCharacter(pid));
+        }
         let template = units.get(template_idx).ok_or_else(|| {
             SaveError::UnitNotFound(u32::try_from(template_idx).unwrap_or(u32::MAX))
-        })?;
-        let src_node_idx = self.tree.node_at(template.start).ok_or_else(|| {
-            SaveError::Corrupted("Template unit is not a top-level node".to_string())
         })?;
 
         let target = self.unit_splice_target(&units, None)?;
         let new_unit_at = target.at;
-        let unit_bytes = copy_object(
-            &self.tree,
-            &self.container.payload,
-            src_node_idx,
-            new_unit_at,
-        )?;
-        self.apply_unit_splice(target, &unit_bytes)?;
-
-        let new_unit = UnitAggregate::parse(&self.container.payload, new_unit_at)?;
-        let payload = &mut self.container.payload;
-        new_unit.write_person_id_in_place(payload, pid);
-        new_unit.write_active_class_in_place(payload, class_jid);
-        new_unit.write_stats_in_place(payload, crate::domain::unit::UnitStats::default());
-        new_unit.write_level_exp_in_place(payload, 1, 0);
-        new_unit.write_hp_in_place(payload, 20, 20);
+        let record =
+            synthesize_unit_record(new_unit_at, pid, class_jid, template.skill_lists.len());
+        self.apply_unit_splice(target, &record)?;
 
         info!(
             pid = format_args!("{pid:#010x}"),
             class_jid = format_args!("{class_jid:#010x}"),
-            "created new unit from template in UnitPool"
+            "created a fresh character unit in UnitPool"
         );
 
         Ok(())
@@ -986,9 +1011,111 @@ mod tests {
         assert_eq!(repaired.slots[0].item.as_ref().unwrap().id, 0xCAC4F645);
     }
 
+    /// A one-record fixture whose template actually carries masteries, class history, one item
+    /// and two populated skill lists. A copy-and-patch implementation would inherit all of it, so
+    /// this fixture is what makes the clean-record test meaningful.
+    fn rich_unit_save() -> SaveFile {
+        let unit_start = 12;
+        let section = unit_start + 92; // 104, 4-aligned after classes.
+        let item_section = section + 8;
+        let art_section = item_section + 12;
+        let skill_section = art_section + 12;
+        let unit_end = skill_section + 12;
+        let table_offset = unit_end;
+        let mut payload = vec![0u8; table_offset + 8];
+
+        write_u32_le(&mut payload[0..4], encode_ptr(table_offset, 1));
+        write_u32_le(&mut payload[4..8], encode_ptr(unit_end, 0));
+        write_u16_le(&mut payload[10..12], 1);
+
+        write_u32_le(
+            &mut payload[unit_start..unit_start + 4],
+            encode_ptr(unit_end, 0),
+        );
+        write_u16_le(&mut payload[unit_start + 4..unit_start + 6], 36);
+        write_u32_le(&mut payload[unit_start + 10..unit_start + 14], 0x1111_2222);
+        write_u32_le(&mut payload[unit_start + 14..unit_start + 18], 0x3333_4444);
+        payload[unit_start + 59] = 5;
+        write_u16_le(&mut payload[unit_start + 60..unit_start + 62], 412);
+        write_u16_le(&mut payload[unit_start + 64..unit_start + 66], 30);
+        write_u16_le(&mut payload[unit_start + 66..unit_start + 68], 40);
+        write_u32_le(
+            &mut payload[unit_start + 72..unit_start + 76],
+            encode_ptr(section, 0),
+        );
+
+        // Two masteries and one class-history row precede the section list.
+        payload[unit_start + 76] = 2;
+        payload[unit_start + 77] = 1;
+        payload[unit_start + 78] = 7;
+        payload[unit_start + 80] = 2;
+        payload[unit_start + 81] = 9;
+        payload[unit_start + 83] = 1; // class-history count
+        payload[unit_start + 84] = 0xAA;
+        payload[unit_start + 85] = 0xBB;
+        payload[unit_start + 86] = 0xCC;
+        payload[unit_start + 87] = 0xDD;
+        payload[unit_start + 88] = 3;
+
+        write_u32_le(&mut payload[section..section + 4], 0xFFFF_FFFF);
+        write_u32_le(&mut payload[section + 4..section + 8], 0);
+
+        write_u32_le(
+            &mut payload[item_section..item_section + 4],
+            encode_ptr(art_section, 0),
+        );
+        let body = item_section + 4;
+        payload[body] = 0;
+        write_u16_le(&mut payload[body + 1..body + 3], 1);
+        payload[body + 3] = 0x41;
+        write_u32_le(&mut payload[body + 4..body + 8], 0x5001);
+
+        write_u32_le(
+            &mut payload[art_section..art_section + 4],
+            encode_ptr(skill_section, 0),
+        );
+        let body = art_section + 4;
+        payload[body] = 0;
+        write_u16_le(&mut payload[body + 1..body + 3], 1);
+        payload[body + 3] = 0x43;
+        write_u32_le(&mut payload[body + 4..body + 8], 0x7001);
+
+        write_u32_le(
+            &mut payload[skill_section..skill_section + 4],
+            encode_ptr(unit_end, 0),
+        );
+        let body = skill_section + 4;
+        payload[body] = 0;
+        write_u16_le(&mut payload[body + 1..body + 3], 1);
+        payload[body + 3] = 0x43;
+        write_u32_le(&mut payload[body + 4..body + 8], 0x7002);
+
+        write_u32_le(
+            &mut payload[table_offset..table_offset + 4],
+            fnv1_32(b"UnitPool"),
+        );
+        write_u32_le(
+            &mut payload[table_offset + 4..table_offset + 8],
+            encode_ptr(4, 0),
+        );
+
+        SaveFile::from_payload(payload).expect("rich synthetic payload")
+    }
+
     #[test]
-    fn test_new_unit_appends_without_cloning_the_save() {
-        let mut save = minimal_unit_save();
+    fn test_new_unit_appends_a_clean_record() {
+        let mut save = rich_unit_save();
+        let template_before = save.unit_at(0).expect("template unit");
+        assert_eq!(template_before.masteries.len(), 2);
+        assert_eq!(template_before.classes.len(), 1);
+        assert_eq!(template_before.items.len(), 1);
+        assert_eq!(template_before.skill_lists.len(), 2);
+        assert!(
+            template_before
+                .skill_lists
+                .iter()
+                .all(|list| !list.is_empty())
+        );
         assert_eq!(save.units().expect("initial units").len(), 1);
         assert_eq!(
             save.unit_at(0).expect("unit at index").person_id,
@@ -1009,6 +1136,47 @@ mod tests {
         assert_eq!(new_unit.stats, crate::domain::unit::UnitStats::default());
         assert_eq!(new_unit.hp, 20);
         assert_eq!(new_unit.max_hp, 20);
+        // Nothing from the template record may leak into the new character. The section count is
+        // preserved so the record keeps the file's structural shape, but every list is empty.
+        assert!(new_unit.masteries.is_empty());
+        assert!(new_unit.classes.is_empty());
+        assert!(new_unit.items.is_empty());
+        assert_eq!(new_unit.skill_lists.len(), 2);
+        assert!(new_unit.skill_lists.iter().all(Vec::is_empty));
+        let template_after = save.unit_at(0).expect("template unit after append");
+        assert_eq!(template_after.masteries, template_before.masteries);
+        assert_eq!(template_after.classes, template_before.classes);
+        assert_eq!(template_after.items, template_before.items);
+        assert_eq!(template_after.skill_lists, template_before.skill_lists);
+        assert_eq!(template_after.person_id, 0x1111_2222);
+
+        // The synthesized record survives a full container round-trip and a re-parse.
+        let bytes = save.to_bytes(3).expect("serialize synthesized unit");
+        let reparsed = SaveFile::from_bytes(bytes, None).expect("reparse synthesized unit");
+        let reparsed_units = reparsed.units().expect("units after round-trip");
+        assert_eq!(reparsed_units.len(), 2);
+        assert_eq!(reparsed_units[1].person_id, 0xAAAA_BBBB);
+        assert!(reparsed_units[1].items.is_empty());
+        assert_eq!(reparsed_units[1].skill_lists.len(), 2);
+        assert!(reparsed_units[1].skill_lists.iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn test_new_unit_rejects_a_character_that_already_exists() {
+        let mut save = minimal_unit_save();
+        let error = save
+            .new_unit(0, 0x1111_2222, 0xCCCC_DDDD)
+            .expect_err("duplicate character must be rejected");
+        assert!(matches!(error, SaveError::DuplicateCharacter(0x1111_2222)));
+        assert_eq!(save.units().expect("units unchanged").len(), 1);
+
+        save.new_unit(0, 0xAAAA_BBBB, 0xCCCC_DDDD)
+            .expect("first identity is accepted");
+        let error = save
+            .new_unit(0, 0xAAAA_BBBB, 0xDDDD_EEEE)
+            .expect_err("second record with the same identity must be rejected");
+        assert!(matches!(error, SaveError::DuplicateCharacter(0xAAAA_BBBB)));
+        assert_eq!(save.units().expect("units unchanged").len(), 2);
     }
 
     #[test]
@@ -1020,14 +1188,10 @@ mod tests {
     }
 
     #[test]
-    fn test_unit_count_and_find_by_pid_and_copy_within() {
-        let mut save = minimal_unit_save();
+    fn test_unit_count_and_find_by_pid() {
+        let save = minimal_unit_save();
         assert_eq!(save.unit_count(), 1);
         assert_eq!(save.find_unit_index_by_pid(0x1111_2222).unwrap(), Some(0));
         assert_eq!(save.find_unit_index_by_pid(0x9999_9999).unwrap(), None);
-
-        save.copy_unit_within(0, None).expect("copy unit within");
-        assert_eq!(save.unit_count(), 2);
-        assert_eq!(save.unit_at(1).expect("second unit").person_id, 0x1111_2222);
     }
 }

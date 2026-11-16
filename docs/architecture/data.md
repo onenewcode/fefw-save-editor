@@ -13,7 +13,14 @@ flowchart LR
 ```
 
 - `data/common/common.rkyv` is the language-agnostic zero-copy topology archive: canonical pair
-  identifiers, rank thresholds, and 32-bit flag hashes. No human-language strings are stored.
+  identifiers, rank thresholds, 32-bit flag hashes, and the canonical support id to unit PID hash
+  mapping (`support_char_pids`) that lets a bond resolve its participants' names from the active
+  language catalog. Canonical support ids are English names and each mapping also records the PID
+  it was derived from, but no localized display name is stored. The archive carries
+  `format_version` (`COMMON_CATALOG_FORMAT_VERSION`): an archive from another layout generation is
+  rejected with an explicit "regenerate the catalog data" message instead of an `rkyv` pointer
+  error. `load_language` treats an unusable `common.rkyv` as auxiliary, so localized unit, item and
+  class names still load while bonds fall back to their canonical ids.
 - `data/<lang>/` holds localized dictionaries keyed by 8-character lowercase hex FNV-1
   hashes. It supports a dual-pipeline architecture:
   - Zero-copy binary archives (`catalog.rkyv`) as the default production runtime format.
@@ -22,6 +29,15 @@ flowchart LR
 - `CatalogResolver` operates under a strict **No-Fallback** architecture:
   entities missing from the active language return explicit placeholders
   (`Unknown Unit 0x...` or the raw key) rather than silently falling back to a different language.
+- Choice queries used by record creation keep to real game identities:
+  `character_choices()` derives the playable cast from `support_char_pids` (canonical id → PID
+  hash, named by the active language) and returns an empty list when that language-free mapping
+  is unavailable, instead of exposing every named unit as a potential character.
+  `class_choices()` offers one row per display name and only accepts native identifiers (the
+  catalog's derived Latin aliases such as `JID_Hunter` hash a different string than the class id
+  stored in records). Restricting to native ids also makes the offered hash set identical in
+  every shipped language. Both lists are sorted by localized name and re-derived per language
+  load.
 - `CatalogResolver` validates each `rkyv` root once in `load_language` / `load_common`; query
   methods then borrow the validated immutable archive without re-running validation. Display
   lookups return borrowed views, and name helpers return `Cow<str>` so only fallback names allocate.
@@ -39,5 +55,5 @@ flowchart LR
 | `crates/fefw-assets/src/catalog/model.rs` | `rkyv`-archived display metadata models, `LanguageCatalogArchive`, and `CommonCatalogArchive` |
 | `crates/fefw-assets/src/locator.rs` | `AssetLocator` dynamic catalog data directory resolution (`resolve_data_dir`) |
 | `crates/fefw-assets/src/error.rs` | `AssetError` (`Io`, `CatalogNotFound`, `Corrupted`) |
-| `crates/fefw-assets/data/common/` | `common.rkyv` (language-free zero-copy topology archive) |
+| `crates/fefw-assets/data/common/` | `support_topology.yml` (tracked language-free source) and `common.rkyv` (compiled zero-copy topology archive) |
 | `crates/fefw-assets/data/<lang>/` | `catalog.rkyv` (runtime zero-copy archive) and optional `*.yml` (inspection files) |

@@ -1,4 +1,5 @@
 use std::fs;
+use std::sync::Mutex;
 
 mod support;
 
@@ -8,8 +9,13 @@ use fefw_ui::state::AppState;
 use fefw_ui::state::operations::{SaveOutcome, WorkspaceCoordinator};
 use tempfile::tempdir;
 
+static ENVIRONMENT_LOCK: Mutex<()> = Mutex::new(());
+
 #[test]
 fn typed_numeric_batch_publishes_once_and_persists_values() {
+    let _guard = ENVIRONMENT_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("temporary directory");
     let app_dir = temp.path().join("app");
     let workspace_dir = temp.path().join("workspace");
@@ -226,4 +232,77 @@ fn typed_numeric_batch_publishes_once_and_persists_values() {
             .collect::<Vec<_>>(),
         vec![2240, 2560]
     );
+}
+
+#[test]
+fn support_points_publish_pending_difference_and_refresh_projection() {
+    let _guard = ENVIRONMENT_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("temporary directory");
+    let app_dir = temp.path().join("app");
+    let workspace_dir = temp.path().join("workspace");
+    fs::create_dir_all(&app_dir).expect("application directory");
+    fs::create_dir_all(&workspace_dir).expect("workspace directory");
+    fs::write(workspace_dir.join("Auto"), support::synthetic_save_bytes()).expect("synthetic save");
+
+    unsafe {
+        std::env::set_var("FEFW_APP_DIR", &app_dir);
+        std::env::set_var("FEFW_BACKUP_DIR", app_dir.join("backups"));
+    }
+
+    let mut state = AppState::new();
+    assert!(state.load_folder(workspace_dir.clone()));
+    let hashes = state
+        .catalog
+        .read()
+        .expect("catalog")
+        .support_point_hashes()
+        .clone();
+    let target = hashes.iter().copied().min().expect("support pair");
+    assert_eq!(
+        state
+            .save_file
+            .as_ref()
+            .expect("save")
+            .supports(&hashes)
+            .expect("matrix")
+            .entries[&target]
+            .points,
+        0
+    );
+    state
+        .set_support_points(target, 1234)
+        .expect("support intent");
+    assert_eq!(
+        state
+            .save_file
+            .as_ref()
+            .expect("save")
+            .supports(&hashes)
+            .expect("matrix")
+            .entries[&target]
+            .points,
+        1234
+    );
+    let pending = state
+        .session
+        .as_ref()
+        .expect("session")
+        .compute_pending_changes();
+    eprintln!(
+        "diffs: {:?}",
+        pending
+            .diffs
+            .iter()
+            .map(|diff| diff.field_id.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        pending
+            .diffs
+            .iter()
+            .any(|diff| diff.field_id.as_str() == format!("support.{target:08X}"))
+    );
+    assert!(state.is_dirty());
 }

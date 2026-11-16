@@ -11,9 +11,9 @@ fn save_level(
     level: &str,
     version: u32,
 ) -> Result<(), String> {
-    headless.clear("label:Level (1..99)")?;
-    headless.type_text("label:Level (1..99)", level)?;
-    headless.submit("label:Level (1..99)")?;
+    headless.clear("label:Level")?;
+    headless.type_text("label:Level", level)?;
+    headless.submit("label:Level")?;
     headless.wait_for("Unsaved Changes")?;
     headless.press("role:button[/Save File/]")?;
     headless.wait_for(&format!("text:/version #{version}/"))

@@ -423,7 +423,7 @@ pub fn convoy_pane(
                             },
                         )
                         .accessibility_label(format!("{} {}", row_quantity_label, slot_idx + 1))
-                        .suffix("x"),
+                        .compact(),
                     ))
                 };
 

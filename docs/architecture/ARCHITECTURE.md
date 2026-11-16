@@ -98,7 +98,7 @@ flowchart TD
   and application commands, while display names are resolved via `fefw-assets`'s `CatalogResolver`.
 - `fefw-cli` depends on `fefw-core`, `fefw-assets`, and `clap`; it exposes `detect`, `inspect`,
   `verify`, `repair-convoy`, and `locales` (catalog language discovery).
-- `fefw-extractor` depends on `fefw-core` and `fefw-assets`; it produces localized YAML datasets and zero-copy `catalog.rkyv` archives under `crates/fefw-assets/data/<lang>/`. The current command groups entities by canonical identifier prefixes, leaves item kinds unset for the binary exporter's `Other` default, and does not regenerate tracked `data/common/` content. Every skipped, failed, or fallback field is recorded through `diagnostics::ExtractionReport`; the CLI emits per-field examples and a final severity/count summary.
+- `fefw-extractor` depends on `fefw-core` and `fefw-assets`; its `extract` subcommand produces localized YAML datasets and zero-copy `catalog.rkyv` archives under `crates/fefw-assets/data/<lang>/`, and its `common` subcommand compiles the tracked `data/common/support_topology.yml` into `data/common/common.rkyv`. The `extract` command groups entities by canonical identifier prefixes, leaves item kinds unset for the binary exporter's `Other` default, and never writes `data/common/`; only `common` does. Every skipped, failed, or fallback field is recorded through `diagnostics::ExtractionReport`; the CLI emits per-field examples and a final severity/count summary.
 
 ## 2. Workspace decomposition
 

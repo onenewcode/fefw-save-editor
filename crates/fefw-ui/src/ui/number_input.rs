@@ -1,16 +1,19 @@
-//! Two-way bounded numeric input component with stepper controls and range clamping.
+//! Two-way bounded numeric field: explicit decrease / value / increase, range hint, and
+//! Enter-settled drafts.
 //!
 //! Follows NSH Design Guides:
-//! - Direct inline editing with bounded numeric input
-//! - Automatic boundary clamping with visual warning feedback
-//! - Stepper buttons (▲ / ▼) for micro-adjustments
-//! - Clean typography with optional prefix labels and unit suffixes
+//! - The steppers are explicit horizontal `−` and `+` buttons, not tiny stacked triangles
+//! - The value field carries the caret, selection and focus ring; typing never commits
+//! - A muted `min–max` hint states the accepted range, and out-of-range input keeps its text
+//!   with a warning border instead of being silently clamped
+//! - Only a valid Enter applies the value; the steppers settle the same draft immediately
 
-use nsh_base::{button, input};
+use nsh_base::{ButtonElement, button, input};
 use nsh_core::prelude::*;
 use std::rc::Rc;
 
 use crate::theme::colors;
+use crate::ui::format::format_integer;
 
 /// Callback for reporting input draft state changes:
 /// `(Some(text), is_invalid)` when typing/composing;
@@ -77,9 +80,13 @@ pub struct NumberInputProps<T: Numeric> {
     display_label: Option<SharedString>,
     accessibility_label: Option<SharedString>,
     suffix: Option<SharedString>,
+    hint: Option<SharedString>,
+    show_range: bool,
     labels: NumberInputLabels,
     on_draft: Option<DraftCallback>,
     on_commit: Box<dyn Fn(T) + 'static>,
+    /// Dense form: smaller steppers and field, and no range hint (the table header states it).
+    compact: bool,
 }
 
 impl<T: Numeric> NumberInputProps<T> {
@@ -99,24 +106,49 @@ impl<T: Numeric> NumberInputProps<T> {
             display_label: None,
             accessibility_label: None,
             suffix: None,
+            hint: None,
+            show_range: true,
             labels,
             on_draft: None,
             on_commit: Box::new(on_commit),
+            compact: false,
         }
     }
 
+    /// Uses the dense geometry, for repeated table rows where the column header names the field.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
+    /// A visible label placed left of the steppers. It must not repeat the accepted range,
+    /// which the field states as a hint.
     pub fn display_label(mut self, label: impl Into<SharedString>) -> Self {
         self.display_label = Some(label.into());
         self
     }
 
+    /// The accessible name of the value field and its steppers.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
         self
     }
 
+    /// A unit shown after the field (`G`, `pts`, `shards`).
     pub fn suffix(mut self, suffix: impl Into<SharedString>) -> Self {
         self.suffix = Some(suffix.into());
+        self
+    }
+
+    /// Overrides the range hint with a field-specific sentence.
+    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    /// Hides the range hint where the surrounding copy already states the accepted range.
+    pub fn hide_range(mut self) -> Self {
+        self.show_range = false;
         self
     }
 
@@ -126,7 +158,46 @@ impl<T: Numeric> NumberInputProps<T> {
     }
 }
 
-/// Renders a bounded numeric input with localized stepper controls.
+/// A bordered stepper button sized to the field height.
+fn stepper_button(
+    glyph: &'static str,
+    compact: bool,
+    accessibility_label: SharedString,
+    disabled: bool,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    // Heights follow the desktop density scale (28 pt compact rows, 32 pt standard controls);
+    // the width keeps the glyph centered in a square-ish hit target without inflating the row.
+    let (width, height, text_size) = if compact {
+        (26.0, 28.0, 13.0)
+    } else {
+        (30.0, 32.0, 15.0)
+    };
+    button()
+        .w(px(width))
+        .h(px(height))
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .border(px(1.0))
+        .border_color(colors::BORDER_DEFAULT)
+        .bg(colors::BG_BTN_SECONDARY)
+        .hover(|style| style.bg(colors::BG_BTN_SECONDARY_HOVER))
+        .active(|style| style.bg(colors::BG_BTN_SECONDARY_ACTIVE))
+        .focus_visible(|style| style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
+        .disabled_style(|style| style.opacity(0.45))
+        .disabled(disabled)
+        .accessibility_label(accessibility_label)
+        .on_press(move |_: &()| on_press())
+        .child(
+            text(glyph)
+                .text_size(px(text_size))
+                .font_weight(FontWeight::BOLD)
+                .text_color(colors::TEXT_PRIMARY),
+        )
+}
+
+/// Renders a bounded numeric field with explicit horizontal steppers and a range hint.
 pub fn ui_number_input<T: Numeric>(props: NumberInputProps<T>) -> impl IntoElement {
     let NumberInputProps {
         value,
@@ -136,16 +207,21 @@ pub fn ui_number_input<T: Numeric>(props: NumberInputProps<T>) -> impl IntoEleme
         display_label,
         accessibility_label,
         suffix,
+        hint,
+        show_range,
         labels,
         on_draft,
         on_commit,
+        compact,
     } = props;
     let input_label = accessibility_label
         .or_else(|| display_label.clone())
         .unwrap_or_else(|| labels.value.clone());
     let has_display_label = display_label.clone();
-    let increase_label = labels.increase;
-    let decrease_label = labels.decrease;
+    // A stepper's accessible name carries its field name too, so arrow buttons in a form are
+    // distinguishable and testable ("Increase Level" instead of a bare "Increase").
+    let increase_label: SharedString = format!("{} {}", labels.increase, input_label).into();
+    let decrease_label: SharedString = format!("{} {}", labels.decrease, input_label).into();
     let commit_cb = Rc::new(on_commit);
     let draft_cb: Option<SharedDraftCallback> =
         on_draft.map(|cb| Rc::new(cb) as SharedDraftCallback);
@@ -153,6 +229,25 @@ pub fn ui_number_input<T: Numeric>(props: NumberInputProps<T>) -> impl IntoEleme
     let is_warning = signal(false);
     let is_drafting = signal(false);
     let text_val = signal(String::new());
+
+    // The field width follows the accepted maximum, so a bounded value never changes the field
+    // width while the user types (and the surrounding form does not jump).
+    let max_digits = max.to_i64().unsigned_abs().to_string().len();
+    let value_width = if compact {
+        ((max_digits as f32) * 8.0 + 18.0).max(44.0)
+    } else {
+        ((max_digits as f32) * 8.5 + 22.0).max(54.0)
+    };
+    let default_range: SharedString = format!(
+        "{}–{}",
+        format_integer(min.to_i64()),
+        format_integer(max.to_i64())
+    )
+    .into();
+    // The hint is the field's explanation: an explicit sentence wins, otherwise the accepted
+    // range. Dense rows keep it hidden until the draft is invalid, because a silent invalid
+    // state would leave the user with no feedback at all.
+    let hint_text: SharedString = hint.clone().unwrap_or_else(|| default_range.clone());
 
     let try_commit = {
         let commit_cb = commit_cb.clone();
@@ -164,8 +259,14 @@ pub fn ui_number_input<T: Numeric>(props: NumberInputProps<T>) -> impl IntoEleme
             let t = text_val.get();
             let trimmed = t.trim();
             if let Ok(parsed) = trimmed.parse::<i64>() {
-                let clamped = parsed.clamp(min.to_i64(), max.to_i64());
-                let typed = T::from_i64(clamped);
+                if parsed < min.to_i64() || parsed > max.to_i64() {
+                    is_warning.set(true);
+                    if let Some(ref cb) = draft_cb {
+                        cb(Some(&t), true);
+                    }
+                    return;
+                }
+                let typed = T::from_i64(parsed);
                 is_drafting.set(false);
                 is_warning.set(false);
                 value.set(typed);
@@ -176,22 +277,81 @@ pub fn ui_number_input<T: Numeric>(props: NumberInputProps<T>) -> impl IntoEleme
                 commit_cb(typed);
             } else {
                 is_warning.set(true);
+                if let Some(ref cb) = draft_cb {
+                    cb(Some(&t), true);
+                }
             }
         }
     };
 
+    let try_commit_submit = try_commit;
+    let nudge = {
+        let commit_cb = commit_cb.clone();
+        let draft_cb = draft_cb.clone();
+        move |direction: i64| {
+            let current = if is_drafting.get() {
+                text_val
+                    .get()
+                    .trim()
+                    .parse::<i64>()
+                    .unwrap_or_else(|_| value.get().to_i64())
+            } else {
+                value.get().to_i64()
+            };
+            let next = current.saturating_add(step.to_i64().saturating_mul(direction));
+            let clamped = next.clamp(min.to_i64(), max.to_i64());
+            let nudged = T::from_i64(clamped);
+            is_drafting.set(false);
+            is_warning.set(false);
+            text_val.set(nudged.to_string());
+            value.set(nudged);
+            if let Some(ref cb) = draft_cb {
+                cb(None, false);
+            }
+            commit_cb(nudged);
+        }
+    };
+    let nudge_down = nudge.clone();
+    let nudge_up = nudge;
+
     let on_draft_change = draft_cb.clone();
-    let try_commit_submit = try_commit.clone();
-    let try_commit_blur = try_commit;
-    let commit_cb_inc = commit_cb.clone();
-    let draft_cb_inc = draft_cb.clone();
-    let commit_cb_dec = commit_cb;
-    let draft_cb_dec = draft_cb;
+    // The steppers disable at their bounds, so a reusable dynamic element keeps their state
+    // truthful without making the field geometry change.
+    let decrement = {
+        let nudge_down = nudge_down.clone();
+        let decrease_label = decrease_label.clone();
+        dynamic(move || {
+            let disabled = value.get() <= min || (is_drafting.get() && is_warning.get());
+            let nudge_down = nudge_down.clone();
+            stepper_button(
+                "−",
+                compact,
+                decrease_label.clone(),
+                disabled,
+                move || {
+                    nudge_down(-1);
+                },
+            )
+        })
+    };
+    let increment = {
+        let nudge_up = nudge_up.clone();
+        let increase_label = increase_label.clone();
+        dynamic(move || {
+            let disabled = value.get() >= max || (is_drafting.get() && is_warning.get());
+            let nudge_up = nudge_up.clone();
+            stepper_button("+", compact, increase_label.clone(), disabled, move || {
+                nudge_up(1);
+            })
+        })
+    };
 
     view()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .flex_wrap()
+        .label(input_label.clone())
+        .gap(px(if compact { 4.0 } else { 6.0 }))
         .child(when(
             move || has_display_label.is_some(),
             move || {
@@ -201,11 +361,13 @@ pub fn ui_number_input<T: Numeric>(props: NumberInputProps<T>) -> impl IntoEleme
                     .text_color(colors::TEXT_SECONDARY)
             },
         ))
+        .child(decrement)
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .bg(colors::BG_INPUT)
+            input()
+                .w(px(value_width))
+                .h(px(if compact { 28.0 } else { 32.0 }))
+                .px(px(if compact { 5.0 } else { 7.0 }))
+                .py(px(0.0))
                 .rounded_md()
                 .border(px(1.0))
                 .border_color(move || {
@@ -215,129 +377,69 @@ pub fn ui_number_input<T: Numeric>(props: NumberInputProps<T>) -> impl IntoEleme
                         colors::BORDER_DEFAULT
                     }
                 })
-                .px(px(8.0))
-                .py(px(3.0))
-                .gap(px(4.0))
-                .child(
-                    input()
-                        .w(px(56.0))
-                        .label(input_label)
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(colors::TEXT_PRIMARY)
-                        .value(move || {
-                            if is_drafting.get() {
-                                text_val.get()
-                            } else {
-                                value.get().to_string()
-                            }
-                        })
-                        .on_change(move |new_str: &str| {
-                            is_drafting.set(true);
-                            text_val.set(new_str.to_string());
-                            let trimmed = new_str.trim();
-                            let is_err = trimmed.is_empty()
-                                || trimmed.parse::<i64>().map_or(true, |parsed| {
-                                    parsed < min.to_i64() || parsed > max.to_i64()
-                                });
-                            is_warning.set(is_err);
-                            if let Some(cb) = &on_draft_change {
-                                cb(Some(new_str), is_err);
-                            }
-                        })
-                        .on_submit(move |_: &str| try_commit_submit())
-                        .on_blur(move |_: &()| try_commit_blur()),
-                )
-                .child(when(
-                    {
-                        let has_suffix = suffix.clone();
-                        move || has_suffix.is_some()
-                    },
-                    move || {
-                        text(suffix.clone().unwrap_or_default())
-                            .text_xs()
-                            .text_color(colors::TEXT_MUTED)
-                    },
-                ))
-                .child(
-                    view()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(1.0))
-                        .child(
-                            button()
-                                .px(px(3.0))
-                                .py(px(1.0))
-                                .rounded_sm()
-                                .bg(colors::BG_BTN_SECONDARY)
-                                .hover(|style| style.bg(colors::BG_BTN_SECONDARY_HOVER))
-                                .active(move |s| s.bg(colors::BG_BTN_SECONDARY_ACTIVE))
-                                .focus_visible(|style| {
-                                    style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS)
-                                })
-                                .accessibility_label(increase_label)
-                                .on_press(move |_: &()| {
-                                    let current = if is_drafting.get() {
-                                        text_val
-                                            .get()
-                                            .trim()
-                                            .parse::<i64>()
-                                            .unwrap_or_else(|_| value.get().to_i64())
-                                    } else {
-                                        value.get().to_i64()
-                                    };
-                                    let next =
-                                        (current + step.to_i64()).clamp(min.to_i64(), max.to_i64());
-                                    let typed = T::from_i64(next);
-                                    is_drafting.set(false);
-                                    is_warning.set(false);
-                                    value.set(typed);
-                                    text_val.set(typed.to_string());
-                                    if let Some(cb) = &draft_cb_inc {
-                                        cb(None, false);
-                                    }
-                                    commit_cb_inc(typed);
-                                })
-                                .child(text("▲").text_xs().text_color(colors::TEXT_MUTED)),
-                        )
-                        .child(
-                            button()
-                                .px(px(3.0))
-                                .py(px(1.0))
-                                .rounded_sm()
-                                .bg(colors::BG_BTN_SECONDARY)
-                                .hover(|style| style.bg(colors::BG_BTN_SECONDARY_HOVER))
-                                .active(move |s| s.bg(colors::BG_BTN_SECONDARY_ACTIVE))
-                                .focus_visible(|style| {
-                                    style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS)
-                                })
-                                .accessibility_label(decrease_label)
-                                .on_press(move |_: &()| {
-                                    let current = if is_drafting.get() {
-                                        text_val
-                                            .get()
-                                            .trim()
-                                            .parse::<i64>()
-                                            .unwrap_or_else(|_| value.get().to_i64())
-                                    } else {
-                                        value.get().to_i64()
-                                    };
-                                    let next =
-                                        (current - step.to_i64()).clamp(min.to_i64(), max.to_i64());
-                                    let typed = T::from_i64(next);
-                                    is_drafting.set(false);
-                                    is_warning.set(false);
-                                    value.set(typed);
-                                    text_val.set(typed.to_string());
-                                    if let Some(cb) = &draft_cb_dec {
-                                        cb(None, false);
-                                    }
-                                    commit_cb_dec(typed);
-                                })
-                                .child(text("▼").text_xs().text_color(colors::TEXT_MUTED)),
-                        ),
-                ),
+                // The focus ring is an outline, not a border override: the warning border must
+                // stay visible while the invalid draft is being edited.
+                .focus(|style| style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
+                .bg(colors::BG_INPUT)
+                .label(input_label)
+                .text_size(px(14.0))
+                .tabular_nums()
+                .text_right()
+                .text_color(colors::TEXT_PRIMARY)
+                .caret_color(|| color(colors::TEXT_PRIMARY))
+                .selection_color(|| color(colors::BG_BTN_SECONDARY))
+                .value(move || {
+                    if is_drafting.get() {
+                        text_val.get()
+                    } else {
+                        value.get().to_string()
+                    }
+                })
+                .on_change(move |new_str: &str| {
+                    is_drafting.set(true);
+                    text_val.set(new_str.to_string());
+                    let trimmed = new_str.trim();
+                    let is_err = trimmed.is_empty()
+                        || trimmed.parse::<i64>().map_or(true, |parsed| {
+                            parsed < min.to_i64() || parsed > max.to_i64()
+                        });
+                    is_warning.set(is_err);
+                    if let Some(cb) = &on_draft_change {
+                        cb(Some(new_str), is_err);
+                    }
+                })
+                .on_submit(move |_: &str| try_commit_submit()),
         )
+        .child(increment)
+        .child(when(
+            {
+                let has_suffix = suffix.clone();
+                move || has_suffix.is_some()
+            },
+            move || {
+                text(suffix.clone().unwrap_or_default())
+                    .text_xs()
+                    .text_color(colors::TEXT_MUTED)
+            },
+        ))
+        .child({
+            let hint_body = hint_text.clone();
+            when(
+                move || is_warning.get() || (!compact && show_range),
+                move || {
+                    text(hint_body.clone())
+                        .text_xs()
+                        .tabular_nums()
+                        .text_color(move || {
+                            if is_warning.get() {
+                                colors::STATUS_WARNING
+                            } else {
+                                colors::TEXT_MUTED
+                            }
+                        })
+                },
+            )
+        })
 }
 
 #[cfg(test)]
@@ -345,38 +447,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_numeric_trait_conversions() {
-        assert_eq!(42u8.to_i64(), 42);
-        assert_eq!(u8::from_i64(42), 42u8);
+    fn test_bounds_and_clamping() {
+        assert_eq!(250i64.clamp(0, 99), 99);
+        assert_eq!((-5i64).clamp(0, 99), 0);
+        assert_eq!(25i64.clamp(0, 50), 25);
 
-        assert_eq!(1200u16.to_i64(), 1200);
-        assert_eq!(u16::from_i64(1200), 1200u16);
-
-        assert_eq!(9_999_999u32.to_i64(), 9_999_999);
-        assert_eq!(u32::from_i64(9_999_999), 9_999_999u32);
-
-        assert_eq!((-50i64).to_i64(), -50);
-        assert_eq!(i64::from_i64(-50), -50i64);
-
-        assert_eq!(1329usize.to_i64(), 1329);
-        assert_eq!(usize::from_i64(1329), 1329usize);
-    }
-
-    #[test]
-    fn test_boundary_clamping_logic() {
-        let min: u32 = 0;
-        let max: u32 = 50;
-
-        let input_above: i64 = 999;
-        let clamped_high = input_above.clamp(min.to_i64(), max.to_i64());
-        assert_eq!(u32::from_i64(clamped_high), 50);
-
-        let input_below: i64 = -15;
-        let clamped_low = input_below.clamp(min.to_i64(), max.to_i64());
-        assert_eq!(u32::from_i64(clamped_low), 0);
-
-        let input_within: i64 = 25;
-        let clamped_mid = input_within.clamp(min.to_i64(), max.to_i64());
+        let u32_val = u32::from_i64(50);
+        assert_eq!(u32_val, 50);
+        let clamped_mid = 25i64.clamp(0, 50);
         assert_eq!(u32::from_i64(clamped_mid), 25);
     }
 

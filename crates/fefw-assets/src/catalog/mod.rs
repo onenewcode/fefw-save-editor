@@ -11,10 +11,11 @@ pub use common::{
     SKILL_LIST_KEYS, SKILL_LIST_NAMES, SKILL_THRESHOLDS, SkillListSlot, grade_label, grade_of,
 };
 pub use model::{
-    ArchivedCommonCatalogArchive, ArchivedLanguageCatalogArchive, CommonCatalogArchive,
-    FlagDisplayInfo, FlagDisplayRef, ItemDisplayInfo, ItemDisplayRef, JobDisplayInfo,
-    JobDisplayRef, LanguageCatalogArchive, SkillDisplayInfo, SkillDisplayRef,
-    SupportPairArchiveEntry, SupportPairInfo, UnitDisplayInfo, UnitDisplayRef,
+    ArchivedCommonCatalogArchive, ArchivedLanguageCatalogArchive, COMMON_CATALOG_FORMAT_VERSION,
+    CommonCatalogArchive, FlagDisplayInfo, FlagDisplayRef, ItemDisplayInfo, ItemDisplayRef,
+    JobChoice, JobDisplayInfo, JobDisplayRef, LanguageCatalogArchive, SkillDisplayInfo,
+    SkillDisplayRef, SupportPairArchiveEntry, SupportPairInfo, UnitChoice, UnitDisplayInfo,
+    UnitDisplayRef,
 };
 pub use resolver::CatalogResolver;
 

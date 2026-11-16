@@ -10,6 +10,12 @@ use fefw_core::infra::pointer::encode_ptr;
 use fefw_core::infra::workspace_reader::WorkspaceReader;
 
 pub fn save_bytes() -> Vec<u8> {
+    // Deliberately duplicate PID: record identity must not be inferred from it.
+    save_bytes_with_pids([0x1111_2222, 0x1111_2222])
+}
+
+/// Build the two-unit fixture with explicit person ids (for uniqueness regressions).
+pub fn save_bytes_with_pids(pids: [u32; 2]) -> Vec<u8> {
     let unit_size = 96;
     let pool_end = 12 + 2 * unit_size;
     let convoy_start = pool_end;
@@ -30,13 +36,12 @@ pub fn save_bytes() -> Vec<u8> {
     write_u32_le(&mut payload[0..4], encode_ptr(table, 4));
     write_u32_le(&mut payload[4..8], encode_ptr(pool_end, 0));
     write_u16_le(&mut payload[10..12], 2);
-    for index in 0..2 {
+    for (index, &pid) in pids.iter().enumerate() {
         let start = 12 + index * unit_size;
         let end = start + unit_size;
         write_u32_le(&mut payload[start..start + 4], encode_ptr(end, 0));
         write_u16_le(&mut payload[start + 4..start + 6], 36);
-        // Deliberately duplicate PID: record identity must not be inferred from it.
-        write_u32_le(&mut payload[start + 10..start + 14], 0x1111_2222);
+        write_u32_le(&mut payload[start + 10..start + 14], pid);
         write_u32_le(&mut payload[start + 14..start + 18], 0x3333_4444);
         payload[start + 59] = 1;
         write_u16_le(&mut payload[start + 64..start + 66], 20);

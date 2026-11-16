@@ -258,6 +258,52 @@ impl FlagCategory {
             Self::General => "flags.categories.general",
         }
     }
+
+    /// Classify a flag category from its name or label prefix if not explicitly set.
+    #[must_use]
+    pub fn classify_from_name(name: &str) -> Self {
+        if name.starts_with("加入_")
+            || name.starts_with("join_")
+            || name.starts_with("recruit_")
+            || name.starts_with("Recruited_")
+        {
+            Self::Recruited
+        } else if name.starts_with("面識_")
+            || name.starts_with("相识_")
+            || name.starts_with("met_")
+            || name.starts_with("Met_")
+        {
+            Self::Met
+        } else if name.starts_with("支援会話_")
+            || name.starts_with("支援对话_")
+            || name.starts_with("support_")
+            || name.starts_with("Support_")
+        {
+            Self::Support
+        } else if name.starts_with("機能開放_")
+            || name.starts_with("功能开放_")
+            || name.starts_with("feature_")
+            || name.starts_with("Feature_")
+        {
+            Self::Feature
+        } else if name.starts_with("兵種解放_")
+            || name.starts_with("兵种解放_")
+            || name.starts_with("兵種開放_")
+            || name.starts_with("兵种开放_")
+            || name.starts_with("class_")
+            || name.starts_with("Class_")
+        {
+            Self::Class
+        } else if name.starts_with("実績_")
+            || name.starts_with("成就_")
+            || name.starts_with("achievement_")
+            || name.starts_with("Achievement_")
+        {
+            Self::Achievement
+        } else {
+            Self::General
+        }
+    }
 }
 
 impl fmt::Display for FlagCategory {

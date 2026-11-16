@@ -2,7 +2,8 @@
 
 mod common;
 
-use fefw_core::app::workspace::{DiscardScope, EditIntent, EditResult, FieldId, OpaqueRecordId};
+use fefw_core::SaveError;
+use fefw_core::app::workspace::{DiscardScope, EditIntent, FieldId, OpaqueRecordId};
 use fefw_core::domain::unit::UnitStats;
 
 #[test]
@@ -34,61 +35,6 @@ fn duplicate_person_ids_have_distinct_pending_fields() {
     assert_eq!(
         diffs.iter().filter(|d| d.record_id == Some(ids[1])).count(),
         2
-    );
-}
-
-#[test]
-fn cloning_the_first_record_appends_a_new_identity() {
-    let (_dir, mut session) = common::workspace();
-    let file_id = session.documents[0].entry.file_id;
-    let ids = session.documents[0].record_index.ordered_ids();
-    session
-        .apply_intent(EditIntent::SetUnitClass {
-            file_id,
-            record_id: ids[1],
-            jid: 0xBBBB_CCCC,
-        })
-        .unwrap();
-    let result = session
-        .apply_intent(EditIntent::CloneUnit {
-            file_id,
-            record_id: ids[0],
-        })
-        .unwrap();
-    let new_id = match result {
-        EditResult::Applied {
-            structure_change: Some(change),
-            ..
-        } => change.added_record_id.unwrap(),
-        _ => panic!("expected clone identity"),
-    };
-    let doc = &session.documents[0];
-    assert_eq!(doc.record_index.get_idx(ids[1]), Some(1));
-    assert_eq!(doc.record_index.get_idx(new_id), Some(2));
-    session
-        .apply_intent(EditIntent::SetUnitClass {
-            file_id,
-            record_id: ids[1],
-            jid: 0xFFFF_EEEE,
-        })
-        .unwrap();
-    assert_eq!(
-        session.documents[0]
-            .working_save()
-            .unwrap()
-            .unit_at(1)
-            .unwrap()
-            .active_class,
-        0xFFFF_EEEE
-    );
-    assert_eq!(
-        session.documents[0]
-            .working_save()
-            .unwrap()
-            .unit_at(2)
-            .unwrap()
-            .active_class,
-        0x3333_4444
     );
 }
 
@@ -166,61 +112,6 @@ fn failed_discard_keeps_original_content_and_revision() {
 }
 
 #[test]
-fn discard_creation_does_not_reuse_the_retired_identity() {
-    let (_dir, mut session) = common::workspace();
-    let file_id = session.documents[0].entry.file_id;
-    let original = session.documents[0].record_index.ordered_ids();
-    let new_record = |result| match result {
-        EditResult::Applied {
-            structure_change: Some(info),
-            ..
-        } => info.added_record_id.unwrap(),
-        _ => panic!("missing new record"),
-    };
-    let first = new_record(
-        session
-            .apply_intent(EditIntent::CloneUnit {
-                file_id,
-                record_id: original[0],
-            })
-            .unwrap(),
-    );
-    session
-        .apply_intent(EditIntent::SetUnitLevelExp {
-            file_id,
-            record_id: first,
-            level: 10,
-            exp: 50,
-        })
-        .unwrap();
-    session
-        .discard_pending(DiscardScope::Record {
-            file_id,
-            record_id: first,
-        })
-        .unwrap();
-    assert_eq!(session.documents[0].record_index.ordered_ids(), original);
-    let second = new_record(
-        session
-            .apply_intent(EditIntent::CloneUnit {
-                file_id,
-                record_id: original[0],
-            })
-            .unwrap(),
-    );
-    assert_ne!(first, second);
-    assert!(
-        session
-            .apply_intent(EditIntent::SetUnitClass {
-                file_id,
-                record_id: first,
-                jid: 0
-            })
-            .is_err()
-    );
-}
-
-#[test]
 fn unchanged_and_returned_to_baseline_keep_original_container_bytes() {
     let (_dir, mut session) = common::workspace();
     let file_id = session.documents[0].entry.file_id;
@@ -271,41 +162,6 @@ fn restoring_a_deleted_record_preserves_survivors_and_their_edits() {
 }
 
 #[test]
-fn scalar_discard_does_not_replay_or_duplicate_structural_edits() {
-    let (_dir, mut session) = common::workspace();
-    let file_id = session.documents[0].entry.file_id;
-    let first = session.documents[0].record_index.ordered_ids()[0];
-    session
-        .apply_intent(EditIntent::CloneUnit {
-            file_id,
-            record_id: first,
-        })
-        .unwrap();
-    let ids = session.documents[0].record_index.ordered_ids();
-    session
-        .apply_intent(EditIntent::SetGold { file_id, gold: 500 })
-        .unwrap();
-    session
-        .apply_intent(EditIntent::SetRenown {
-            file_id,
-            renown: 600,
-        })
-        .unwrap();
-    session
-        .discard_pending(DiscardScope::Field {
-            file_id,
-            field_id: FieldId::new("economy.gold"),
-            record_id: None,
-        })
-        .unwrap();
-    assert_eq!(session.documents[0].record_index.ordered_ids(), ids);
-    let save = session.documents[0].working_save().unwrap();
-    assert_eq!(save.unit_count(), 3);
-    assert_eq!(save.economy().unwrap().unwrap().renown, 600);
-    assert_eq!(save.economy().unwrap().unwrap().gold, 100);
-}
-
-#[test]
 fn confirmation_rejects_a_changed_preview_without_losing_work() {
     let (_dir, mut session) = common::workspace();
     let file_id = session.documents[0].entry.file_id;
@@ -323,145 +179,6 @@ fn confirmation_rejects_a_changed_preview_without_losing_work() {
     assert!(session.apply_discard(&preview).is_err());
     assert_eq!(session.compute_pending_changes().len(), 2);
     assert_eq!(session.session_revision, revision);
-}
-
-#[test]
-fn accepting_a_saved_clone_updates_baseline_identities_for_later_discard() {
-    use sha2::{Digest, Sha256};
-    let (_dir, mut session) = common::workspace();
-    let file_id = session.documents[0].entry.file_id;
-    let first = session.documents[0].record_index.ordered_ids()[0];
-    session
-        .apply_intent(EditIntent::CloneUnit {
-            file_id,
-            record_id: first,
-        })
-        .unwrap();
-    let ids = session.documents[0].record_index.ordered_ids();
-    let bytes = session.documents[0].encode_working().unwrap();
-    let hash = Sha256::digest(&bytes).into();
-    session.documents[0].accept_saved(bytes, hash);
-    assert!(!session.has_pending_changes());
-    session
-        .apply_intent(EditIntent::SetUnitClass {
-            file_id,
-            record_id: ids[2],
-            jid: 0xABCD_ABCD,
-        })
-        .unwrap();
-    session
-        .discard_pending(DiscardScope::Record {
-            file_id,
-            record_id: ids[2],
-        })
-        .unwrap();
-    assert_eq!(session.documents[0].record_index.ordered_ids(), ids);
-    assert_eq!(
-        session.documents[0]
-            .working_save()
-            .unwrap()
-            .unit_at(2)
-            .unwrap()
-            .active_class,
-        0x3333_4444
-    );
-    assert!(!session.has_pending_changes());
-}
-
-#[test]
-fn equivalent_clone_replacement_reconciles_identity_without_a_content_change() {
-    let (_dir, mut session) = common::workspace();
-    let file_id = session.documents[0].entry.file_id;
-    let ids = session.documents[0].record_index.ordered_ids();
-    session
-        .apply_intent(EditIntent::CloneUnit {
-            file_id,
-            record_id: ids[0],
-        })
-        .unwrap();
-    let clone_id = session.documents[0].record_index.ordered_ids()[2];
-    session
-        .apply_intent(EditIntent::DeleteUnit {
-            file_id,
-            record_id: ids[1],
-        })
-        .unwrap();
-    assert!(!session.has_pending_changes());
-    session
-        .apply_intent(EditIntent::SetUnitClass {
-            file_id,
-            record_id: clone_id,
-            jid: 0xAAAA_BBBB,
-        })
-        .unwrap();
-    let pending = session.compute_pending_changes();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending.diffs[0].field_id.as_str(), "unit.class");
-    session
-        .discard_pending(DiscardScope::Record {
-            file_id,
-            record_id: clone_id,
-        })
-        .unwrap();
-    assert_eq!(session.documents[0].working_save().unwrap().unit_count(), 2);
-    assert_eq!(
-        session.documents[0].record_index.ordered_ids(),
-        vec![ids[0], clone_id]
-    );
-    assert!(!session.has_pending_changes());
-}
-
-#[test]
-fn discard_that_returns_to_baseline_reconciles_equivalent_record_identities() {
-    let (_dir, mut session) = common::workspace();
-    let file_id = session.documents[0].entry.file_id;
-    let ids = session.documents[0].record_index.ordered_ids();
-    session
-        .apply_intent(EditIntent::SetGold { file_id, gold: 800 })
-        .unwrap();
-    session
-        .apply_intent(EditIntent::CloneUnit {
-            file_id,
-            record_id: ids[0],
-        })
-        .unwrap();
-    let clone_id = session.documents[0].record_index.ordered_ids()[2];
-    session
-        .apply_intent(EditIntent::DeleteUnit {
-            file_id,
-            record_id: ids[1],
-        })
-        .unwrap();
-    session
-        .discard_pending(DiscardScope::Field {
-            file_id,
-            record_id: None,
-            field_id: FieldId::new("economy.gold"),
-        })
-        .unwrap();
-    assert!(!session.has_pending_changes());
-    session
-        .apply_intent(EditIntent::SetUnitClass {
-            file_id,
-            record_id: clone_id,
-            jid: 0xAAAA_BBBB,
-        })
-        .unwrap();
-    let pending = session.compute_pending_changes();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending.diffs[0].field_id.as_str(), "unit.class");
-    session
-        .discard_pending(DiscardScope::Record {
-            file_id,
-            record_id: clone_id,
-        })
-        .unwrap();
-    assert_eq!(session.documents[0].working_save().unwrap().unit_count(), 2);
-    assert_eq!(
-        session.documents[0].record_index.ordered_ids(),
-        vec![ids[0], clone_id]
-    );
-    assert!(!session.has_pending_changes());
 }
 
 #[test]
@@ -643,5 +360,64 @@ fn preview_cannot_be_reused_in_another_session_or_document_generation() {
             .unwrap()
             .gold,
         800
+    );
+}
+
+#[test]
+fn restoring_a_deleted_identity_after_recreating_it_is_rejected() {
+    let bytes = common::save_bytes_with_pids([0x1111_2222, 0x1111_2223]);
+    let (_dir, mut session) = common::workspace_from_bytes(&bytes);
+    let file_id = session.documents[0].entry.file_id;
+    let ids = session.documents[0].record_index.ordered_ids();
+
+    // Delete the first character, then create a fresh record with the same identity. The dialog
+    // filter allows this because the working save no longer contains that identity.
+    session
+        .apply_intent(EditIntent::DeleteUnit {
+            file_id,
+            record_id: ids[0],
+        })
+        .unwrap();
+    session
+        .apply_intent(EditIntent::CreateUnit {
+            file_id,
+            template_idx: 0,
+            pid: 0x1111_2222,
+            class_jid: 0x3333_4444,
+        })
+        .unwrap();
+    assert_eq!(
+        session.documents[0]
+            .working_save()
+            .unwrap()
+            .units()
+            .unwrap()
+            .iter()
+            .filter(|unit| unit.person_id == 0x1111_2222)
+            .count(),
+        1
+    );
+
+    // Discarding the deletion must not resurrect a second copy of the identity that was recreated.
+    let result = session.discard_pending(DiscardScope::Record {
+        file_id,
+        record_id: ids[0],
+    });
+    match result {
+        Err(SaveError::DuplicateCharacter(pid)) => {
+            assert_eq!(pid, 0x1111_2222)
+        }
+        other => panic!("expected a duplicate identity rejection, got {other:?}"),
+    }
+    assert_eq!(session.documents[0].record_index.ordered_ids().len(), 2);
+    let save = session.documents[0].working_save().unwrap();
+    assert_eq!(
+        save.units()
+            .unwrap()
+            .iter()
+            .filter(|unit| unit.person_id == 0x1111_2222)
+            .count(),
+        1,
+        "the rejected restore must not leave a duplicate record behind"
     );
 }

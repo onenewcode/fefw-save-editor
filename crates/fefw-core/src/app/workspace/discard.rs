@@ -86,7 +86,24 @@ fn restore_record(doc: &mut DocumentBuffer, id: OpaqueRecordId) -> Result<()> {
         }
         (Some(old), None) => {
             // Reinsert before the next surviving baseline record. Preserve every current
-            // record's contents and identity, including independently created records.
+            // record's contents and identity, including independently created records. A
+            // created record may reuse the identity of the deleted baseline record, so restoring
+            // the old one must not silently duplicate a character that is already present again.
+            let restored = base.unit_at(old)?;
+            let baseline_count = base
+                .units()?
+                .iter()
+                .filter(|unit| unit.person_id == restored.person_id)
+                .count();
+            let current_count = doc
+                .working_save()?
+                .units()?
+                .iter()
+                .filter(|unit| unit.person_id == restored.person_id)
+                .count();
+            if current_count >= baseline_count {
+                return Err(SaveError::DuplicateCharacter(restored.person_id));
+            }
             let order = doc.record_index.ordered_ids();
             let baseline_order = doc.baseline_record_index.ordered_ids();
             let position = baseline_order

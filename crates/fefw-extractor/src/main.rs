@@ -46,6 +46,17 @@ enum Commands {
         #[arg(short, long, value_enum, default_value_t = ExportFormat::Rkyv)]
         format: ExportFormat,
     },
+
+    /// Compile the tracked language-free support topology into `data/common/common.rkyv`
+    Common {
+        /// Directory holding `support_topology.yml` (defaults to crates/fefw-assets/data/common)
+        #[arg(long)]
+        source: Option<PathBuf>,
+
+        /// Archive output directory (defaults to the same directory as `--source`)
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -63,7 +74,37 @@ fn main() -> Result<()> {
             lang,
             format,
         } => run_extract(rom, out, lang, format),
+        Commands::Common { source, out } => run_common(source, out),
     }
+}
+
+fn run_common(source: Option<PathBuf>, out: Option<PathBuf>) -> Result<()> {
+    let source_dir = source.unwrap_or_else(|| {
+        PathBuf::from("crates")
+            .join("fefw-assets")
+            .join("data")
+            .join("common")
+    });
+    let out_dir = out.unwrap_or_else(|| source_dir.clone());
+    let mut report = ExtractionReport::default();
+    let result = export::compile_common_catalog(&source_dir, &out_dir, &mut report);
+    if let Err(error) = result.as_ref() {
+        report.fatal(
+            STAGE,
+            "common_export_aborted",
+            "no common catalog archive was written",
+            format!(
+                "source={}, out={}, error={error}",
+                source_dir.display(),
+                out_dir.display()
+            ),
+        );
+        error!(error = %error, "common catalog export failed");
+    }
+    report.log_summary();
+    result?;
+    info!("common catalog archive completed successfully");
+    Ok(())
 }
 
 fn run_extract(

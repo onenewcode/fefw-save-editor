@@ -25,7 +25,10 @@ pub struct CatalogResolver {
     common_bytes: Option<Vec<u8>>,
     support_pairs: Vec<SupportPairInfo>,
     support_point_hashes: HashSet<u32>,
+    /// Language-free canonical support id to unit PID hash, from `common.rkyv`.
+    support_char_pids: HashMap<String, u32>,
     known_item_hashes: HashSet<u32>,
+    known_skill_ids: HashSet<u32>,
 }
 
 impl std::fmt::Debug for CatalogResolver {
@@ -36,7 +39,9 @@ impl std::fmt::Debug for CatalogResolver {
             .field("common_bytes", &self.common_bytes.as_ref().map(Vec::len))
             .field("support_pairs", &self.support_pairs.len())
             .field("support_point_hashes", &self.support_point_hashes.len())
+            .field("support_char_pids", &self.support_char_pids.len())
             .field("known_item_hashes", &self.known_item_hashes.len())
+            .field("known_skill_ids", &self.known_skill_ids.len())
             .finish()
     }
 }
@@ -56,7 +61,9 @@ impl CatalogResolver {
             common_bytes: None,
             support_pairs: Vec::new(),
             support_point_hashes: HashSet::new(),
+            support_char_pids: HashMap::new(),
             known_item_hashes: HashSet::new(),
+            known_skill_ids: HashSet::new(),
         }
     }
 
@@ -126,8 +133,24 @@ impl CatalogResolver {
         // Validate before storing; archived_common() uses access_unchecked afterwards.
         let archived = rkyv::access::<ArchivedCommonCatalogArchive, rkyv::rancor::Error>(&bytes)
             .map_err(|e| {
-                AssetError::Corrupted(format!("Corrupted common.rkyv at {:?}: {e}", rkyv_path))
+                AssetError::Corrupted(format!(
+                    "Corrupted common.rkyv at {:?}: {e} (regenerate the catalog data with \
+                     `fefw-extractor common`)",
+                    rkyv_path
+                ))
             })?;
+
+        // Reject an archive from another layout generation explicitly: its offsets would
+        // otherwise produce an unrelated pointer-range error deep inside `rkyv`.
+        let format_version = archived.format_version.to_native();
+        if format_version != COMMON_CATALOG_FORMAT_VERSION {
+            return Err(AssetError::Corrupted(format!(
+                "common.rkyv at {:?} has layout version {format_version}, this build reads \
+                 version {COMMON_CATALOG_FORMAT_VERSION}; regenerate the catalog data with \
+                 `fefw-extractor common`",
+                rkyv_path
+            )));
+        }
 
         let mut support_point_hashes =
             HashSet::with_capacity(archived.support_point_characters.len());
@@ -149,16 +172,24 @@ impl CatalogResolver {
             });
         }
 
+        let mut support_chars = HashMap::with_capacity(archived.support_char_pids.len());
+        for entry in archived.support_char_pids.iter() {
+            support_chars.insert(entry.0.as_str().to_string(), entry.1.to_native());
+        }
+
         let pair_count = support_pairs.len();
         let point_count = support_point_hashes.len();
+        let mapped_chars = support_chars.len();
 
         self.common_bytes = Some(bytes);
         self.support_pairs = support_pairs;
         self.support_point_hashes = support_point_hashes;
+        self.support_char_pids = support_chars;
 
         debug!(
             pairs = pair_count,
             point_pairs = point_count,
+            mapped_support_chars = mapped_chars,
             "loaded common zero-copy language-free support topology"
         );
 
@@ -184,8 +215,19 @@ impl CatalogResolver {
         }
 
         // Load common if not yet loaded
-        if self.support_point_hashes.is_empty() && common_dir.exists() {
-            self.load_common(&common_dir)?;
+        // The common topology is auxiliary: without it, support bonds fall back to the
+        // canonical identifiers, while every localized unit, item and class name still works.
+        // A stale or missing `common.rkyv` must therefore never take the language catalog down
+        // with it; the failure is reported so the cause stays diagnosable.
+        if self.support_point_hashes.is_empty()
+            && common_dir.exists()
+            && let Err(error) = self.load_common(&common_dir)
+        {
+            tracing::warn!(
+                error = %error,
+                path = %common_dir.join("common.rkyv").display(),
+                "ignoring unusable common topology; support bonds will fall back to canonical ids"
+            );
         }
 
         let rkyv_path = lang_dir.join("catalog.rkyv");
@@ -211,12 +253,17 @@ impl CatalogResolver {
         let units_count = archived.units.len();
         let jobs_count = archived.jobs.len();
         let items_count = archived.items.len();
+        let mut known_skill_ids = HashSet::with_capacity(archived.skills.len());
+        for skill in archived.skills.iter() {
+            known_skill_ids.insert(skill.hash.to_native());
+        }
         let skills_count = archived.skills.len();
         let flags_count = archived.flags.len();
 
         let _ = archived;
         self.archive_bytes = Some(bytes);
         self.known_item_hashes = known_item_hashes;
+        self.known_skill_ids = known_skill_ids;
         self.active_lang = lang.to_string();
 
         info!(
@@ -347,14 +394,42 @@ impl CatalogResolver {
         })
     }
 
-    /// Support character name lookup by canonical ID.
+    /// Support character PID hash lookup by canonical (language-free) support ID.
+    ///
+    /// `common.rkyv` stores the canonical support id to unit PID hash mapping because the
+    /// canonical ids are English names. The active language catalog then resolves the hash
+    /// to its own localized display name, so bonds never show the canonical identifiers.
+    pub fn support_char_pid(&self, canonical_id: &str) -> Option<u32> {
+        self.support_char_pids.get(canonical_id).copied()
+    }
+
+    /// Support character display name lookup by canonical ID, in the active language.
+    ///
+    /// Resolution order:
+    /// 1. The active language catalog's own `support_chars` table, when it carries the id.
+    /// 2. The canonical id's unit PID hash from `common.rkyv`, named by the active language
+    ///    catalog (the normal path: support ids are language-free canonical identifiers).
+    /// 3. The canonical id itself, which the caller may replace with its own placeholder.
+    ///
+    /// A language catalog may carry an empty name for an untranslated entry, which must fall
+    /// through to the next source instead of producing a blank bond participant.
     pub fn support_char_name<'a>(&'a self, canonical_id: &'a str) -> Cow<'a, str> {
         if let Some(archived) = self.archived()
             && let Ok(idx) = archived
                 .support_chars
                 .binary_search_by_key(&canonical_id, |pair| pair.0.as_str())
         {
-            return Cow::Borrowed(archived.support_chars[idx].1.as_str());
+            let name = archived.support_chars[idx].1.as_str();
+            if !name.is_empty() {
+                return Cow::Borrowed(name);
+            }
+        }
+        if let Some(unit) = self
+            .support_char_pid(canonical_id)
+            .and_then(|pid_hash| self.unit_info(pid_hash))
+            && !unit.name.is_empty()
+        {
+            return Cow::Borrowed(unit.name);
         }
         Cow::Borrowed(canonical_id)
     }
@@ -389,9 +464,93 @@ impl CatalogResolver {
         &self.support_point_hashes
     }
 
+    /// Named playable characters of the game, sorted by localized name for a picker.
+    ///
+    /// Supports are only authored for the playable cast, and `common.rkyv` stores the
+    /// language-free canonical id → PID hash mapping for them. Deriving the picker from that
+    /// mapping keeps it to real characters instead of every raw identifier in the catalog
+    /// (which also carries monsters, battle-only ids, and untranslated placeholders).
+    ///
+    /// The list is empty when the language-free support map is unavailable: the catalog carries no
+    /// other proof that a unit id belongs to the playable cast, and offering every named unit
+    /// would present monsters and battle-only ids as characters.
+    pub fn character_choices(&self) -> Vec<UnitChoice> {
+        let mut by_hash: HashMap<u32, UnitChoice> = HashMap::new();
+        for (canonical_id, hash) in &self.support_char_pids {
+            let name = self.support_char_name(canonical_id).into_owned();
+            if name.is_empty() {
+                continue;
+            }
+            by_hash.entry(*hash).or_insert_with(|| UnitChoice {
+                hash: *hash,
+                pid: canonical_id.clone(),
+                name,
+                kind: "char".to_string(),
+            });
+        }
+        let mut choices: Vec<UnitChoice> = by_hash.into_values().collect();
+        choices.sort_by(|a, b| a.name.cmp(&b.name).then(a.hash.cmp(&b.hash)));
+        choices
+    }
+
+    /// Selectable class identities the active language catalog carries, sorted by name.
+    ///
+    /// The class table also stores monthly message keys (`MJID_*`), derived Latin canonical
+    /// aliases (`JID_Hunter`), generic monster variants (`JID_*_H_*`), placeholder entries, and
+    /// untranslated or description-carrying rows. Save records hash the game's *native*
+    /// identifier — every class observed in a shipped save uses a Japanese-named row such as
+    /// `JID_猟兵`, whose hash differs from the derived `JID_Hunter` alias — so the picker keeps
+    /// only native identifiers. That also makes the offered hash set independent of the active
+    /// language, instead of depending on which display names a translation happens to collide.
+    pub fn class_choices(&self) -> Vec<JobChoice> {
+        let Some(archived) = self.archived() else {
+            return Vec::new();
+        };
+        // Native identifier per display name. A derived alias has no save-format meaning; the
+        // only reliable marker available in the language catalog is that every native class id
+        // observed in shipped saves contains non-ASCII (Japanese) characters.
+        let mut by_name: HashMap<String, JobChoice> = HashMap::new();
+        for job in archived.jobs.iter() {
+            let jid = job.jid.as_str();
+            let name = job.name.as_str();
+            let selectable = jid.starts_with("JID_")
+                && !jid.contains("_H_")
+                && !jid.is_ascii()
+                && jid != "JID_無職"
+                && !name.is_empty()
+                && name != jid
+                && !name.contains('\n');
+            if !selectable {
+                continue;
+            }
+            let choice = JobChoice {
+                hash: job.hash.to_native(),
+                jid: jid.to_owned(),
+                name: name.to_owned(),
+                kind: job.kind.as_str().to_owned(),
+            };
+            by_name
+                .entry(name.to_owned())
+                .and_modify(|existing| {
+                    if choice.hash < existing.hash {
+                        *existing = choice.clone();
+                    }
+                })
+                .or_insert(choice);
+        }
+        let mut choices: Vec<JobChoice> = by_name.into_values().collect();
+        choices.sort_by(|a, b| a.name.cmp(&b.name).then(a.hash.cmp(&b.hash)));
+        choices
+    }
+
     /// Access all registered item hashes.
     pub fn known_item_ids(&self) -> &HashSet<u32> {
         &self.known_item_hashes
+    }
+
+    /// Access all registered skill / combat art hashes.
+    pub fn known_skill_ids(&self) -> &HashSet<u32> {
+        &self.known_skill_ids
     }
 }
 
@@ -457,6 +616,7 @@ mod tests {
         fs::write(en_dir.join("catalog.rkyv"), bytes).unwrap();
 
         let mut common_archive = CommonCatalogArchive {
+            format_version: COMMON_CATALOG_FORMAT_VERSION,
             support_pairs: vec![SupportPairArchiveEntry {
                 a: "Adebayor".to_string(),
                 b: "Sirocco".to_string(),
@@ -468,6 +628,10 @@ mod tests {
                 "Adebayor".to_string(),
                 "Sirocco".to_string(),
             )],
+            support_char_pids: vec![
+                ("Adebayor".to_string(), 0x95155A80),
+                ("Sirocco".to_string(), 0x9999_8888),
+            ],
         };
         common_archive.sort_indices();
         let common_bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&common_archive).unwrap();
@@ -497,8 +661,369 @@ mod tests {
         assert!(resolver.support_point_hashes().contains(&0x11223344));
         assert_eq!(resolver.support_pairs().len(), 1);
 
+        // A support participant named through its language-free PID hash resolves to the
+        // active language's unit name instead of the canonical English identifier.
+        assert_eq!(resolver.support_char_pid("Adebayor"), Some(0x95155A80));
+        assert_eq!(resolver.support_char_name("Adebayor").as_ref(), "Adebayor");
+        // An id with no PID mapping and no catalog entry stays the canonical id.
+        assert_eq!(resolver.support_char_pid("Sirocco"), Some(0x9999_8888));
+        assert_eq!(resolver.support_char_name("Sirocco").as_ref(), "Sirocco");
+        assert_eq!(
+            resolver.support_char_name("Unmapped").as_ref(),
+            "Unmapped",
+            "an unknown support id keeps its canonical form"
+        );
+
         // Cleanup
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    /// A picker must receive real catalog identities: named entries only, deduplicated by
+    /// hash, with playable characters separated from enemies/NPCs, and classes listed from
+    /// the same language catalog.
+    #[test]
+    fn catalog_choice_lists_expose_real_identities() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("fefw_rkyv_choices_{}", std::process::id()));
+        let en_dir = temp_dir.join("en");
+        fs::create_dir_all(&en_dir).unwrap();
+
+        let mut archive = LanguageCatalogArchive {
+            lang: "en".to_string(),
+            units: vec![
+                UnitDisplayInfo {
+                    hash: 0x2000_0002,
+                    pid: "PID_B".to_string(),
+                    name: "Byleth".to_string(),
+                    kind: "char".to_string(),
+                },
+                UnitDisplayInfo {
+                    hash: 0x2000_0001,
+                    pid: "PID_A".to_string(),
+                    name: "Adebayor".to_string(),
+                    kind: "char".to_string(),
+                },
+                UnitDisplayInfo {
+                    hash: 0x2000_0003,
+                    pid: "PID_E".to_string(),
+                    name: "Bandit".to_string(),
+                    kind: "enemy".to_string(),
+                },
+                UnitDisplayInfo {
+                    hash: 0x2000_0003,
+                    pid: "PID_E".to_string(),
+                    name: "Bandit".to_string(),
+                    kind: "enemy".to_string(),
+                },
+                UnitDisplayInfo {
+                    hash: 0x2000_0004,
+                    pid: "PID_N".to_string(),
+                    name: String::new(),
+                    kind: "npc".to_string(),
+                },
+                // A named character without a support entry is not part of the playable
+                // cast and must not leak into the picker.
+                UnitDisplayInfo {
+                    hash: 0x2000_0005,
+                    pid: "PID_S".to_string(),
+                    name: "Sirocco".to_string(),
+                    kind: "char".to_string(),
+                },
+            ],
+            jobs: vec![
+                JobDisplayInfo {
+                    hash: 0x3000_0002,
+                    jid: "JID_兵士".to_string(),
+                    name: "Soldier".to_string(),
+                    kind: "basic".to_string(),
+                },
+                JobDisplayInfo {
+                    hash: 0x3000_0001,
+                    jid: "JID_貴族".to_string(),
+                    name: "Noble".to_string(),
+                    kind: "basic".to_string(),
+                },
+                // Monthly duplicate, generic monster class with a description instead of a
+                // name, a placeholder class, and an untranslated raw id.
+                JobDisplayInfo {
+                    hash: 0x3000_0002,
+                    jid: "MJID_SOLDIER".to_string(),
+                    name: "Soldier".to_string(),
+                    kind: "basic".to_string(),
+                },
+                JobDisplayInfo {
+                    hash: 0x3000_0003,
+                    jid: "JID_H_VATES".to_string(),
+                    name: "A magic user who deals\nhigh damage.".to_string(),
+                    kind: "basic".to_string(),
+                },
+                JobDisplayInfo {
+                    hash: 0x3000_0004,
+                    jid: "JID_None".to_string(),
+                    name: "None".to_string(),
+                    kind: "basic".to_string(),
+                },
+                JobDisplayInfo {
+                    hash: 0x3000_0005,
+                    jid: "JID_RAW".to_string(),
+                    name: "JID_RAW".to_string(),
+                    kind: "basic".to_string(),
+                },
+                // A display name carried by both the game's native identifier and a derived
+                // canonical alias: only the native row may be offered, because saves hash
+                // native ids.
+                JobDisplayInfo {
+                    hash: 0x3000_0006,
+                    jid: "JID_猟兵".to_string(),
+                    name: "Hunter".to_string(),
+                    kind: "basic".to_string(),
+                },
+                JobDisplayInfo {
+                    hash: 0x3000_0007,
+                    jid: "JID_HUNTER".to_string(),
+                    name: "Hunter".to_string(),
+                    kind: "basic".to_string(),
+                },
+            ],
+            items: vec![],
+            skills: vec![],
+            flags: vec![],
+            support_chars: vec![],
+        };
+        archive.sort_indices();
+        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&archive).unwrap();
+        fs::write(en_dir.join("catalog.rkyv"), bytes).unwrap();
+
+        let mut common_archive = CommonCatalogArchive {
+            format_version: COMMON_CATALOG_FORMAT_VERSION,
+            support_pairs: vec![],
+            support_point_characters: vec![],
+            support_char_pids: vec![
+                ("Adebayor".to_string(), 0x2000_0001),
+                ("Byleth".to_string(), 0x2000_0002),
+            ],
+        };
+        common_archive.sort_indices();
+        let common_bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&common_archive).unwrap();
+        fs::create_dir_all(temp_dir.join("common")).unwrap();
+        fs::write(temp_dir.join("common").join("common.rkyv"), common_bytes).unwrap();
+
+        let mut resolver = CatalogResolver::new();
+        resolver.load_language(&temp_dir, "en").unwrap();
+
+        // The character picker is the playable cast from the support map, not every raw unit id:
+        // duplicate monthly ids, enemies, blank names, and support-less characters are absent.
+        let characters = resolver.character_choices();
+        let names: Vec<&str> = characters
+            .iter()
+            .map(|choice| choice.name.as_str())
+            .collect();
+        assert_eq!(names, ["Adebayor", "Byleth"]);
+        assert!(characters.iter().all(|choice| choice.kind == "char"));
+        // Each offered hash resolves back through the normal lookup, so the label and the
+        // identity the record receives cannot disagree.
+        for choice in &characters {
+            assert_eq!(resolver.unit_name(choice.hash), choice.name);
+        }
+
+        // Classes are listed from the same catalog, sorted the same way, and only the native
+        // identifier is offered; the derived Latin alias has no save-format meaning.
+        let classes = resolver.class_choices();
+        let names: Vec<&str> = classes.iter().map(|choice| choice.name.as_str()).collect();
+        assert_eq!(names, ["Hunter", "Noble", "Soldier"]);
+        assert_eq!(classes[1].hash, 0x3000_0001);
+        assert_eq!(resolver.job_name(classes[1].hash), "Noble");
+        assert_eq!(classes[1].jid, "JID_貴族");
+        let hunter = classes
+            .iter()
+            .find(|choice| choice.name == "Hunter")
+            .unwrap();
+        assert_eq!(hunter.jid, "JID_猟兵");
+        assert_eq!(hunter.hash, 0x3000_0006);
+        // The listing names the hash a record would receive.
+        assert_eq!(resolver.job_name(hunter.hash), "Hunter");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    /// The tracked catalogs must offer a non-empty character picker in every shipped language,
+    /// because the new-record flow only writes real catalog identities.
+    #[test]
+    fn shipped_catalogs_offer_character_and_class_choices() {
+        let data_dir = CatalogResolver::find_data_dir()
+            .expect("the tracked catalog data directory must be discoverable");
+        for lang in ["en", "zh", "ja"] {
+            let mut resolver = CatalogResolver::new();
+            resolver.load_language(&data_dir, lang).unwrap();
+            let characters = resolver.character_choices();
+            assert!(
+                characters.len() >= 60,
+                "{lang} offers too few named characters: {}",
+                characters.len()
+            );
+            assert!(
+                characters
+                    .iter()
+                    .any(|choice| choice.name.chars().count() > 1),
+                "{lang} character names are blank"
+            );
+            let classes = resolver.class_choices();
+            assert!(
+                classes.len() >= 80,
+                "{lang} offers too few native classes: {}",
+                classes.len()
+            );
+            for choice in &classes {
+                assert!(choice.jid.starts_with("JID_"), "{lang}: {}", choice.jid);
+                assert!(
+                    !choice.jid.is_ascii(),
+                    "{lang} offered a derived Latin class alias: {}",
+                    choice.jid
+                );
+                assert_ne!(choice.name, choice.jid, "{lang} kept a raw class id");
+                assert!(!choice.name.contains('\n'), "{lang} kept a description");
+            }
+            let mut names: Vec<&str> = classes.iter().map(|choice| choice.name.as_str()).collect();
+            names.sort();
+            names.dedup();
+            assert_eq!(
+                names.len(),
+                classes.len(),
+                "{lang} lists one class name twice"
+            );
+            // Save records hash the game's native class identifier; the picker must offer that
+            // row instead of a derived English alias with the same display name.
+            assert!(
+                classes.iter().any(|choice| choice.jid == "JID_猟兵"),
+                "{lang} is missing the native Hunter class"
+            );
+            assert!(
+                !classes.iter().any(|choice| choice.jid == "JID_Hunter"),
+                "{lang} offers a derived English alias as a class"
+            );
+            for choice in characters.iter().take(5) {
+                assert!(
+                    !choice.pid.is_empty(),
+                    "{lang} lost the canonical pid of {}",
+                    choice.name
+                );
+            }
+        }
+
+        // The offered class hashes are a save-format identity, not a localized name, so every
+        // language must expose exactly the same set.
+        let mut hash_sets: Vec<Vec<u32>> = Vec::new();
+        for lang in ["en", "zh", "ja", "de", "fr"] {
+            let mut resolver = CatalogResolver::new();
+            if resolver.load_language(&data_dir, lang).is_err() {
+                continue;
+            }
+            let mut hashes: Vec<u32> = resolver.class_choices().iter().map(|c| c.hash).collect();
+            hashes.sort_unstable();
+            hash_sets.push(hashes);
+        }
+        for set in &hash_sets {
+            assert_eq!(
+                set, &hash_sets[0],
+                "class choice hashes differ between languages"
+            );
+        }
+    }
+
+    /// Without the language-free support topology there is no proof a named unit belongs to
+    /// the playable cast, so the picker must stay empty instead of exposing monsters.
+    #[test]
+    fn character_choices_require_the_support_topology() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("fefw_rkyv_no_common_{}", std::process::id()));
+        let en_dir = temp_dir.join("en");
+        fs::create_dir_all(&en_dir).unwrap();
+        let mut archive = LanguageCatalogArchive {
+            lang: "en".to_string(),
+            units: vec![UnitDisplayInfo {
+                hash: 0x2000_0001,
+                pid: "PID_A".to_string(),
+                name: "Adebayor".to_string(),
+                kind: "char".to_string(),
+            }],
+            jobs: vec![],
+            items: vec![],
+            skills: vec![],
+            flags: vec![],
+            support_chars: vec![],
+        };
+        archive.sort_indices();
+        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&archive).unwrap();
+        fs::write(en_dir.join("catalog.rkyv"), bytes).unwrap();
+
+        let mut resolver = CatalogResolver::new();
+        resolver.load_language(&temp_dir, "en").unwrap();
+        assert!(
+            resolver.character_choices().is_empty(),
+            "a catalog without the support map must not invent a playable cast"
+        );
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    /// The tracked archives must name every support bond participant without blanks.
+    ///
+    /// Support ids are language-free canonical English identifiers, so a bare lookup shows
+    /// English names in a translated interface. Each id must resolve to a name from the active
+    /// language catalog, and a catalog that leaves a name empty must fall back to the canonical
+    /// id rather than render a blank participant.
+    #[test]
+    fn shipped_support_bond_names_follow_the_active_language() {
+        let data_dir = CatalogResolver::find_data_dir()
+            .expect("the tracked catalog data directory must be discoverable");
+
+        // Fully translated catalogs must show translated names, not canonical English ids.
+        for (lang, expected) in [("zh", "嘉丝敏"), ("ja", "ジャスミン")] {
+            let mut resolver = CatalogResolver::new();
+            resolver.load_language(&data_dir, lang).unwrap();
+            assert_eq!(
+                resolver.support_char_name("Jasmine").as_ref(),
+                expected,
+                "{lang} must name the participant from its own catalog"
+            );
+            let mut checked = 0;
+            for hash in resolver.support_point_hashes() {
+                let Some((a, b)) = resolver.support_pair_chars(*hash) else {
+                    continue;
+                };
+                for id in [&a.to_string(), &b.to_string()] {
+                    let name = resolver.support_char_name(id).into_owned();
+                    assert!(
+                        !name.is_empty(),
+                        "{lang} left {id} blank in bond {hash:08X}"
+                    );
+                    assert_ne!(
+                        name, *id,
+                        "{lang} left support participant {id} untranslated in bond {hash:08X}"
+                    );
+                    checked += 1;
+                }
+            }
+            assert!(checked > 0, "{lang} has no support point topology to check");
+        }
+
+        // A catalog with untranslated unit names (the shipped `es`/`it` archives) must keep the
+        // canonical id, never an empty string, so a bond row never renders as " & ".
+        for lang in ["es", "it"] {
+            let mut resolver = CatalogResolver::new();
+            resolver.load_language(&data_dir, lang).unwrap();
+            for hash in resolver.support_point_hashes() {
+                let Some((a, b)) = resolver.support_pair_chars(*hash) else {
+                    continue;
+                };
+                for id in [a, b] {
+                    let name = resolver.support_char_name(id);
+                    assert!(
+                        !name.is_empty(),
+                        "{lang} rendered an empty participant for {id} in bond {hash:08X}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -22,7 +22,7 @@ pub fn render_unit_stats(
     status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
     unit_idx: usize,
-    compact: bool,
+    _compact: bool,
 ) -> impl IntoElement {
     let confirm_reset_open = signal(false);
     let record_id = state.with(|s| s.unit_record_id(unit_idx));
@@ -60,128 +60,111 @@ pub fn render_unit_stats(
 
     let stat_labels = state.with(|s| {
         [
-            ("HP", s.t("stats.hp")),
-            ("Str", s.t("stats.str")),
-            ("Mag", s.t("stats.mag")),
-            ("Dex", s.t("stats.dex")),
-            ("Spd", s.t("stats.spd")),
-            ("Lck", s.t("stats.lck")),
-            ("Def", s.t("stats.def")),
-            ("Res", s.t("stats.res")),
-            ("Cha", s.t("stats.cha")),
+            s.t("stats.hp"),
+            s.t("stats.str"),
+            s.t("stats.mag"),
+            s.t("stats.dex"),
+            s.t("stats.spd"),
+            s.t("stats.lck"),
+            s.t("stats.def"),
+            s.t("stats.res"),
+            s.t("stats.cha"),
         ]
     });
     let number_labels = number_input_labels(state);
 
-    let (stats_title, god_mode_lbl, reset_lbl, reset_dlg_title, reset_dlg_desc, cancel_lbl) = state
-        .with(|s| {
-            (
-                s.t("units.stats_title"),
-                s.t("units.stats_god_mode"),
-                s.t("units.stats_reset_gained"),
-                s.t("units.stats_reset_dialog_title"),
-                s.t("units.stats_reset_dialog_desc"),
-                s.t("action.cancel"),
-            )
-        });
-    let columns = if compact { 3 } else { 2 };
+    let (
+        stats_title,
+        stats_desc,
+        god_mode_lbl,
+        reset_lbl,
+        reset_dlg_title,
+        reset_dlg_desc,
+        cancel_lbl,
+    ) = state.with(|s| {
+        (
+            s.t("units.stats_title"),
+            s.t("units.stats_desc"),
+            s.t("units.stats_god_mode"),
+            s.t("units.stats_reset_gained"),
+            s.t("units.stats_reset_dialog_title"),
+            s.t("units.stats_reset_dialog_desc"),
+            s.t("action.cancel"),
+        )
+    });
+    // Three columns of short rows: nine stats fit in three compact rows.
+    let columns = 3;
 
     card_panel(
         stats_title,
-        None::<String>,
+        Some(stats_desc),
         view()
             .flex_col()
             .gap(px(8.0))
             // 1. Stats Grid
-            .child(
-                view().grid().grid_cols(columns).gap(px(6.0)).children(
-                    stat_labels
-                        .iter()
-                        .enumerate()
-                        .map(|(stat_idx, (code, full_name))| {
-                            let sig = stat_signals[stat_idx];
-                            let stat = stat_fields[stat_idx];
+            .child(view().grid().grid_cols(columns).gap(px(6.0)).children(
+                stat_labels.iter().enumerate().map(|(stat_idx, full_name)| {
+                    let sig = stat_signals[stat_idx];
+                    let stat = stat_fields[stat_idx];
 
+                    // One compact row per stat: the localized name on the left, the value
+                    // control on the right. Only the name is shown: the abbreviation adds
+                    // no information beside it, and dropping it keeps the localized name
+                    // from truncating in a third-width cell. The progress bar is gone
+                    // because the number already states the value.
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .min_w(px(0.0))
+                        .gap(px(4.0))
+                        .px(px(5.0))
+                        .py(px(2.0))
+                        .rounded_sm()
+                        .bg(colors::BG_CARD_SUBTLE)
+                        .child(
                             view()
-                                .flex_col()
+                                .flex_row()
+                                .flex_1()
                                 .min_w(px(0.0))
+                                .items_center()
                                 .gap(px(4.0))
-                                .p(px(5.0))
-                                .rounded_md()
-                                .bg(colors::BG_CARD_SUBTLE)
-                                .border(px(1.0))
-                                .border_color(colors::BORDER_SUBTLE)
                                 .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(
-                                            text(*code)
-                                                .w(px(28.0))
-                                                .text_xs()
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(colors::TEXT_ACCENT),
-                                        )
-                                        .child(
-                                            text(full_name.clone())
-                                                .flex_1()
-                                                .min_w(px(0.0))
-                                                .truncate()
-                                                .text_xs()
-                                                .text_color(colors::TEXT_SECONDARY),
-                                        ),
-                                )
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(
-                                            view()
-                                                .flex_1()
-                                                .min_w(px(24.0))
-                                                .h(px(4.0))
-                                                .bg(colors::BG_INPUT)
-                                                .rounded_full()
-                                                .child(
-                                                    view()
-                                                        .h_full()
-                                                        .rounded_full()
-                                                        .bg(colors::TEXT_ACCENT)
-                                                        .w(move || {
-                                                            let val = sig.get().clamp(0, 50) as f32;
-                                                            relative(val / 50.0)
-                                                        }),
-                                                ),
-                                        )
-                                        .child(ui_number_input(
-                                            NumberInputProps::new(
-                                                sig,
-                                                0i16,
-                                                50i16,
-                                                1i16,
-                                                number_labels.clone(),
-                                                move |new_val: i16| {
-                                                    sig.set(new_val);
-                                                    let success_message =
-                                                        state.with(|s| s.t("units.stats_updated"));
-                                                    publish_unit_stat_batch(
-                                                        state,
-                                                        status_text,
-                                                        is_dirty,
-                                                        record_id,
-                                                        &[(stat, i64::from(new_val))],
-                                                        &success_message,
-                                                    );
-                                                },
-                                            )
-                                            .accessibility_label(full_name.clone()),
-                                        )),
-                                )
-                        }),
-                ),
-            )
+                                    text(full_name.clone())
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors::TEXT_SECONDARY),
+                                ),
+                        )
+                        .child(ui_number_input(
+                            NumberInputProps::new(
+                                sig,
+                                0i16,
+                                50i16,
+                                1i16,
+                                number_labels.clone(),
+                                move |new_val: i16| {
+                                    sig.set(new_val);
+                                    let success_message =
+                                        state.with(|s| s.t("units.stats_updated"));
+                                    publish_unit_stat_batch(
+                                        state,
+                                        status_text,
+                                        is_dirty,
+                                        record_id,
+                                        &[(stat, i64::from(new_val))],
+                                        &success_message,
+                                    );
+                                },
+                            )
+                            .compact()
+                            .accessibility_label(full_name.clone()),
+                        ))
+                }),
+            ))
             // 2. Presets Action Bar
             .child(
                 view()

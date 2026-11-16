@@ -6,8 +6,9 @@ use std::path::Path;
 
 use clap::ValueEnum;
 use fefw_assets::catalog::{
-    FlagCategory, FlagDisplayInfo, ItemDisplayInfo, ItemKind, JobDisplayInfo,
-    LanguageCatalogArchive, SkillDisplayInfo, UnitDisplayInfo,
+    COMMON_CATALOG_FORMAT_VERSION, CommonCatalogArchive, FlagCategory, FlagDisplayInfo,
+    ItemDisplayInfo, ItemKind, JobDisplayInfo, LanguageCatalogArchive, SkillDisplayInfo,
+    SupportPairArchiveEntry, UnitDisplayInfo,
 };
 use fefw_core::Result;
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,9 @@ use tracing::{debug, info};
 use crate::diagnostics::{ExtractionReport, preview};
 
 const STAGE: &str = "export";
+
+/// Tracked source file name for the language-free support topology.
+const COMMON_TOPOLOGY_FILE: &str = "support_topology.yml";
 
 /// Configurable output format for the catalog extractor.
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -312,6 +316,275 @@ impl DualCatalogExporter {
         );
         Ok(())
     }
+}
+
+/// Compiles the tracked language-free support topology into `common.rkyv`.
+///
+/// The source file (`support_topology.yml`) holds canonical identifiers only: support pairs with
+/// their rank flag hashes, the 32-bit support point hashes, and the canonical support id to unit
+/// PID hash mapping. Storing the mapping here, rather than in each language catalog, keeps the
+/// archive language-free while letting the active language catalog name every bond participant.
+pub fn compile_common_catalog(
+    source_dir: impl AsRef<Path>,
+    out_dir: impl AsRef<Path>,
+    report: &mut ExtractionReport,
+) -> Result<()> {
+    let source_path = source_dir.as_ref().join(COMMON_TOPOLOGY_FILE);
+    let text = fs::read_to_string(&source_path).map_err(|error| {
+        report.fatal(
+            STAGE,
+            "common_source_unreadable",
+            "aborting common catalog export",
+            format!("path={}, error={error}", source_path.display()),
+        );
+        fefw_core::SaveError::Io(error)
+    })?;
+    let source: CommonTopologySource = serde_yaml::from_str(&text).map_err(|error| {
+        report.fatal(
+            STAGE,
+            "common_source_invalid",
+            "aborting common catalog export",
+            format!("path={}, error={error}", source_path.display()),
+        );
+        fefw_core::SaveError::Corrupted(format!("invalid support topology source: {error}"))
+    })?;
+
+    let mut support_pairs = Vec::with_capacity(source.support_pairs.len());
+    for entry in source.support_pairs {
+        if entry.a.trim().is_empty() || entry.b.trim().is_empty() {
+            report.failed(
+                STAGE,
+                "empty_support_pair",
+                "skipping support pair",
+                format!("a={}, b={}", preview(&entry.a), preview(&entry.b)),
+            );
+            continue;
+        }
+        let mut flags: Vec<(String, u32)> = entry.flags.into_iter().collect();
+        flags.sort_by(|left, right| left.0.cmp(&right.0));
+        support_pairs.push(SupportPairArchiveEntry {
+            a: entry.a,
+            b: entry.b,
+            max: entry.max,
+            flags,
+        });
+    }
+    support_pairs.sort_by(|left, right| left.a.cmp(&right.a).then_with(|| left.b.cmp(&right.b)));
+
+    let mut support_point_characters = Vec::with_capacity(source.support_point_characters.len());
+    for entry in source.support_point_characters {
+        support_point_characters.push((entry.hash, entry.a, entry.b));
+    }
+
+    let mut support_char_pids = Vec::with_capacity(source.support_characters.len());
+    let mut unmapped_ids: BTreeMap<String, ()> = BTreeMap::new();
+    for entry in source.support_characters {
+        if entry.id.trim().is_empty() || entry.pid_hash == 0 || entry.pid.trim().is_empty() {
+            report.ignored(
+                STAGE,
+                "empty_support_character",
+                "skipping support character mapping",
+                format!("id={}", preview(&entry.id)),
+            );
+            continue;
+        }
+        // The archive stores only the hash, so verify it against the PID it claims to come
+        // from. A changed digit would otherwise name a different unit with no diagnostic.
+        let derived = fefw_core::infra::hash::fnv1_64(entry.pid.as_bytes()) as u32;
+        if derived != entry.pid_hash {
+            report.failed(
+                STAGE,
+                "pid_hash_mismatch",
+                "skipping support character mapping",
+                format!(
+                    "id={}, pid={}, declared={:08X}, derived={:08X}",
+                    preview(&entry.id),
+                    preview(&entry.pid),
+                    entry.pid_hash,
+                    derived
+                ),
+            );
+            unmapped_ids.insert(entry.id, ());
+            continue;
+        }
+        if let Some((_, previous)) = support_char_pids
+            .iter()
+            .find(|(id, _): &&(String, u32)| *id == entry.id)
+        {
+            report.failed(
+                STAGE,
+                "duplicate_support_character",
+                "keeping the first mapping",
+                format!(
+                    "id={}, first={previous:08X}, duplicate={:08X}",
+                    preview(&entry.id),
+                    entry.pid_hash
+                ),
+            );
+            continue;
+        }
+        support_char_pids.push((entry.id, entry.pid_hash));
+    }
+
+    // Every bond participant must be nameable; a dropped mapping silently regresses that bond
+    // to the canonical English identifier, which is the defect this mapping exists to prevent.
+    for (id, _) in unmapped_ids {
+        report.failed(
+            STAGE,
+            "unmapped_support_character",
+            "bond participants of this id stay canonical",
+            format!("id={}", preview(&id)),
+        );
+    }
+    let mut participant_ids: BTreeMap<&str, ()> = BTreeMap::new();
+    for pair in &support_pairs {
+        participant_ids.insert(pair.a.as_str(), ());
+        participant_ids.insert(pair.b.as_str(), ());
+    }
+    for (_, left, right) in &support_point_characters {
+        participant_ids.insert(left.as_str(), ());
+        participant_ids.insert(right.as_str(), ());
+    }
+    for id in participant_ids.keys() {
+        if !support_char_pids.iter().any(|(mapped, _)| mapped == id) {
+            report.failed(
+                STAGE,
+                "unmapped_support_character",
+                "bond participants of this id stay canonical",
+                format!("id={}", preview(id)),
+            );
+        }
+    }
+
+    let mapped = support_char_pids.len();
+    let mut archive = CommonCatalogArchive {
+        format_version: COMMON_CATALOG_FORMAT_VERSION,
+        support_pairs,
+        support_point_characters,
+        support_char_pids,
+    };
+    archive.sort_indices();
+
+    // An empty archive would replace the tracked topology with nothing and silently turn every
+    // localized bond back into canonical ids, so it is refused rather than written.
+    if archive.support_pairs.is_empty()
+        || archive.support_point_characters.is_empty()
+        || archive.support_char_pids.is_empty()
+    {
+        report.fatal(
+            STAGE,
+            "common_source_empty",
+            "refusing to write an empty common catalog",
+            format!(
+                "path={}, pairs={}, points={}, mapped={}",
+                source_path.display(),
+                archive.support_pairs.len(),
+                archive.support_point_characters.len(),
+                mapped
+            ),
+        );
+        return Err(fefw_core::SaveError::Corrupted(
+            "support topology source produced an empty common catalog".to_string(),
+        ));
+    }
+
+    let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&archive).map_err(|error| {
+        report.fatal(
+            STAGE,
+            "common_serialization_failed",
+            "aborting common catalog export",
+            format!("error={error}"),
+        );
+        fefw_core::SaveError::Corrupted(format!("common catalog serialization failed: {error}"))
+    })?;
+
+    let out_dir = out_dir.as_ref();
+    fs::create_dir_all(out_dir).map_err(|error| {
+        report.fatal(
+            STAGE,
+            "create_common_dir_failed",
+            "aborting common catalog export",
+            format!("path={}, error={error}", out_dir.display()),
+        );
+        fefw_core::SaveError::Io(error)
+    })?;
+    let out_path = out_dir.join("common.rkyv");
+    // `.tmp` + rename: an interrupted run must not leave a truncated archive that the resolver
+    // then has to reject.
+    let tmp_path = out_path.with_extension("rkyv.tmp");
+    fs::write(&tmp_path, bytes).map_err(|error| {
+        report.fatal(
+            STAGE,
+            "common_write_failed",
+            "aborting common catalog export",
+            format!("path={}, error={error}", tmp_path.display()),
+        );
+        let _ = fs::remove_file(&tmp_path);
+        fefw_core::SaveError::Io(error)
+    })?;
+    fs::rename(&tmp_path, &out_path).map_err(|error| {
+        report.fatal(
+            STAGE,
+            "common_write_failed",
+            "aborting common catalog export",
+            format!("path={}, error={error}", out_path.display()),
+        );
+        let _ = fs::remove_file(&tmp_path);
+        fefw_core::SaveError::Io(error)
+    })?;
+
+    info!(
+        path = %out_path.display(),
+        pairs = archive.support_pairs.len(),
+        points = archive.support_point_characters.len(),
+        mapped_support_characters = mapped,
+        "exported common support topology archive"
+    );
+    Ok(())
+}
+
+/// Root document of `support_topology.yml`.
+///
+/// Unknown keys are rejected: a typo in the tracked source must not silently compile into an
+/// archive that drops topology, which would regress bond names to canonical English ids.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommonTopologySource {
+    #[serde(default)]
+    support_pairs: Vec<CommonTopologyPair>,
+    #[serde(default)]
+    support_point_characters: Vec<CommonTopologyPoint>,
+    /// Canonical support id to unit PID hash; required for localized bond names.
+    #[serde(default)]
+    support_characters: Vec<CommonTopologyCharacter>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommonTopologyPair {
+    a: String,
+    b: String,
+    max: String,
+    #[serde(default)]
+    flags: BTreeMap<String, u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommonTopologyPoint {
+    hash: u32,
+    a: String,
+    b: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommonTopologyCharacter {
+    id: String,
+    pid_hash: u32,
+    /// The unit PID the hash was derived from, kept so the hash is verifiable rather than
+    /// trusted: a hand edit that breaks one digit would otherwise map a different unit.
+    pid: String,
 }
 
 fn parse_hash(hex: &str, table: &str, lang: &str, report: &mut ExtractionReport) -> Option<u32> {

@@ -178,6 +178,7 @@ mod tests {
             classes: Vec::new(),
             items: Vec::new(),
             skill_lists: Vec::new(),
+            skill_list_ranges: Vec::new(),
         };
 
         let preset = UnitPreset::from_unit(&unit, "Build", "Identity");

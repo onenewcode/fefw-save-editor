@@ -7,7 +7,7 @@ use crate::app::commands::{
     Command, MaxAllConvoyCommand, RepairConvoyCommand, ReplaceConvoySlotCommand, SetFlagCommand,
     SetGameSettingsCommand, SetGoldCommand, SetKarmaCommand, SetRenownCommand,
     SetSupportPairPointsCommand, SetUnitClassCommand, SetUnitHpCommand, SetUnitLevelExpCommand,
-    SetUnitMasteryCommand, SetUnitStatsCommand,
+    SetUnitMasteryCommand, SetUnitSkillCommand, SetUnitStatsCommand,
 };
 use crate::app::workspace::document::{DocumentBuffer, DocumentRevision, RecordIndex};
 use crate::app::workspace::identity::{FieldId, FileId, OpaqueRecordId};
@@ -78,6 +78,14 @@ pub enum EditIntent {
         record_id: OpaqueRecordId,
         jid: u32,
     },
+    /// Replace one existing skill list entry (combat art or passive skill) of a unit record.
+    SetUnitSkill {
+        file_id: FileId,
+        record_id: OpaqueRecordId,
+        list_idx: usize,
+        entry_idx: usize,
+        skill_id: u32,
+    },
     SetUnitHp {
         file_id: FileId,
         record_id: OpaqueRecordId,
@@ -111,15 +119,16 @@ pub enum EditIntent {
         points: u32,
         known_hashes: HashSet<u32>,
     },
+    SetSupportPairPointsBatch {
+        file_id: FileId,
+        points: BTreeMap<u32, u32>,
+        known_hashes: HashSet<u32>,
+    },
     CreateUnit {
         file_id: FileId,
         template_idx: usize,
         pid: u32,
         class_jid: u32,
-    },
-    CloneUnit {
-        file_id: FileId,
-        record_id: OpaqueRecordId,
     },
     DeleteUnit {
         file_id: FileId,
@@ -138,6 +147,7 @@ impl EditIntent {
             EditIntent::SetUnitStats { file_id, .. } => *file_id,
             EditIntent::SetUnitMastery { file_id, .. } => *file_id,
             EditIntent::SetUnitClass { file_id, .. } => *file_id,
+            EditIntent::SetUnitSkill { file_id, .. } => *file_id,
             EditIntent::SetUnitHp { file_id, .. } => *file_id,
             EditIntent::SetConvoySlotQuantities { file_id, .. } => *file_id,
             EditIntent::ReplaceConvoySlot { file_id, .. } => *file_id,
@@ -145,8 +155,8 @@ impl EditIntent {
             EditIntent::RepairConvoy { file_id } => *file_id,
             EditIntent::SetFlag { file_id, .. } => *file_id,
             EditIntent::SetSupportPairPoints { file_id, .. } => *file_id,
+            EditIntent::SetSupportPairPointsBatch { file_id, .. } => *file_id,
             EditIntent::CreateUnit { file_id, .. } => *file_id,
-            EditIntent::CloneUnit { file_id, .. } => *file_id,
             EditIntent::DeleteUnit { file_id, .. } => *file_id,
         }
     }
@@ -163,6 +173,11 @@ impl EditIntent {
                 FieldId::new(format!("unit.mastery.{}", entry_idx))
             }
             EditIntent::SetUnitClass { .. } => FieldId::new("unit.class"),
+            EditIntent::SetUnitSkill {
+                list_idx,
+                entry_idx,
+                ..
+            } => FieldId::new(format!("unit.skill.{list_idx}.{entry_idx}")),
             EditIntent::SetUnitHp { .. } => FieldId::new("unit.hp"),
             EditIntent::SetConvoySlotQuantities { quantities, .. } => {
                 match quantities.keys().next() {
@@ -183,8 +198,13 @@ impl EditIntent {
             EditIntent::SetSupportPairPoints { pair_hash, .. } => {
                 FieldId::new(format!("support.0x{:08X}", pair_hash))
             }
+            EditIntent::SetSupportPairPointsBatch { points, .. } => match points.keys().next() {
+                Some(pair_hash) if points.len() == 1 => {
+                    FieldId::new(format!("support.0x{:08X}", pair_hash))
+                }
+                _ => FieldId::new("support.pairs"),
+            },
             EditIntent::CreateUnit { .. } => FieldId::new("unit.create"),
-            EditIntent::CloneUnit { .. } => FieldId::new("unit.clone"),
             EditIntent::DeleteUnit { .. } => FieldId::new("unit.delete"),
         }
     }
@@ -196,7 +216,6 @@ impl EditIntent {
             EditIntent::SetUnitMastery { record_id, .. } => Some(*record_id),
             EditIntent::SetUnitClass { record_id, .. } => Some(*record_id),
             EditIntent::SetUnitHp { record_id, .. } => Some(*record_id),
-            EditIntent::CloneUnit { record_id, .. } => Some(*record_id),
             EditIntent::DeleteUnit { record_id, .. } => Some(*record_id),
             _ => None,
         }
@@ -292,6 +311,35 @@ impl EditIntent {
                     .is_some_and(|u| u.masteries.get(*entry_idx).is_some_and(|m| m.exp == *exp))
                 {
                     SetUnitMasteryCommand::new(idx, *entry_idx, *exp).execute(candidate_save)?;
+                }
+            }
+            EditIntent::SetUnitSkill {
+                record_id,
+                list_idx,
+                entry_idx,
+                skill_id,
+                ..
+            } => {
+                let idx = candidate_index.get_idx(*record_id).ok_or_else(|| {
+                    SaveError::Corrupted(format!("Record {} not found in index", record_id))
+                })?;
+                let units = candidate_save.units()?;
+                let current = units
+                    .get(idx)
+                    .and_then(|unit| unit.skill_lists.get(*list_idx))
+                    .and_then(|list| list.get(*entry_idx))
+                    .copied();
+                match current {
+                    Some(existing) if existing == *skill_id => {}
+                    Some(_) => {
+                        SetUnitSkillCommand::new(idx, *list_idx, *entry_idx, *skill_id)
+                            .execute(candidate_save)?;
+                    }
+                    None => {
+                        return Err(SaveError::Corrupted(format!(
+                            "skill entry {entry_idx} of list {list_idx} does not exist on the target record"
+                        )));
+                    }
                 }
             }
             EditIntent::SetUnitClass { record_id, jid, .. } => {
@@ -409,6 +457,31 @@ impl EditIntent {
                         .execute(candidate_save)?;
                 }
             }
+            EditIntent::SetSupportPairPointsBatch {
+                points,
+                known_hashes,
+                ..
+            } => {
+                let Some(matrix) = candidate_save.supports(known_hashes) else {
+                    return Err(SaveError::BlockNotFound("SupportMatrix".to_string()));
+                };
+                for (&pair_hash, &new_points) in points {
+                    let current_points = matrix.entries.get(&pair_hash).map(|entry| entry.points);
+                    let Some(current_points) = current_points else {
+                        return Err(SaveError::Corrupted(format!(
+                            "Support pair 0x{pair_hash:08X} is not present in the save"
+                        )));
+                    };
+                    if current_points != new_points {
+                        SetSupportPairPointsCommand::new(
+                            pair_hash,
+                            new_points,
+                            known_hashes.clone(),
+                        )
+                        .execute(candidate_save)?;
+                    }
+                }
+            }
             EditIntent::CreateUnit {
                 template_idx,
                 pid,
@@ -417,19 +490,6 @@ impl EditIntent {
             } => {
                 candidate_save.new_unit(*template_idx, *pid, *class_jid)?;
                 let new_idx = candidate_save.units()?.len().saturating_sub(1);
-                let new_rec_id = candidate_index.allocate_id();
-                candidate_index.on_unit_added(new_idx, new_rec_id);
-                structure_change = Some(StructureChangeInfo {
-                    added_record_id: Some(new_rec_id),
-                    removed_record_id: None,
-                });
-            }
-            EditIntent::CloneUnit { record_id, .. } => {
-                let idx = candidate_index.get_idx(*record_id).ok_or_else(|| {
-                    SaveError::Corrupted(format!("Record {} not found in index", record_id))
-                })?;
-                candidate_save.copy_unit_within(idx, None)?;
-                let new_idx = candidate_save.unit_count().saturating_sub(1);
                 let new_rec_id = candidate_index.allocate_id();
                 candidate_index.on_unit_added(new_idx, new_rec_id);
                 structure_change = Some(StructureChangeInfo {
@@ -475,7 +535,9 @@ impl EditIntent {
                 file_id: self.file_id(),
             });
         }
-        if let EditIntent::SetSupportPairPoints { known_hashes, .. } = self {
+        if let EditIntent::SetSupportPairPoints { known_hashes, .. }
+        | EditIntent::SetSupportPairPointsBatch { known_hashes, .. } = self
+        {
             doc.known_support_hashes.extend(known_hashes);
         }
         // Commit candidate to doc

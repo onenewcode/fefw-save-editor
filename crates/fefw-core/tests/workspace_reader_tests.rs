@@ -122,9 +122,25 @@ fn test_r02_non_root_global_variants_are_managed() {
         f.write_all(b"BAK_GLOBAL").unwrap();
     }
 
-    // 4. Exact root Global (excluded)
-    let root_global = root.join("Global");
-    {
+    // Check if the underlying filesystem distinguishes case in this directory:
+    let is_case_sensitive = {
+        let probe_lower = root.join("_case_probe");
+        let probe_upper = root.join("_CASE_PROBE");
+        let _ = fs::write(&probe_lower, b"lower");
+        let is_cs = match fs::write(&probe_upper, b"upper") {
+            Ok(_) => fs::read(&probe_lower)
+                .map(|c| c == b"lower")
+                .unwrap_or(false),
+            Err(_) => false,
+        };
+        let _ = fs::remove_file(&probe_lower);
+        let _ = fs::remove_file(&probe_upper);
+        is_cs
+    };
+
+    // 4. Exact root Global (excluded; on case-insensitive filesystems this would collide with lower_global)
+    if is_case_sensitive {
+        let root_global = root.join("Global");
         let mut f = File::create(&root_global).unwrap();
         f.write_all(b"ROOT_GLOBAL").unwrap();
     }
@@ -140,14 +156,20 @@ fn test_r02_non_root_global_variants_are_managed() {
         )
         .unwrap();
 
-    assert_eq!(workspace.excluded.len(), 2);
     let excluded_paths: Vec<_> = workspace
         .excluded
         .iter()
         .map(|item| item.display_path.as_str())
         .collect();
-    assert!(excluded_paths.contains(&"Global"));
-    assert!(excluded_paths.contains(&"Global.bak"));
+
+    if is_case_sensitive {
+        assert_eq!(workspace.excluded.len(), 2);
+        assert!(excluded_paths.contains(&"Global"));
+        assert!(excluded_paths.contains(&"Global.bak"));
+    } else {
+        assert_eq!(workspace.excluded.len(), 1);
+        assert!(excluded_paths.contains(&"Global.bak"));
+    }
 
     let paths: Vec<String> = workspace
         .files

@@ -391,16 +391,19 @@ fn compare_document(doc: &DocumentBuffer) -> Result<Vec<PendingDiff>> {
         base.supports(&doc.known_support_hashes),
         work.supports(&doc.known_support_hashes),
     ) {
-        let mut hashes: Vec<_> = old.entries.keys().collect();
+        let mut hashes: Vec<_> = old.entries.keys().chain(new.entries.keys()).collect();
         hashes.sort();
+        hashes.dedup();
         for hash in hashes {
-            if let Some(after) = new.entries.get(hash) {
+            let before = old.entries.get(hash).map(|entry| entry.points);
+            let after = new.entries.get(hash).map(|entry| entry.points);
+            if before != after {
                 changes.field(
                     None,
                     &format!("support.{hash:08X}"),
                     &format!("Support {hash:08X} points"),
-                    old.entries[hash].points,
-                    after.points,
+                    before.map_or_else(|| "Absent".to_string(), |points| points.to_string()),
+                    after.map_or_else(|| "Absent".to_string(), |points| points.to_string()),
                 );
             }
         }

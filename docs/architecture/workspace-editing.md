@@ -40,8 +40,8 @@ still use their separate legacy command paths.
 ## Identity and pending differences
 
 `DocumentBuffer` stores separate baseline and current `RecordIndex` values. IDs belong
-to records rather than PIDs or array positions. A clone receives an ID at the appended
-position used by `SaveFile::copy_unit_within`; existing IDs keep their positions.
+to records rather than PIDs or array positions. A newly created record receives an ID at the
+appended position used by `SaveFile::new_unit`; existing IDs keep their positions.
 Deletion shifts surviving positions. Discard preserves baseline IDs and the allocation
 watermark, so a subsequently created record cannot reuse an ID retired by discard.
 When structural edits produce exactly the accepted bytes, intent and discard

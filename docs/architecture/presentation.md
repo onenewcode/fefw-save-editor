@@ -68,7 +68,7 @@ mutation does not by itself notify every pane or shell signal.
 | `src/config.rs` | `AppConfig` fields and selected-path persistence (`last_game_folder`, `last_save_file`); runtime locale/theme changes are not wired to persistence |
 | `src/app.rs` | root layout, shell-owned signals, active view and tab routing, and overlays |
 | `src/state/mod.rs` | state module definitions and unified re-exports |
-| `src/state/workspace.rs` | `AppState`, document and stable-record numeric batch submission, unit-index-to-record resolution, legacy domain commands, language & theme preferences, and slot navigation |
+| `src/state/workspace.rs` | `AppState`, document and stable-record numeric batch submission, unit-index-to-record resolution, flag display name resolution and mutation intents, legacy domain commands, language & theme preferences, and slot navigation |
 | `src/state/operations.rs` | `WorkspaceCoordinator` sequential orchestrator for workspace open, intent dispatch, transactional save, version restore, and export; successful save paths reconcile the legacy dirty flag |
 | `src/state/drafts.rs` | `DraftTable`, `FieldDraft`, in-flight input tracking and validation |
 | `src/state/navigation.rs` | `NavigationState`, `ActiveView`, `Tab`, and `DocumentViewState` per-file anchor tracking |
@@ -89,7 +89,8 @@ mutation does not by itself notify every pane or shell signal.
 | `src/ui/icons.rs` | declarative macro loader (`define_svg_icons!`) for clean SVG icons |
 | `src/ui/input.rs` | reactive `search_input_box` and native multiline `text_area` with newline submission, caret/selection styling, and no input truncation |
 | `src/ui/language_switcher.rs` | supported UI localization definitions (`AVAILABLE_LOCALES`) |
-| `src/ui/number_input.rs` | bounded two-way numeric input (`ui_number_input`, `ui_number_input_with_draft`) with steppers, non-destructive draft lifecycle, clamp on submit/blur, and optional draft table tracking |
+| `src/ui/number_input.rs` | bounded two-way numeric input (`ui_number_input`) as an explicit horizontal decrease/value/increase combination with a `min–max` hint, field-specific stepper accessible names, a compact dense-grid variant that reveals the range only for invalid drafts, an outline focus ring that leaves the warning border visible, boundary- and invalid-draft-disabled steppers, an Enter-only non-destructive draft lifecycle, out-of-range draft retention, and optional draft tracking |
+| `src/ui/format.rs` | locale-independent digit grouping (`format_integer`) shared by range hints and preset labels, with its own unit test |
 | `src/ui/segmented.rs` | segmented control (`segmented_container`, `segmented_item`) eliminating `BORDER_FOCUS` misuse |
 | `src/ui/settings_dialog.rs` | modal settings dialog with segmented theme & language pickers, static `GITHUB_REPO_URL`, and native `open_url` |
 | `src/ui/theme_switcher.rs` | supported appearance theme options (`AVAILABLE_THEMES`) |
@@ -98,9 +99,9 @@ mutation does not by itself notify every pane or shell signal.
 | `src/components/welcome.rs` | empty state with reactive i18n, vector folder icon, open game folder action, and updated safety & version guarantees |
 | `src/components/sidebar.rs` | dynamic i18n tab buttons and active selection styling |
 | `src/components/status_bar.rs` | bottom-anchored latest-operation status and file path strip |
-| `src/views/units/` | Master-Detail units studio: `mod`, `roster_list`, stable-record Level/EXP/HP controls in `unit_overview`, stable-record nine-stat batches in `unit_stats`, stable-record existing-entry mastery batches in `unit_masteries`, and the legacy aggregate path in inventory |
+| `src/views/units/` | Master-Detail units studio: `mod` composes a dense two-column inspector (identity strip, stats, masteries, arts & skills, carried items) that shows every area at 1280×840 without page scrolling; `roster_list` puts add/delete above the scrolling roster and marks the current row with a badge; `new_unit` is the modal new-record flow that lists only playable cast members not already present in the file (derived from the language-free support topology), offers only native class identifiers (derived Latin aliases have no save-format meaning), and states the blank baseline before publishing one `EditIntent::CreateUnit`; stable-record Level/EXP/HP controls in `unit_overview`; stable-record nine-stat batches in `unit_stats`; stable-record existing-entry mastery batches in `unit_masteries`; `unit_skills` lists combat arts and passive skill lists with an inline replacement picker for one existing entry through `AppState::set_unit_skill`: it filters on each keystroke without rebuilding the search field, lists short named rows by default, matches names and hex ids, flattens/truncates description-like catalog strings, and keeps the result list in a bounded scroll; the legacy aggregate path in inventory |
 | `src/views/convoy.rs` | 1,329-slot storage warehouse with dynamic reactive updates, Nucleo search, category filters, occupied-slot quantity batches, and separate legacy structural repair/clear paths |
-| `src/views/flags.rs` | dynamic event flag explorer with reactive state toggles, Nucleo search, and category filters |
+| `src/views/flags.rs` | dynamic event flag explorer decoupled from hardcoded strings, with catalog-driven `FlagCategory` filters, reactive state toggles routing through `WorkspaceSession` edit intents, and Nucleo search |
 | `src/views/economy.rs` | treasury & game settings with draft-aware numeric inputs, atomic max-all currency submission, validated difficulty/mode/playthrough edits through `WorkspaceSession`, and shared dirty-state feedback |
 | `src/views/supports.rs` | paginated relationships found in the active save using catalog-known support hashes; point/rank display, per-pair Max/Reset actions, conversation status, and batch point/unlock commands |
 | `src/views/files/` | dynamic workspace file registry (`list.rs`), raw content preview (`content.rs`), strict root `Global` metadata exclusion |

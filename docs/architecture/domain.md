@@ -22,10 +22,13 @@ specification.
 mutation entry points. Application commands and batch synchronization reuse them, so
 block lookup, bounds, and missing-block errors stay in one place.
 
-`SaveFile::new_unit` and `copy_unit_within` clone unit bytes through `copy_object` and
-splice them into the target pool without deep-cloning the `SaveFile`. `SaveFile::unit_count`
-and `find_unit_index_by_pid` inspect header offsets and Person IDs without deserializing
-unit bodies.
+`SaveFile::new_unit` synthesizes a fresh unit record from the documented layout (zeroed
+inventory, arts, skills, masteries, and class history; level 1, 0 EXP, 20/20 HP) and rejects a
+Person ID that already exists in the file, because a save holds one record per character
+identity. There is no clone/copy entry point that duplicates a character: `CloneUnit`,
+`copy_unit_within`, and the roster clone action were removed. Creation and restore paths splice
+into the target pool without deep-cloning the `SaveFile`. `SaveFile::unit_count` and `find_unit_index_by_pid` inspect header
+offsets and Person IDs without deserializing unit bodies.
 Workspace record restoration uses internal `SaveFile::insert_unit_from`: it copies
 one source record into a single aligned insertion while the splice engine relocates
 existing references to surviving records.

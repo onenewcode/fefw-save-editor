@@ -55,6 +55,15 @@ pub fn search_input_box(
     placeholder_text: impl Into<String>,
     val_signal: Signal<String>,
 ) -> impl IntoElement {
+    search_input_box_with_ref(placeholder_text, val_signal, None)
+}
+
+/// Search field variant that can be focused programmatically (e.g. when a picker opens).
+pub fn search_input_box_with_ref(
+    placeholder_text: impl Into<String>,
+    val_signal: Signal<String>,
+    input_ref: Option<&ElementRef>,
+) -> impl IntoElement {
     let ph: String = placeholder_text.into();
     view()
         .flex_row()
@@ -73,14 +82,18 @@ pub fn search_input_box(
                 .font_weight(FontWeight::BOLD)
                 .text_color(colors::TEXT_MUTED),
         )
-        .child(
-            input()
+        .child({
+            let mut field = input()
                 .flex_1()
                 .label(ph.clone())
                 .placeholder(ph)
                 .text_sm()
                 .text_color(colors::TEXT_PRIMARY)
                 .value(move || val_signal.get())
-                .on_change(move |new_val: &str| val_signal.set(new_val.to_string())),
-        )
+                .on_change(move |new_val: &str| val_signal.set(new_val.to_string()));
+            if let Some(input_ref) = input_ref {
+                field = field.element_ref(input_ref);
+            }
+            field
+        })
 }

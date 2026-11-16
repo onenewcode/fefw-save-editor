@@ -5,7 +5,8 @@ pub mod error;
 pub mod locator;
 
 pub use catalog::{
-    CatalogResolver, Discipline, FlagCategory, ItemKind, MasteryGrade, SkillListSlot, find_data_dir,
+    CatalogResolver, Discipline, FlagCategory, ItemKind, JobChoice, MasteryGrade, SkillListSlot,
+    UnitChoice, find_data_dir,
 };
 pub use error::{AssetError, Result};
 pub use locator::AssetLocator;

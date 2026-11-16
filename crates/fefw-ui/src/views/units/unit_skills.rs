@@ -1,0 +1,475 @@
+//! Combat arts and passive skill list panel for character units.
+//!
+//! Follows NSH Design Guides:
+//! - Six skill list slots grouped by their verified meaning (equipped, known, learned)
+//! - Localized skill names from the active language catalog
+//! - Editing replaces one existing entry inline: the target is the record identity plus list
+//!   and entry indexes, so a misdirected edit can never create, reorder, or duplicate an entry
+//! - No overlay is opened, so the dense desktop layout never loses its place
+
+use nsh_core::prelude::*;
+
+use fefw_core::app::workspace::OpaqueRecordId;
+
+use crate::state::AppState;
+use crate::theme::colors;
+use crate::ui::{
+    BadgeVariant, ButtonSize, ButtonVariant, card_panel, search_input_box, ui_badge, ui_button,
+};
+
+/// How many inline results to render at once.
+const PICKER_RESULT_LIMIT: usize = 60;
+/// The result list scrolls instead of growing the whole skill card.
+const PICKER_RESULT_HEIGHT: f32 = 180.0;
+
+/// One entry of a skill list.
+#[derive(Clone)]
+pub struct SkillEntryDisplay {
+    /// The skill / combat art id stored in the record.
+    pub skill_id: u32,
+    /// The localized name, or an explicit id placeholder when the catalog cannot name it.
+    pub name: String,
+}
+
+/// Whether a catalog name is only an id placeholder rather than a real localized name.
+fn is_unresolved_skill_name(name: &str) -> bool {
+    name.starts_with("Skill 0x") || name.starts_with("技能 0x") || name.starts_with("スキル 0x")
+}
+
+/// Some extracted catalog rows store a tooltip/description instead of a short name. Treat those
+/// as unnamed for the blank list, and flatten/truncate them when they do appear in a search, so a
+/// row never renders a paragraph or a stray line break.
+fn display_skill_name(name: &str) -> String {
+    let flat = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() > 48 {
+        let mut shortened: String = flat.chars().take(48).collect();
+        shortened.push('…');
+        shortened
+    } else {
+        flat
+    }
+}
+
+/// A catalog name that is short enough to be a real skill name rather than a description blob.
+fn is_short_skill_name(name: &str) -> bool {
+    !name.contains('\n') && name.chars().count() <= 48
+}
+
+/// Catalog rows that carry a tooltip/description instead of a display name. They stay reachable
+/// by id, but a text query must not flood the list with paragraphs that have no visible identity.
+fn is_description_like(name: &str) -> bool {
+    name.contains('\n')
+        || name.chars().count() > 48
+        || name.trim_end().ends_with('.')
+        || name.trim_end().ends_with('…')
+}
+
+/// One rendered skill list slot: its localized heading and resolved entries.
+pub struct SkillListDisplay {
+    /// Localized slot heading, for example "Equipped arts".
+    pub title: String,
+    /// Resolved skill entries, in record order.
+    pub skills: Vec<SkillEntryDisplay>,
+}
+
+/// Which entry is currently being edited, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SkillTarget {
+    /// The record the open editor belongs to; switching units closes a stale target.
+    pub unit_idx: usize,
+    pub record_id: Option<OpaqueRecordId>,
+    pub list_idx: usize,
+    pub entry_idx: usize,
+    pub current_id: u32,
+}
+
+/// Collects the unit's skill lists with localized headings and skill names.
+///
+/// Slots the record does not carry are omitted rather than shown empty, so an unparsed
+/// section is never presented as a real empty list.
+pub fn collect_skill_lists(state: &AppState, unit_idx: usize) -> Vec<SkillListDisplay> {
+    let lists = state
+        .save_file
+        .as_ref()
+        .and_then(|save| save.unit_at(unit_idx).ok())
+        .map(|unit| unit.skill_lists)
+        .unwrap_or_default();
+    lists
+        .into_iter()
+        .enumerate()
+        .filter(|(_, skills)| !skills.is_empty())
+        .map(|(slot, skills)| SkillListDisplay {
+            title: state.t(&format!("skill_lists.list_{slot}")),
+            skills: skills
+                .into_iter()
+                .map(|skill_id| SkillEntryDisplay {
+                    skill_id,
+                    name: state.skill_name(skill_id),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// Renders the combat arts and skill lists panel for `unit_idx`.
+///
+/// `wide` lays the slots out in two columns; the narrow layout stacks them in one. The editing
+/// state is owned by the caller so a press survives the re-render it triggers.
+#[allow(clippy::too_many_arguments)]
+pub fn render_unit_skills(
+    state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    unit_idx: usize,
+    wide: bool,
+    target: Signal<Option<SkillTarget>>,
+    query: Signal<String>,
+) -> impl IntoElement {
+    let lists = state.with(|s| collect_skill_lists(s, unit_idx));
+    let record_id = state.with(|s| s.unit_record_id(unit_idx));
+
+    let (title_text, empty_text, count_template, edit_hint, edit_label) = state.with(|s| {
+        (
+            s.t("units.skills_title"),
+            s.t("units.skills_empty"),
+            s.t("units.skills_count"),
+            s.t("units.skills_edit_hint"),
+            s.t("units.skills_edit"),
+        )
+    });
+    let total: usize = lists.iter().map(|list| list.skills.len()).sum();
+    let subtitle = count_template.replace("{count}", &total.to_string());
+
+    let body = if lists.is_empty() {
+        view()
+            .flex_col()
+            .gap(px(6.0))
+            .child(text(empty_text).text_xs().text_color(colors::TEXT_MUTED))
+            .into_element()
+    } else {
+        let columns = if wide { 2 } else { 1 };
+        // A real record can carry dozens of entries across its lists. The list area is bounded
+        // and scrolls internally, so a long record never pushes the neighbouring panels (and the
+        // carried items) below the fold.
+        scroll()
+            .flex_col()
+            .gap(px(8.0))
+            .max_h(px(if wide { 258.0 } else { 200.0 }))
+            .child(
+                view()
+                    .grid()
+                    .grid_cols(columns)
+                    .w_full()
+                    .gap(px(8.0))
+                    .children(lists.into_iter().enumerate().map({
+                        let edit_label = edit_label.clone();
+                        move |(list_idx, list)| {
+                            let count = list.skills.len();
+                            view()
+                                .flex_col()
+                                .min_w(px(0.0))
+                                .gap(px(4.0))
+                                .p(px(8.0))
+                                .rounded_md()
+                                .bg(colors::BG_CARD_SUBTLE)
+                                .border(px(1.0))
+                                .border_color(colors::BORDER_SUBTLE)
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(6.0))
+                                        .child(
+                                            text(list.title)
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .truncate()
+                                                .text_xs()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(colors::TEXT_SECONDARY),
+                                        )
+                                        .child(ui_badge(count.to_string(), BadgeVariant::Default)),
+                                )
+                                .child(view().flex_col().gap(px(2.0)).children(
+                                    list.skills.into_iter().enumerate().map({
+                                        let edit_label = edit_label.clone();
+                                        move |(entry_idx, entry)| {
+                                            render_skill_row(
+                                                state,
+                                                status_text,
+                                                is_dirty,
+                                                unit_idx,
+                                                record_id,
+                                                target,
+                                                query,
+                                                list_idx,
+                                                entry_idx,
+                                                entry,
+                                                edit_label.clone(),
+                                            )
+                                        }
+                                    }),
+                                ))
+                        }
+                    })),
+            )
+            .child(text(edit_hint).text_xs().text_color(colors::TEXT_MUTED))
+            .into_element()
+    };
+
+    card_panel(title_text, Some(subtitle), body)
+}
+
+/// One skill entry row: its localized name, stored id, and its inline editor.
+#[allow(clippy::too_many_arguments)]
+fn render_skill_row(
+    state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    unit_idx: usize,
+    record_id: Option<OpaqueRecordId>,
+    target: Signal<Option<SkillTarget>>,
+    query: Signal<String>,
+    list_idx: usize,
+    entry_idx: usize,
+    entry: SkillEntryDisplay,
+    edit_label: String,
+) -> impl IntoElement {
+    let current_id = entry.skill_id;
+    let name = display_skill_name(&entry.name);
+    // Only an entry the catalog cannot name shows its raw id, so nothing looks resolved that is not.
+    let name_is_unresolved = is_unresolved_skill_name(&name);
+    let is_editing = target.get()
+        == Some(SkillTarget {
+            unit_idx,
+            record_id,
+            list_idx,
+            entry_idx,
+            current_id,
+        });
+    view()
+        .flex_col()
+        .w_full()
+        .gap(px(2.0))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .min_w(px(0.0))
+                .gap(px(6.0))
+                .child(
+                    view()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(
+                            text(name)
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_xs()
+                                .text_color(colors::TEXT_PRIMARY),
+                        )
+                        // The stored id stays internal: the localized name already identifies the
+                        // entry, and a hex value beside every row is noise in a dense panel.
+                        .child(when(
+                            move || name_is_unresolved,
+                            move || {
+                                text(format!("{current_id:#010X}"))
+                                    .text_xs()
+                                    .text_color(colors::TEXT_MUTED)
+                            },
+                        )),
+                )
+                .child(ui_button(
+                    if is_editing {
+                        state.with(|s| s.t("action.cancel"))
+                    } else {
+                        edit_label
+                    },
+                    ButtonVariant::Ghost,
+                    ButtonSize::Sm,
+                    move || {
+                        if is_editing {
+                            target.set(None);
+                        } else {
+                            query.set(String::new());
+                            target.set(Some(SkillTarget {
+                                unit_idx,
+                                record_id,
+                                list_idx,
+                                entry_idx,
+                                current_id,
+                            }));
+                        }
+                    },
+                )),
+        )
+        .child(when(
+            move || is_editing,
+            move || {
+                render_inline_picker(
+                    state,
+                    status_text,
+                    is_dirty,
+                    record_id,
+                    target,
+                    query,
+                    list_idx,
+                    entry_idx,
+                    current_id,
+                )
+            },
+        ))
+}
+
+/// The inline editor under one entry: a search field and the matching skill choices.
+#[allow(clippy::too_many_arguments)]
+fn render_inline_picker(
+    state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    record_id: Option<OpaqueRecordId>,
+    target: Signal<Option<SkillTarget>>,
+    query: Signal<String>,
+    list_idx: usize,
+    entry_idx: usize,
+    current_id: u32,
+) -> impl IntoElement {
+    let (placeholder, empty_text, empty_blank, limit_text) = state.with(|s| {
+        (
+            s.t("units.skills_picker_search"),
+            s.t("units.skills_picker_empty"),
+            s.t("units.skills_picker_empty_blank"),
+            s.t("units.skills_picker_limit"),
+        )
+    });
+
+    // Only the inner result list is reactive. The scroll container and the search field stay
+    // stable so typing keeps focus, while the row set is replaced as the query changes.
+    let results = {
+        let picker_state = state;
+        dynamic(move || {
+            let raw = query.get().trim().to_lowercase();
+            let hex_query = raw
+                .strip_prefix("0x")
+                .map(str::to_owned)
+                .unwrap_or_else(|| raw.clone());
+            let hex_mode = !hex_query.is_empty()
+                && hex_query.len() >= 4
+                && hex_query.chars().all(|c| c.is_ascii_hexdigit());
+            let mut entries: Vec<(u32, String)> = picker_state.with(|s| {
+                s.known_skill_ids()
+                    .into_iter()
+                    .map(|id| (id, s.skill_name(id)))
+                    .filter(|(id, name)| {
+                        if raw.is_empty() {
+                            // A blank query lists short named skills only: dozens of "Skill 0x…"
+                            // rows and description blobs are noise, while search still reaches
+                            // them by name or id.
+                            !is_unresolved_skill_name(name) && is_short_skill_name(name)
+                        } else if hex_mode {
+                            // Accept the same 0x…/uppercase spelling the rows display.
+                            format!("{id:08x}").contains(&hex_query)
+                        } else {
+                            // Text search only matches actual short names; description-like rows
+                            // are tooltips, not names, and are reached by id instead.
+                            !is_unresolved_skill_name(name)
+                                && !is_description_like(name)
+                                && name.to_lowercase().contains(&raw)
+                        }
+                    })
+                    .collect()
+            });
+            entries.sort_by(|a, b| {
+                let a_name = a.1.to_lowercase();
+                let b_name = b.1.to_lowercase();
+                let a_prefix = !raw.is_empty() && a_name.starts_with(&raw);
+                let b_prefix = !raw.is_empty() && b_name.starts_with(&raw);
+                b_prefix.cmp(&a_prefix).then_with(|| a_name.cmp(&b_name))
+            });
+            let total = entries.len();
+            let truncated = total > PICKER_RESULT_LIMIT;
+            entries.truncate(PICKER_RESULT_LIMIT);
+            let shown = entries.len();
+
+            if entries.is_empty() {
+                let note = if raw.is_empty() {
+                    empty_blank.clone()
+                } else {
+                    empty_text.clone()
+                };
+                return view()
+                    .flex_col()
+                    .w_full()
+                    .child(text(note).text_xs().text_color(colors::TEXT_MUTED))
+                    .into_element();
+            }
+
+            let list = view()
+                .flex_col()
+                .w_full()
+                .gap(px(1.0))
+                .children(entries.into_iter().map(move |(skill_id, name)| {
+                    let is_current = skill_id == current_id;
+                    let label = if is_current {
+                        format!("✓ {} · 0x{skill_id:08X}", display_skill_name(&name))
+                    } else {
+                        format!("{} · 0x{skill_id:08X}", display_skill_name(&name))
+                    };
+                    let variant = if is_current {
+                        ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Ghost
+                    };
+                    ui_button(label, variant, ButtonSize::Sm, move || {
+                        let Some(record_id) = record_id else { return };
+                        let outcome = state
+                            .with(|s| s.set_unit_skill(record_id, list_idx, entry_idx, skill_id));
+                        is_dirty.set(state.with(|s| s.is_dirty()));
+                        status_text.set(Some(match outcome {
+                            Ok(()) => (state.with(|s| s.t("units.skills_updated")), false),
+                            Err(error) => {
+                                tracing::warn!(%error, "failed to update skill entry");
+                                (state.with(|s| s.t("units.skills_edit_failed")), true)
+                            }
+                        }));
+                        target.set(None);
+                    })
+                }));
+            let note = truncated.then(|| {
+                limit_text
+                    .replace("{shown}", &shown.to_string())
+                    .replace("{total}", &total.to_string())
+            });
+            view()
+                .flex_col()
+                .w_full()
+                .gap(px(2.0))
+                .child(match note {
+                    Some(note) => text(note).text_xs().text_color(colors::TEXT_MUTED),
+                    None => text("").text_xs(),
+                })
+                .child(
+                    scroll()
+                        .max_h(px(PICKER_RESULT_HEIGHT))
+                        .flex_col()
+                        .child(list),
+                )
+                .into_element()
+        })
+    };
+
+    view()
+        .flex_col()
+        .w_full()
+        .gap(px(4.0))
+        .p(px(6.0))
+        .rounded_md()
+        .bg(colors::BG_INPUT)
+        .border(px(1.0))
+        .border_color(colors::BORDER_DEFAULT)
+        .child(search_input_box(placeholder, query))
+        .child(results)
+}

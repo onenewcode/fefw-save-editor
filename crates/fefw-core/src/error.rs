@@ -38,6 +38,9 @@ pub enum SaveError {
     #[error("Unit not found: 0x{0:08X}")]
     UnitNotFound(u32),
 
+    #[error("Character already exists in this save file: 0x{0:08X}")]
+    DuplicateCharacter(u32),
+
     #[error("Corrupted structure: {0}")]
     Corrupted(String),
 }

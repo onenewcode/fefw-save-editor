@@ -20,26 +20,23 @@ pub fn render_unit_overview(
     is_dirty: Signal<bool>,
     unit_idx: usize,
 ) -> impl IntoElement {
-    let (record_id, name, class_name, pid, jid, l, e, h, mh, identity_ids) = state.with(|s| {
+    // The identity strip names the record in the user's language. Raw PID/JID values stay out of
+    // the default surface: they are implementation identifiers, not player-facing information, and
+    // they compete with the fields that are actually edited here.
+    let (record_id, name, class_name, l, e, h, mh, record_summary) = state.with(|s| {
         let record_id = s.unit_record_id(unit_idx);
-        let identity_ids = s.t("units.identity_ids");
+        let summary_template = s.t("units.record_summary");
         s.save_file
             .as_ref()
             .and_then(|f| f.unit_at(unit_idx).ok())
             .map(|u| {
                 let name = s.unit_name(u.person_id, Some(unit_idx));
                 let class_name = s.job_name(u.active_class);
+                let summary = summary_template
+                    .replace("{level}", &u.level.to_string())
+                    .replace("{class}", &class_name);
                 (
-                    record_id,
-                    name,
-                    class_name,
-                    u.person_id,
-                    u.active_class,
-                    u.level,
-                    u.exp,
-                    u.hp,
-                    u.max_hp,
-                    identity_ids.clone(),
+                    record_id, name, class_name, u.level, u.exp, u.hp, u.max_hp, summary,
                 )
             })
             .unwrap_or_else(|| {
@@ -48,13 +45,11 @@ pub fn render_unit_overview(
                     s.t("catalog.unit_number")
                         .replace("{number}", &(unit_idx + 1).to_string()),
                     s.t("files.unknown"),
-                    0,
-                    0,
                     1,
                     0,
                     20,
                     20,
-                    identity_ids,
+                    String::new(),
                 )
             })
     });
@@ -64,25 +59,25 @@ pub fn render_unit_overview(
     let hp_sig = signal(h);
     let max_hp_sig = signal(mh);
     let number_labels = number_input_labels(state);
-    let (level_label, exp_label, hp_label, max_hp_label, hp_suffix) = state.with(|s| {
+    let (level_label, exp_label, hp_label, max_hp_label) = state.with(|s| {
         (
             s.t("units.level"),
             s.t("units.mastery_exp"),
             s.t("stats.hp"),
             s.t("units.label_max"),
-            s.t("stats.hp"),
         )
     });
 
     view()
         .flex_col()
         .w_full()
-        .p(px(16.0))
+        .px(px(14.0))
+        .py(px(10.0))
         .bg(colors::BG_CARD)
         .rounded_lg()
         .border(px(1.0))
         .border_color(colors::BORDER_DEFAULT)
-        .gap(px(12.0))
+        .gap(px(8.0))
         .child(
             view()
                 .flex_row()
@@ -96,12 +91,12 @@ pub fn render_unit_overview(
                     view()
                         .flex_row()
                         .items_center()
-                        .min_w(px(260.0))
+                        .min_w(px(0.0))
                         .gap(px(12.0))
                         .child(
                             view()
-                                .w(px(44.0))
-                                .h(px(44.0))
+                                .w(px(36.0))
+                                .h(px(36.0))
                                 .rounded_md()
                                 .bg(colors::BG_CARD_SUBTLE)
                                 .border(px(1.0))
@@ -124,27 +119,32 @@ pub fn render_unit_overview(
                                             text(name)
                                                 .text_lg()
                                                 .font_weight(FontWeight::BOLD)
-                                                .text_color(colors::TEXT_HEADING),
+                                                .text_color(colors::TEXT_HEADING)
+                                                .truncate(),
                                         )
                                         .child(ui_badge(class_name, BadgeVariant::Accent)),
                                 )
+                                // Raw PID/JID values stay out of the default surface: they are
+                                // implementation identifiers, not information a player needs to
+                                // read or edit. The localized name and class already identify the
+                                // record.
                                 .child(
-                                    text(
-                                        identity_ids
-                                            .replace("{pid}", &format!("{pid:#010x}"))
-                                            .replace("{jid}", &format!("{jid:#010x}")),
-                                    )
-                                    .text_xs()
-                                    .text_color(colors::TEXT_MUTED),
+                                    text(record_summary)
+                                        .text_xs()
+                                        .text_color(colors::TEXT_MUTED),
                                 ),
                         ),
                 )
-                // Right Stats Micro-Controls (Level, EXP, HP)
+                // Right Stats Micro-Controls (Level, EXP, HP). The cluster takes the remaining
+                // width so its fields wrap inside the window instead of running past the edge.
                 .child(
                     view()
                         .flex_row()
                         .flex_wrap()
                         .items_center()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .justify_end()
                         .gap(px(12.0))
                         // Level
                         .child(ui_number_input(
@@ -187,7 +187,10 @@ pub fn render_unit_overview(
                                 },
                             )
                             .display_label(exp_label.clone())
-                            .suffix("/99"),
+                            .suffix("/99")
+                            // The suffix already states the per-level cap; a second range
+                            // would repeat it beside the same field.
+                            .hide_range(),
                         ))
                         // Current HP
                         .child(ui_number_input(
@@ -233,8 +236,9 @@ pub fn render_unit_overview(
                                             );
                                         },
                                     )
-                                    .display_label(max_hp_label.clone())
-                                    .suffix(hp_suffix.clone()),
+                                    // "Max" already scopes the field to HP; a second "HP"
+                                    // suffix only repeats the name beside the same value.
+                                    .display_label(max_hp_label.clone()),
                                 )
                             },
                         ))

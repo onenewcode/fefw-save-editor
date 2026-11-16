@@ -279,6 +279,78 @@ impl Command for SetUnitMasteryCommand {
     }
 }
 
+/// Command to replace one skill list entry (combat art or passive skill) on a unit.
+///
+/// The replacement is size-preserving: the entry keeps its tag and record size, so no other
+/// byte moves and the splice engine is not involved. A slot that does not exist is an error
+/// rather than an append, so a misdirected edit can never create a list entry.
+#[derive(Debug, Clone)]
+pub struct SetUnitSkillCommand {
+    pub unit_idx: usize,
+    pub list_idx: usize,
+    pub entry_idx: usize,
+    pub new_skill_id: u32,
+    pub old_skill_id: Option<u32>,
+}
+
+impl SetUnitSkillCommand {
+    pub fn new(unit_idx: usize, list_idx: usize, entry_idx: usize, new_skill_id: u32) -> Self {
+        Self {
+            unit_idx,
+            list_idx,
+            entry_idx,
+            new_skill_id,
+            old_skill_id: None,
+        }
+    }
+}
+
+impl Command for SetUnitSkillCommand {
+    fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
+        let unit = save.unit_at(self.unit_idx)?;
+        if self.old_skill_id.is_none() {
+            let current = unit
+                .skill_lists
+                .get(self.list_idx)
+                .and_then(|list| list.get(self.entry_idx))
+                .copied()
+                .ok_or_else(|| {
+                    SaveError::Corrupted(format!(
+                        "skill entry {} of list {} does not exist",
+                        self.entry_idx, self.list_idx
+                    ))
+                })?;
+            self.old_skill_id = Some(current);
+        }
+        unit.write_skill_in_place(
+            &mut save.container.payload,
+            self.list_idx,
+            self.entry_idx,
+            self.new_skill_id,
+        )
+    }
+
+    fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
+        if let Some(old) = self.old_skill_id {
+            let unit = save.unit_at(self.unit_idx)?;
+            unit.write_skill_in_place(
+                &mut save.container.payload,
+                self.list_idx,
+                self.entry_idx,
+                old,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "Set Unit #{} Skill list {} Entry {} to 0x{:08X}",
+            self.unit_idx, self.list_idx, self.entry_idx, self.new_skill_id
+        )
+    }
+}
+
 /// Command to mutate unit active class JID.
 #[derive(Debug, Clone)]
 pub struct SetUnitClassCommand {

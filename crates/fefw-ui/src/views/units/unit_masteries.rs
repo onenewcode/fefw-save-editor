@@ -72,12 +72,13 @@ pub fn render_unit_masteries(
         ]
     });
 
-    let (title_text, max_all_text, max_label, exp_label) = state.with(|s| {
+    // The row already names the value as experience EXP, so a per-field suffix only repeats it.
+    let (title_text, masteries_desc, max_all_text, max_label) = state.with(|s| {
         (
             s.t("units.masteries_title"),
+            s.t("units.masteries_desc"),
             s.t("units.masteries_max_all"),
             s.t("units.mastery_max_button"),
-            s.t("units.mastery_exp"),
         )
     });
     let number_labels = number_input_labels(state);
@@ -86,11 +87,14 @@ pub fn render_unit_masteries(
     let visible_exp_signals = exp_signals[..mastery_count].to_vec();
     let all_exp_sigs = visible_exp_signals.clone();
     let has_masteries = mastery_count > 0;
-    let columns = if compact { 3 } else { 2 };
+    // Two columns keep each category name readable beside its value; four squeezed the name
+    // away and left unlabelled numbers.
+    let _ = compact;
+    let columns: u16 = 2;
 
     card_panel(
         title_text,
-        None::<String>,
+        Some(masteries_desc),
         view()
             .flex_col()
             .gap(px(8.0))
@@ -108,7 +112,8 @@ pub fn render_unit_masteries(
                                 .justify_between()
                                 .min_w(px(0.0))
                                 .gap(px(6.0))
-                                .p(px(5.0))
+                                .px(px(5.0))
+                                .py(px(2.0))
                                 .rounded_md()
                                 .bg(colors::BG_CARD_SUBTLE)
                                 .border(px(1.0))
@@ -178,7 +183,7 @@ pub fn render_unit_masteries(
                                                 },
                                             )
                                             .accessibility_label(name.clone())
-                                            .suffix(exp_label.clone()),
+                                            .compact(),
                                         ))
                                         .child(ui_button(
                                             max_label.clone(),

@@ -5,10 +5,10 @@ use std::sync::{Arc, RwLock};
 
 use tracing::{error, info, warn};
 
-use fefw_assets::{CatalogResolver, ItemKind};
+use fefw_assets::{CatalogResolver, FlagCategory, ItemKind, JobChoice, UnitChoice};
 use fefw_core::app::commands::{
-    Command, MaxAllConvoyCommand, RepairConvoyCommand, SetGameSettingsCommand, SetGoldCommand,
-    SetKarmaCommand, SetRenownCommand,
+    Command, MaxAllConvoyCommand, RepairConvoyCommand, SetFlagCommand, SetGameSettingsCommand,
+    SetGoldCommand, SetKarmaCommand, SetRenownCommand,
 };
 use fefw_core::app::workspace::changes::DiscardScope;
 use fefw_core::app::workspace::identity::{FileId, OpaqueRecordId, SessionId, WorkspaceId};
@@ -210,6 +210,27 @@ impl AppState {
             .unwrap_or(fallback)
     }
 
+    /// Real character identities from the active game catalog, for the new-record flow.
+    ///
+    /// The list is empty only when no language catalog is loaded; callers must not invent an
+    /// identity in that case, they show the catalog as unavailable instead.
+    pub fn character_choices(&self) -> Vec<UnitChoice> {
+        self.catalog
+            .read()
+            .ok()
+            .map(|catalog| catalog.character_choices())
+            .unwrap_or_default()
+    }
+
+    /// Real class identities from the active game catalog, for the new-record flow.
+    pub fn class_choices(&self) -> Vec<JobChoice> {
+        self.catalog
+            .read()
+            .ok()
+            .map(|catalog| catalog.class_choices())
+            .unwrap_or_default()
+    }
+
     pub fn item_name(&self, item_id: u32) -> String {
         self.catalog
             .read()
@@ -268,6 +289,27 @@ impl AppState {
             })
     }
 
+    /// Localized display name for a skill / combat art id.
+    ///
+    /// Unknown ids keep an explicit hexadecimal identity instead of a fabricated name, so a
+    /// band never claims a wrong combat art or passive skill.
+    pub fn skill_name(&self, skill_id: u32) -> String {
+        self.catalog
+            .read()
+            .ok()
+            .map(|catalog| catalog.skill_name(skill_id).into_owned())
+            .filter(|name| self.catalog_text_is_compatible(name))
+            .unwrap_or_else(|| {
+                self.t("catalog.skill_id")
+                    .replace("{id}", &format!("0x{skill_id:08X}"))
+            })
+    }
+
+    /// Localized display name for a support bond participant.
+    ///
+    /// Support ids are language-free canonical English identifiers; the catalog resolves
+    /// them to the active language through their unit PID hash. The canonical id is kept
+    /// only when the active language cannot name the participant.
     pub fn support_char_name(&self, canonical_id: &str) -> String {
         self.catalog
             .read()
@@ -275,6 +317,28 @@ impl AppState {
             .map(|catalog| catalog.support_char_name(canonical_id).into_owned())
             .filter(|name| self.catalog_text_is_compatible(name))
             .unwrap_or_else(|| canonical_id.to_string())
+    }
+
+    pub fn flag_display_name(&self, hash: u32, name: &str, label: &str) -> String {
+        let display = if label.is_empty() || name == label {
+            name
+        } else {
+            &format!("{name} ({label})")
+        };
+        let fallback = format!("Flag 0x{hash:08X}");
+        self.catalog_text_or(display, &fallback)
+    }
+
+    pub fn flag_display_info(&self, hash: u32) -> (String, FlagCategory) {
+        if let Ok(catalog) = self.catalog.read()
+            && let Some(info) = catalog.flag_info(hash)
+        {
+            let name = self.flag_display_name(hash, info.name, info.label);
+            let category = info.flag_category();
+            return (name, category);
+        }
+        let fallback = format!("Flag 0x{hash:08X}");
+        (fallback, FlagCategory::General)
     }
 
     pub(crate) fn catalog_text_or(&self, value: &str, fallback: &str) -> String {
@@ -530,6 +594,44 @@ impl AppState {
         self.apply_numeric_field_edits(Some(record_id), edits)
     }
 
+    /// Replaces one skill list entry on a unit record through the workspace session.
+    ///
+    /// The target is the record's stable identity plus list and entry indexes, so a record that
+    /// moved in the pool is still edited correctly. A slot that no longer exists is an error, not
+    /// an append.
+    pub fn set_unit_skill(
+        &mut self,
+        record_id: OpaqueRecordId,
+        list_idx: usize,
+        entry_idx: usize,
+        skill_id: u32,
+    ) -> Result<(), String> {
+        let file_id = self.active_file_id()?;
+        WorkspaceCoordinator::apply_intent(
+            self,
+            EditIntent::SetUnitSkill {
+                file_id,
+                record_id,
+                list_idx,
+                entry_idx,
+                skill_id,
+            },
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    }
+
+    /// All skill / combat art ids the active language catalog knows, for the picker.
+    pub fn known_skill_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = self
+            .catalog
+            .read()
+            .map(|catalog| catalog.known_skill_ids().iter().copied().collect())
+            .unwrap_or_default();
+        ids.sort_unstable();
+        ids
+    }
+
     pub fn unit_record_id(&self, unit_idx: usize) -> Option<OpaqueRecordId> {
         let file_id = self.current_file_id?;
         self.session
@@ -537,6 +639,18 @@ impl AppState {
             .get_document(file_id)?
             .record_index
             .get_record_id(unit_idx)
+    }
+
+    /// Person ids already present in the active save file.
+    ///
+    /// A save holds one record per character identity; the new-record dialog filters these out and
+    /// the domain rejects a duplicate before writing any byte.
+    pub fn existing_unit_person_ids(&self) -> Vec<u32> {
+        self.save_file
+            .as_ref()
+            .and_then(|save| save.units().ok())
+            .map(|units| units.iter().map(|unit| unit.person_id).collect())
+            .unwrap_or_default()
     }
 
     pub fn create_unit(
@@ -556,14 +670,6 @@ impl AppState {
             },
         )
         .map_err(|error| error.to_string())?;
-        self.select_structural_result(result)
-    }
-
-    pub fn clone_unit(&mut self, record_id: OpaqueRecordId) -> Result<usize, String> {
-        let file_id = self.active_file_id()?;
-        let result =
-            WorkspaceCoordinator::apply_intent(self, EditIntent::CloneUnit { file_id, record_id })
-                .map_err(|error| error.to_string())?;
         self.select_structural_result(result)
     }
 
@@ -851,5 +957,83 @@ impl AppState {
                 }
             }
         }
+    }
+
+    pub fn set_flag(&mut self, hash: u32, value: i32) -> Result<(), String> {
+        let file_id = self.active_file_id().ok();
+        if let Some(file_id) = file_id
+            && let Some(session) = self.session.as_mut()
+        {
+            let intent = EditIntent::SetFlag {
+                file_id,
+                flag_hash: hash,
+                value,
+            };
+            let result = session.apply_intent(intent).map_err(|e| e.to_string())?;
+            self.sync_active_save_file();
+            self.is_dirty = self.is_dirty();
+            if let EditResult::Applied { .. } = result {
+                self.status_message = Some((self.t("status.command_succeeded"), false));
+            }
+            Ok(())
+        } else {
+            let cmd = SetFlagCommand::new(hash, value);
+            self.run_command(cmd, || format!("Flag 0x{hash:08X} set to {value}"), "flag");
+            self.status_message = Some((self.t("status.command_succeeded"), false));
+            Ok(())
+        }
+    }
+
+    pub fn set_support_points(&mut self, pair_hash: u32, points: u32) -> Result<(), String> {
+        let file_id = self.active_file_id()?;
+        let known_hashes = self
+            .catalog
+            .read()
+            .map_err(|_| "Catalog is unavailable.".to_string())?
+            .support_point_hashes()
+            .clone();
+        let result = WorkspaceCoordinator::apply_intent(
+            self,
+            EditIntent::SetSupportPairPoints {
+                file_id,
+                pair_hash,
+                points: points.min(fefw_core::domain::MAX_SUPPORT_POINTS),
+                known_hashes,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        self.is_dirty = self.is_dirty();
+        if matches!(result, EditResult::NoChange { .. }) {
+            return Ok(());
+        }
+        Ok(())
+    }
+
+    pub fn set_support_points_batch(&mut self, points: &[(u32, u32)]) -> Result<(), String> {
+        if points.is_empty() {
+            return Ok(());
+        }
+        let file_id = self.active_file_id()?;
+        let known_hashes = self
+            .catalog
+            .read()
+            .map_err(|_| "Catalog is unavailable.".to_string())?
+            .support_point_hashes()
+            .clone();
+        let points = points
+            .iter()
+            .map(|&(hash, value)| (hash, value.min(fefw_core::domain::MAX_SUPPORT_POINTS)))
+            .collect();
+        WorkspaceCoordinator::apply_intent(
+            self,
+            EditIntent::SetSupportPairPointsBatch {
+                file_id,
+                points,
+                known_hashes,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        self.is_dirty = self.is_dirty();
+        Ok(())
     }
 }

@@ -35,6 +35,7 @@ fn test_ac_mut_01_to_08_unit_attributes_and_masteries() {
         classes: Vec::new(),
         items: Vec::new(),
         skill_lists: Vec::new(),
+        skill_list_ranges: Vec::new(),
     };
 
     let target_stats = UnitStats {

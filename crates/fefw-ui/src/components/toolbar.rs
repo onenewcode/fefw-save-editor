@@ -252,14 +252,7 @@ pub fn render_toolbar(
                                     .child(ui_button(
                                         move || {
                                             let _ = lang_signal.get();
-                                            state.with(|s| {
-                                                let label = s.t("action.save");
-                                                if is_dirty.get() {
-                                                    format!("{label} ●")
-                                                } else {
-                                                    label
-                                                }
-                                            })
+                                            state.with(|s| s.t("action.save"))
                                         },
                                         ButtonVariant::Primary,
                                         ButtonSize::Sm,

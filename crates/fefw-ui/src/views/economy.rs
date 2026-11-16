@@ -13,8 +13,8 @@ use nsh_core::prelude::*;
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    ButtonSize, ButtonVariant, DraftCallback, NumberInputProps, card_panel, ui_button,
-    ui_number_input,
+    ButtonSize, ButtonVariant, DraftCallback, NumberInputProps, card_panel, format_integer,
+    ui_button, ui_number_input,
 };
 use crate::views::number_input_labels;
 
@@ -353,7 +353,7 @@ fn currency_control_row(
         ));
 
     for &add_amount in presets {
-        let btn_label = format!("+{add_amount}");
+        let btn_label = format!("+{}", format_integer(i64::from(add_amount)));
         let draft_key_preset = draft_key.clone();
         row_view = row_view.child(ui_button(
             btn_label,
@@ -381,12 +381,12 @@ fn currency_control_row(
     let draft_key_max = draft_key;
     let max_label = state.with(|s| {
         s.t("economy.set_max")
-            .replace("{max}", &max_val.to_string())
+            .replace("{max}", &format_integer(i64::from(max_val)))
             .replace("{suffix}", &suffix)
     });
     row_view = row_view.child(ui_button(
         max_label,
-        ButtonVariant::Primary,
+        ButtonVariant::Secondary,
         ButtonSize::Sm,
         move || {
             state.with(|s| {
@@ -433,17 +433,21 @@ fn publish_numeric_edits(
     succeeded
 }
 
+/// One labelled form row: the label keeps a stable width so fields align down the card,
+/// while the control group starts immediately after it instead of floating at the window edge.
 fn setting_row(label: impl Into<String>, controls: impl IntoElement) -> impl IntoElement {
     view()
         .flex_row()
+        .flex_wrap()
         .items_center()
-        .justify_between()
+        .gap(px(12.0))
         .px(px(12.0))
         .py(px(8.0))
         .bg(colors::BG_CARD_SUBTLE)
         .rounded_md()
         .child(
             text(label.into())
+                .w(px(150.0))
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(colors::TEXT_PRIMARY),

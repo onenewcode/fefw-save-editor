@@ -197,7 +197,9 @@ fn render_editor_workspace(
                             .flex_1()
                             .child(economy_pane(state, status_text, is_dirty))
                             .into_element(),
-                        Tab::Supports => supports_pane(state, status_text, compact).into_element(),
+                        Tab::Supports => {
+                            supports_pane(state, status_text, is_dirty, compact).into_element()
+                        }
                         Tab::Flags => flags_pane(state, status_text, compact).into_element(),
                     }
                 })),
