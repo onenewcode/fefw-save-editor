@@ -5,6 +5,7 @@
 //! - Clear semantic hierarchy: Danger (destructive) vs Warning (advisory)
 //! - Explicit confirmation flow preventing accidental data loss
 
+use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
 use crate::theme::colors;
@@ -15,12 +16,26 @@ pub fn editor_dialog(
     title: impl IntoReactive<SharedString> + 'static,
     on_cancel: impl Fn() + 'static,
 ) -> nsh_core::element::Modal {
+    let cancel = std::rc::Rc::new(on_cancel);
+    let cancel_for_escape = cancel.clone();
+    on_key_with(
+        "escape",
+        KeyOptions {
+            when: When::Always,
+            pass_through: false,
+            ..KeyOptions::default()
+        },
+        move |_| cancel_for_escape(),
+    );
     nsh_base::dialog()
         .label(title)
         .close_on_escape(false)
         .close_on_backdrop_press(false)
         .close_on_swipe(false)
-        .on_cancel(move |_: &()| on_cancel())
+        .on_cancel({
+            let cancel = cancel.clone();
+            move |_: &()| cancel()
+        })
         .animation(|| {
             if reduce_motion() {
                 ModalAnimation::None
@@ -33,6 +48,29 @@ pub fn editor_dialog(
         .justify_center()
         .p(px(16.0))
         .bg(colors::BG_APP)
+}
+
+/// The standard form-dialog surface: one centered card over the dimmed app, with dismissal
+/// owned by the caller (`on_cancel` runs from the dialog's cancel path).
+///
+/// Escape, backdrop presses, and swipes are disabled here because form dialogs bind those
+/// keys themselves to keep exactly one dismissal path.
+pub fn form_dialog(
+    title: impl IntoReactive<SharedString> + 'static,
+    on_cancel: impl Fn() + 'static,
+) -> nsh_core::element::Modal {
+    nsh_base::dialog()
+        .label(title)
+        .close_on_escape(false)
+        .close_on_backdrop_press(false)
+        .close_on_swipe(false)
+        .on_cancel(move |_: &()| on_cancel())
+        .flex_1()
+        .bg(colors::BACKDROP.opacity(0.65))
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .p(px(16.0))
 }
 
 /// Semantic category of the confirmation dialog.
@@ -84,7 +122,6 @@ pub fn confirm_dialog(
     let confirm_cb = std::rc::Rc::new(on_confirm);
     let cancel_cb = std::rc::Rc::new(on_cancel);
     let provider = std::rc::Rc::new(props);
-    let cancel_button = element_ref();
 
     when(move || is_open.get(), {
         let provider = provider.clone();
@@ -110,14 +147,71 @@ pub fn confirm_dialog(
                 }
             };
 
+            let cancel_button = element_ref();
+            let confirm_button = element_ref();
+            let close_button = element_ref();
+            let focus_slot = signal(0u8);
+            cancel_button.on_focus_in(move || focus_slot.set(0));
+            confirm_button.on_focus_in(move || focus_slot.set(1));
+            close_button.on_focus_in(move || focus_slot.set(2));
+
+            for (keys, forward) in [("tab", true), ("shift+tab", false)] {
+                on_key_with(
+                    keys,
+                    KeyOptions {
+                        when: When::Always,
+                        pass_through: false,
+                        ..KeyOptions::default()
+                    },
+                    move |_| {
+                        let slot = focus_slot.get();
+                        let next = if forward {
+                            (slot + 1) % 3
+                        } else {
+                            (slot + 2) % 3
+                        };
+                        focus_slot.set(next);
+                        match next {
+                            0 => cancel_button.focus(),
+                            1 => confirm_button.focus(),
+                            _ => close_button.focus(),
+                        }
+                    },
+                );
+            }
+
             let dismissed = cancel_action.clone();
+            let dismissed_for_escape = dismissed.clone();
+            // The app-level Escape hook handles numeric drafts and consumes the key, so the
+            // dialog binds a newer Escape to dismiss itself.
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: When::Always,
+                    pass_through: false,
+                    ..KeyOptions::default()
+                },
+                move |_| dismissed_for_escape(),
+            );
             nsh_base::dialog()
                 .label(props.title.clone())
-                .close_on_escape(true)
+                // The binding above is the single Escape path; the native default would
+                // dismiss a second time.
+                .close_on_escape(false)
                 .close_on_backdrop_press(true)
                 .close_on_swipe(false)
                 .on_cancel(move |_: &()| dismissed())
-                .on_open(move |_: &()| cancel_button.focus())
+                .on_open(move |_: &()| {
+                    focus_slot.set(0);
+                    cancel_button.focus();
+                })
+                .animation(|| {
+                    if reduce_motion() {
+                        ModalAnimation::None
+                    } else {
+                        ModalAnimation::Fade
+                    }
+                })
                 .flex_1()
                 .bg(colors::BACKDROP.opacity(0.65))
                 .flex_col()
@@ -160,7 +254,8 @@ pub fn confirm_dialog(
                                         ButtonSize::Sm,
                                         cancel_action.clone(),
                                     )
-                                    .accessibility_label(props.cancel_text.clone()),
+                                    .accessibility_label(props.cancel_text.clone())
+                                    .element_ref(&close_button),
                                 ),
                         )
                         // Body: Message description
@@ -185,12 +280,15 @@ pub fn confirm_dialog(
                                     )
                                     .element_ref(&cancel_button),
                                 )
-                                .child(ui_button(
-                                    props.confirm_text.clone(),
-                                    primary_btn_variant,
-                                    ButtonSize::Md,
-                                    confirm_action,
-                                )),
+                                .child(
+                                    ui_button(
+                                        props.confirm_text.clone(),
+                                        primary_btn_variant,
+                                        ButtonSize::Md,
+                                        confirm_action,
+                                    )
+                                    .element_ref(&confirm_button),
+                                ),
                         ),
                 )
         }

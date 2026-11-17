@@ -388,7 +388,7 @@ pub fn compile_common_catalog(
     let mut support_char_pids = Vec::with_capacity(source.support_characters.len());
     let mut unmapped_ids: BTreeMap<String, ()> = BTreeMap::new();
     for entry in source.support_characters {
-        if entry.id.trim().is_empty() || entry.pid_hash == 0 || entry.pid.trim().is_empty() {
+        if entry.id.trim().is_empty() || entry.pid_hash == 0 {
             report.ignored(
                 STAGE,
                 "empty_support_character",
@@ -397,24 +397,27 @@ pub fn compile_common_catalog(
             );
             continue;
         }
-        // The archive stores only the hash, so verify it against the PID it claims to come
-        // from. A changed digit would otherwise name a different unit with no diagnostic.
-        let derived = fefw_core::infra::hash::fnv1_64(entry.pid.as_bytes()) as u32;
-        if derived != entry.pid_hash {
-            report.failed(
-                STAGE,
-                "pid_hash_mismatch",
-                "skipping support character mapping",
-                format!(
-                    "id={}, pid={}, declared={:08X}, derived={:08X}",
-                    preview(&entry.id),
-                    preview(&entry.pid),
-                    entry.pid_hash,
-                    derived
-                ),
-            );
-            unmapped_ids.insert(entry.id, ());
-            continue;
+        // The archive stores only the hash. When the source also records the PID it was
+        // derived from, verify it: a changed digit would otherwise name a different unit
+        // with no diagnostic.
+        if let Some(pid) = entry.pid.as_deref().filter(|pid| !pid.trim().is_empty()) {
+            let derived = fefw_core::infra::hash::fnv1_64(pid.as_bytes()) as u32;
+            if derived != entry.pid_hash {
+                report.failed(
+                    STAGE,
+                    "pid_hash_mismatch",
+                    "skipping support character mapping",
+                    format!(
+                        "id={}, pid={}, declared={:08X}, derived={:08X}",
+                        preview(&entry.id),
+                        preview(pid),
+                        entry.pid_hash,
+                        derived
+                    ),
+                );
+                unmapped_ids.insert(entry.id, ());
+                continue;
+            }
         }
         if let Some((_, previous)) = support_char_pids
             .iter()
@@ -593,7 +596,12 @@ struct CommonTopologyCharacter {
     pid_hash: u32,
     /// The unit PID the hash was derived from, kept so the hash is verifiable rather than
     /// trusted: a hand edit that breaks one digit would otherwise map a different unit.
-    pid: String,
+    ///
+    /// Optional because `fefw-extractor data export-topology` regenerates the source from a
+    /// compiled `common.rkyv`, which stores only the hash. Hand-authored entries should keep
+    /// it so the hash stays verifiable.
+    #[serde(default)]
+    pid: Option<String>,
 }
 
 fn parse_hash(hex: &str, table: &str, lang: &str, report: &mut ExtractionReport) -> Option<u32> {

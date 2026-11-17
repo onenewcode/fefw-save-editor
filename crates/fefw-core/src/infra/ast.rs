@@ -554,7 +554,7 @@ impl SaveTree {
 }
 
 pub fn is_unit(p: &[u8], at: usize, end: usize) -> bool {
-    if end.saturating_sub(at) < 84 || at + 76 > end {
+    if end > p.len() || end.saturating_sub(at) < 84 || at + 76 > end {
         return false;
     }
     if read_u16_le(&p[at + 4..at + 6]) != 36 {
@@ -573,7 +573,7 @@ pub fn is_unit(p: &[u8], at: usize, end: usize) -> bool {
 }
 
 pub fn is_convoy(p: &[u8], at: usize, end: usize) -> bool {
-    if end.saturating_sub(at) < 8 || p.get(at + 4) != Some(&1) {
+    if end > p.len() || end.saturating_sub(at) < 8 || p.get(at + 4) != Some(&1) {
         return false;
     }
     let n = read_u16_le(&p[at + 5..at + 7]) as usize;
@@ -603,7 +603,7 @@ pub fn is_convoy(p: &[u8], at: usize, end: usize) -> bool {
 }
 
 pub fn is_embedded(p: &[u8], at: usize, end: usize) -> bool {
-    if at.checked_add(12).is_some_and(|stop| stop <= end) {
+    if end <= p.len() && at.checked_add(12).is_some_and(|stop| stop <= end) {
         let v = read_u32_le(&p[at + 4..at + 8]);
         if v != crate::infra::container::MAGIC {
             return read_u32_le(&p[at + 8..at + 12]) == crate::infra::container::MAGIC;
@@ -614,7 +614,7 @@ pub fn is_embedded(p: &[u8], at: usize, end: usize) -> bool {
 }
 
 pub fn is_map(p: &[u8], at: usize, end: usize) -> bool {
-    if end.saturating_sub(at) < 12 || p.get(at + 4) != Some(&0) {
+    if end > p.len() || end.saturating_sub(at) < 12 || p.get(at + 4) != Some(&0) {
         return false;
     }
     let n = read_u16_le(&p[at + 5..at + 7]) as usize;
@@ -735,5 +735,14 @@ mod tests {
         let mut payload = vec![0u8; 84];
         write_u32_le(&mut payload[0..4], u32::MAX);
         assert!(!is_embedded(&payload, usize::MAX, usize::MAX));
+    }
+
+    #[test]
+    fn test_tree_helpers_reject_end_beyond_slice_len() {
+        let payload = vec![0u8; 32];
+        assert!(!is_unit(&payload, 0, 100));
+        assert!(!is_convoy(&payload, 0, 100));
+        assert!(!is_embedded(&payload, 0, 100));
+        assert!(!is_map(&payload, 0, 100));
     }
 }

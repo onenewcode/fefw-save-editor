@@ -113,6 +113,32 @@ pub mod colors {
     pub const ACCENT_INDIGO: AdaptiveColor = AdaptiveColor::rgb(0x3730A3, 0xA5B4FC); // Technology & System
 }
 
+#[allow(dead_code)]
+pub mod motion {
+    /// Hover wash, instant color changes (120ms).
+    pub const DUR_INSTANT: f32 = 120.0;
+    /// Control state changes and presses (180ms).
+    pub const DUR_FAST: f32 = 180.0;
+    /// Standard transitions, selection slides, icon swaps (240ms).
+    pub const DUR_BASE: f32 = 240.0;
+    /// Surface reveals, dialogs, popovers (360ms).
+    pub const DUR_SLOW: f32 = 360.0;
+    /// Entrances and list waves (500ms).
+    pub const DUR_SLOWER: f32 = 500.0;
+
+    /// Subtle press scale for interactive buttons (0.97).
+    pub const SCALE_PRESS: f32 = 0.97;
+    /// Compact icon button press scale (0.95).
+    pub const SCALE_ICON_PRESS: f32 = 0.95;
+
+    /// Small label rise distance (4pt).
+    pub const DISTANCE_SM: f32 = 4.0;
+    /// Popup / dialog slide distance (8pt).
+    pub const DISTANCE_MD: f32 = 8.0;
+    /// Large entrance slide distance (16pt).
+    pub const DISTANCE_LG: f32 = 16.0;
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ThemeMode, colors};

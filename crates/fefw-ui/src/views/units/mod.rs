@@ -7,6 +7,10 @@
 //! - Selection changes re-bind every area synchronously, without stale values
 //! - A save with zero character records shows one centered empty state, never placeholder fields
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 pub mod new_unit;
 pub mod roster_list;
 pub mod unit_inventory;
@@ -81,22 +85,88 @@ pub(crate) fn unit_draft_callback(
 }
 
 /// Root view coordinator for the Characters & Unit Studio tab pane.
+#[allow(clippy::too_many_arguments)]
 pub fn units_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     selected_unit: Signal<usize>,
+    search_text: Signal<String>,
+    sort_mode: Signal<usize>,
+    scroll_offsets: Signal<Rc<RefCell<HashMap<u64, f32>>>>,
     is_dirty: Signal<bool>,
     drafts_revision: Signal<u64>,
     compact: bool,
 ) -> impl IntoElement {
-    let search_text = signal(String::new());
+    // Dialog state lives at the pane so the inspector can keep background controls out of the
+    // dialogs' Tab loops while a roster modal is open.
+    let new_unit_open = signal(false);
+    let confirm_delete_open = signal(false);
+    let advanced_open = signal(false);
+    let roster_modal_open = signal(false);
+    effect(move || {
+        roster_modal_open
+            .set(new_unit_open.get() || confirm_delete_open.get() || advanced_open.get());
+    });
+    let roster_search_focused = signal(false);
+    let roster_multi_select = signal(false);
+    let roster_multi_selection = signal(Vec::<OpaqueRecordId>::new());
+    // Home/End keep their text-caret meaning until Up/Down starts list navigation.
+    let roster_nav_active = signal(false);
+    effect(move || {
+        let _ = search_text.get();
+        roster_nav_active.set(false);
+    });
+    effect(move || {
+        if !roster_search_focused.get() {
+            roster_nav_active.set(false);
+        }
+    });
     // Pane-owned picker state: created once for the pane so a press on an entry's edit action
     // survives the re-render it triggers.
     let skill_target = signal(None::<crate::views::units::unit_skills::SkillTarget>);
     let skill_query = signal(String::new());
+    // Pane-owned too: after the inline picker closes, the row whose Change button opened it
+    // takes focus back once its picker-height layout has gone.
+    let skill_restore_focus = signal(None::<crate::views::units::unit_skills::SkillFocusTarget>);
+    // A pending focus request is scoped to the record it was made for; selecting another unit
+    // cancels it instead of letting a same-shaped row steal focus later.
+    effect(move || {
+        let _ = selected_unit.get();
+        skill_restore_focus.set(None);
+    });
+    // A new record is appended at the end of the roster; this asks that exact row to reveal
+    // itself once it has a layout. Carrying the index keeps a stale request from scrolling a
+    // different row selected later.
+    let reveal_selected = signal(None::<usize>);
+    let restore_anchor = signal(true);
+    effect(move || {
+        let selected = selected_unit.get();
+        if reveal_selected
+            .get()
+            .is_some_and(|target| target != selected)
+        {
+            reveal_selected.set(None);
+        }
+    });
     // Roster mutations change how many records exist; the inspector and roster chrome must
     // re-evaluate even when the selected index stays 0 (for example, deleting the last unit).
     let units_rev = signal(0usize);
+    effect(move || {
+        let _ = search_text.get();
+        roster_multi_selection.set(Vec::new());
+    });
+    let last_roster_count = signal(usize::MAX);
+    effect(move || {
+        // Roster add/delete changes what the batch actions target; clear the stable-identity
+        // selection when the count changes. A same-count revision (for example a level batch)
+        // leaves a retained failed selection intact.
+        let _ = units_rev.get();
+        let count = state.with(|s| s.save_file.as_ref().map_or(0, |f| f.unit_count()));
+        if last_roster_count.get() != usize::MAX && last_roster_count.get() != count {
+            roster_multi_selection.set(Vec::new());
+        }
+        last_roster_count.set(count);
+    });
 
     let inspector = scroll()
         .flex_1()
@@ -113,7 +183,10 @@ pub fn units_pane(
                 compact,
                 skill_target,
                 skill_query,
+                skill_restore_focus,
                 units_rev,
+                roster_modal_open,
+                advanced_open,
             )
         }))
         .into_element();
@@ -122,10 +195,21 @@ pub fn units_pane(
         status_text,
         selected_unit,
         search_text,
+        sort_mode,
+        scroll_offsets,
         is_dirty,
         compact,
         units_rev,
         drafts_revision,
+        reveal_selected,
+        roster_search_focused,
+        roster_nav_active,
+        new_unit_open,
+        confirm_delete_open,
+        roster_multi_select,
+        roster_multi_selection,
+        roster_modal_open,
+        restore_anchor,
     );
     if compact {
         view()
@@ -156,7 +240,10 @@ fn render_unit_inspector(
     compact: bool,
     skill_target: Signal<Option<crate::views::units::unit_skills::SkillTarget>>,
     skill_query: Signal<String>,
+    skill_restore_focus: Signal<Option<crate::views::units::unit_skills::SkillFocusTarget>>,
     units_rev: Signal<usize>,
+    roster_modal_open: Signal<bool>,
+    advanced_open: Signal<bool>,
 ) -> AnyElement {
     // Subscribe this render to record-count changes, including deletion of the last unit.
     let _ = units_rev.get();
@@ -209,8 +296,16 @@ fn render_unit_inspector(
             .into_element();
     }
 
-    let overview = render_unit_overview(state, status_text, is_dirty, drafts_revision, unit_idx)
-        .into_element();
+    let overview = render_unit_overview(
+        state,
+        status_text,
+        is_dirty,
+        drafts_revision,
+        unit_idx,
+        roster_modal_open,
+        advanced_open,
+    )
+    .into_element();
     let stats = render_unit_stats(
         state,
         status_text,
@@ -239,6 +334,7 @@ fn render_unit_inspector(
         !compact,
         skill_target,
         skill_query,
+        skill_restore_focus,
     )
     .into_element();
     let inventory = render_unit_inventory(state, status_text, unit_idx, compact).into_element();

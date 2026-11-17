@@ -24,16 +24,19 @@
   pointer-rewriting, read-back invariant).
 - FNV variants: header FNV-1a 32; payload / block names / embedded saves FNV-1 32;
   entity ids low 32 bits of FNV-1 64.
-- Preserve atomic write (`.tmp` + rename), one-time `.bak`, and `_snapshots/`.
-- `data/common/` stays language-free and is maintained as tracked catalog data;
-  `fefw-extractor extract` regenerates only `data/<lang>/`.
+- Preserve atomic write (`.tmp` + rename), one-time `.bak`, and unified `redb` history.
+- `crates/fefw-assets/data/` is a fetched GitHub Release asset (`tools/fetch_data.sh`), never
+  committed; the build fails without it. `data/common/` stays language-free and its tracked
+  source is `crates/fefw-assets/catalog-source/support_topology.yml`; `fefw-extractor extract`
+  regenerates only `data/<lang>/`.
 - **NSH Design Guides Compliance**: Use semantic theme tokens (`theme().*`, `AdaptiveColor`),
   maintain WCAG 2.1 AAA contrast, preserve stable window layout shells, and ensure zero
   frame paint starvation on high-density data tables.
 
 ## Verification
 
-Required checks (run on every change):
+Required checks (run on every change). The workspace needs the fetched catalog data first
+(`tools/fetch_data.sh`); `crates/fefw-assets/build.rs` fails every build without it:
 
 ```bash
 git diff --check

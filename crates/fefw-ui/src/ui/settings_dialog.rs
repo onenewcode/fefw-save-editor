@@ -8,6 +8,7 @@
 //! - Clean SVG static assets (no unicode emojis)
 //! - Safe dismiss via Close button (✕) or Done action
 
+use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
@@ -18,7 +19,7 @@ use crate::ui::theme_switcher::AVAILABLE_THEMES;
 use crate::ui::{ButtonSize, ButtonVariant, segmented_container, segmented_item, ui_button};
 
 /// Canonical repository URL for the project.
-pub const GITHUB_REPO_URL: &str = "https://github.com/fefw/fefw-save-editor";
+pub const GITHUB_REPO_URL: &str = "https://github.com/onenewcode/fefw-save-editor";
 
 /// Renders the modal settings dialog over the application viewport.
 pub fn render_settings_dialog(
@@ -32,13 +33,31 @@ pub fn render_settings_dialog(
     when(
         move || is_open.get(),
         move || {
+            // The app-level Escape hook consumes Escape for numeric drafts, so bind the
+            // dialog's own newer Escape and disable the native default (one close path).
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: When::Always,
+                    pass_through: false,
+                    ..KeyOptions::default()
+                },
+                move |_| is_open.set(false),
+            );
             nsh_base::dialog()
                 .label(move || state.with(|s| s.t("settings.title")))
-                .close_on_escape(true)
+                .close_on_escape(false)
                 .close_on_backdrop_press(true)
                 .close_on_swipe(false)
                 .on_cancel(move |_: &()| is_open.set(false))
                 .on_open(move |_: &()| close_button.focus())
+                .animation(|| {
+                    if reduce_motion() {
+                        ModalAnimation::None
+                    } else {
+                        ModalAnimation::Fade
+                    }
+                })
                 .flex_1()
                 .bg(colors::BACKDROP.opacity(0.65))
                 .flex_col()

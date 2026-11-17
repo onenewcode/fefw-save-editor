@@ -11,7 +11,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use nsh_base::{ButtonElement, button, input};
+use nsh_base::{button, input};
 use nsh_core::prelude::*;
 
 use crate::theme::colors;
@@ -111,6 +111,12 @@ pub struct NumberInputProps<T: Numeric> {
     on_commit: Box<dyn Fn(T) -> bool + 'static>,
     /// Dense form: smaller steppers and field, and no range hint (the table header states it).
     compact: bool,
+    /// Optional ref to the inner text input, for a caller that opens a dialog on the field.
+    element_ref: Option<ElementRef>,
+    /// Selects the whole value whenever the input gains focus, so typing replaces it.
+    replace_on_focus: bool,
+    /// Leaves the steppers out of the keyboard focus order; pointer presses still work.
+    steppers_focusable: bool,
 }
 
 impl<T: Numeric> NumberInputProps<T> {
@@ -138,12 +144,33 @@ impl<T: Numeric> NumberInputProps<T> {
             reset_token: None,
             on_commit: Box::new(on_commit),
             compact: false,
+            element_ref: None,
+            replace_on_focus: false,
+            steppers_focusable: true,
         }
     }
 
     /// Uses the dense geometry, for repeated table rows where the column header names the field.
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    /// Names the inner text input, so a dialog can focus the field when it opens.
+    pub fn element_ref(mut self, element_ref: &ElementRef) -> Self {
+        self.element_ref = Some(*element_ref);
+        self
+    }
+
+    /// Selects the current value on focus, so the first keystroke replaces it.
+    pub fn replace_on_focus(mut self) -> Self {
+        self.replace_on_focus = true;
+        self
+    }
+
+    /// Keeps the steppers clickable but out of the keyboard focus order.
+    pub fn steppers_focusable(mut self, focusable: bool) -> Self {
+        self.steppers_focusable = focusable;
         self
     }
 
@@ -279,13 +306,17 @@ pub fn cancel_focused_numeric_draft(generation: u64) {
 }
 
 /// A bordered stepper button sized to the field height.
+///
+/// The default is a real button and a keyboard stop. A dialog can request pointer-only
+/// steppers, which keeps the same look and click behavior but removes them from the Tab order.
 fn stepper_button(
     glyph: &'static str,
     compact: bool,
     accessibility_label: SharedString,
     disabled: bool,
+    focusable: bool,
     on_press: impl Fn() + 'static,
-) -> ButtonElement {
+) -> AnyElement {
     // Heights follow the desktop density scale (28 pt compact rows, 32 pt standard controls);
     // the width keeps the glyph centered in a square-ish hit target without inflating the row.
     let (width, height, text_size) = if compact {
@@ -293,28 +324,54 @@ fn stepper_button(
     } else {
         (30.0, 32.0, 15.0)
     };
-    button()
-        .w(px(width))
-        .h(px(height))
-        .items_center()
-        .justify_center()
-        .rounded_md()
-        .border(px(1.0))
-        .border_color(colors::BORDER_DEFAULT)
-        .bg(colors::BG_BTN_SECONDARY)
-        .hover(|style| style.bg(colors::BG_BTN_SECONDARY_HOVER))
-        .active(|style| style.bg(colors::BG_BTN_SECONDARY_ACTIVE))
-        .focus_visible(|style| style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
-        .disabled_style(|style| style.opacity(0.45))
-        .disabled(disabled)
-        .accessibility_label(accessibility_label)
-        .on_press(move |_: &()| on_press())
-        .child(
-            text(glyph)
-                .text_size(px(text_size))
-                .font_weight(FontWeight::BOLD)
-                .text_color(colors::TEXT_PRIMARY),
-        )
+    let on_press = Rc::new(on_press);
+    let glyph = text(glyph)
+        .text_size(px(text_size))
+        .font_weight(FontWeight::BOLD)
+        .text_color(colors::TEXT_PRIMARY);
+    if focusable {
+        button()
+            .w(px(width))
+            .h(px(height))
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .border(px(1.0))
+            .border_color(colors::BORDER_DEFAULT)
+            .bg(colors::BG_BTN_SECONDARY)
+            .hover(|style| style.bg(colors::BG_BTN_SECONDARY_HOVER))
+            .active(|style| style.bg(colors::BG_BTN_SECONDARY_ACTIVE))
+            .focus_visible(|style| style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
+            .disabled_style(|style| style.opacity(0.45))
+            .disabled(disabled)
+            .accessibility_label(accessibility_label)
+            .on_press(move |_: &()| on_press())
+            .child(glyph)
+            .into_element()
+    } else {
+        view()
+            .w(px(width))
+            .h(px(height))
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .border(px(1.0))
+            .border_color(colors::BORDER_DEFAULT)
+            .bg(colors::BG_BTN_SECONDARY)
+            .hover(|style| style.bg(colors::BG_BTN_SECONDARY_HOVER))
+            .active(|style| style.bg(colors::BG_BTN_SECONDARY_ACTIVE))
+            .opacity(if disabled { 0.45 } else { 1.0 })
+            .focusable(false)
+            .role(AccessibilityRole::Button)
+            .label(accessibility_label)
+            .on_press(move |_: &()| {
+                if !disabled {
+                    on_press();
+                }
+            })
+            .child(glyph)
+            .into_element()
+    }
 }
 
 /// Renders a bounded numeric field with explicit horizontal steppers and a range hint.
@@ -335,6 +392,9 @@ pub fn ui_number_input<T: Numeric>(props: NumberInputProps<T>) -> impl IntoEleme
         reset_token,
         on_commit,
         compact,
+        element_ref: caller_element_ref,
+        replace_on_focus,
+        steppers_focusable,
     } = props;
     let input_label = accessibility_label
         .or_else(|| display_label.clone())
@@ -485,6 +545,19 @@ pub fn ui_number_input<T: Numeric>(props: NumberInputProps<T>) -> impl IntoEleme
     // Escape hook and this field registers itself while focused; an id prevents a late
     // focus-out from clearing a sibling that has just taken focus.
     let input_ref = element_ref();
+    let field_element_ref = caller_element_ref.unwrap_or_else(element_ref);
+    if replace_on_focus {
+        field_element_ref.on_focus_in(move || {
+            // Select what the field currently shows: an uncommitted draft can be longer than
+            // the committed value, and refocusing must replace the whole displayed text.
+            let len = if is_drafting.get() {
+                text_val.get().len()
+            } else {
+                value.get().to_string().len()
+            } as u32;
+            field_element_ref.set_selection(0, len);
+        });
+    }
     let field_id = next_numeric_field_id();
     let cancel_draft = {
         let draft_cb = draft_cb.clone();
@@ -525,6 +598,7 @@ pub fn ui_number_input<T: Numeric>(props: NumberInputProps<T>) -> impl IntoEleme
                 compact,
                 decrease_label.clone(),
                 disabled,
+                steppers_focusable,
                 move || {
                     nudge_down(-1);
                 },
@@ -537,9 +611,16 @@ pub fn ui_number_input<T: Numeric>(props: NumberInputProps<T>) -> impl IntoEleme
         dynamic(move || {
             let disabled = value.get() >= max || (is_drafting.get() && is_warning.get());
             let nudge_up = nudge_up.clone();
-            stepper_button("+", compact, increase_label.clone(), disabled, move || {
-                nudge_up(1);
-            })
+            stepper_button(
+                "+",
+                compact,
+                increase_label.clone(),
+                disabled,
+                steppers_focusable,
+                move || {
+                    nudge_up(1);
+                },
+            )
         })
     };
 
@@ -562,6 +643,7 @@ pub fn ui_number_input<T: Numeric>(props: NumberInputProps<T>) -> impl IntoEleme
         .child(decrement)
         .child(
             input()
+                .element_ref(&field_element_ref)
                 .w(px(value_width))
                 .h(px(if compact { 28.0 } else { 32.0 }))
                 .px(px(if compact { 5.0 } else { 7.0 }))
@@ -580,7 +662,7 @@ pub fn ui_number_input<T: Numeric>(props: NumberInputProps<T>) -> impl IntoEleme
                 .focus(|style| style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
                 .bg(colors::BG_INPUT)
                 .label(input_label)
-                .text_size(px(14.0))
+                .text_sm()
                 .tabular_nums()
                 .text_right()
                 .text_color(colors::TEXT_PRIMARY)

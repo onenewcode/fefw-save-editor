@@ -7,7 +7,7 @@
 
 use nsh_core::prelude::*;
 
-use crate::state::AppState;
+use crate::state::{ActiveView, AppState};
 use crate::theme::colors;
 
 pub fn render_status_bar(
@@ -16,6 +16,7 @@ pub fn render_status_bar(
     lang_signal: Signal<String>,
     file_revision: Signal<u64>,
     state: Stored<AppState>,
+    active_view: Signal<ActiveView>,
 ) -> impl IntoElement {
     view()
         .flex_row()
@@ -38,11 +39,12 @@ pub fn render_status_bar(
                         }
                     } else {
                         let workspace_loaded = has_save.get();
+                        let editing = matches!(active_view.get(), ActiveView::Editor(_));
                         state.with(|s| {
-                            s.t(if workspace_loaded {
-                                "status.workspace_ready"
-                            } else {
-                                "status.no_workspace"
+                            s.t(match (workspace_loaded, editing) {
+                                (false, _) => "status.no_workspace",
+                                (true, true) => "status.workspace_ready",
+                                (true, false) => "status.workspace_loaded",
                             })
                         })
                     }

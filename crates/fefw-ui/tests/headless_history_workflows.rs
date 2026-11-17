@@ -160,3 +160,103 @@ fn history_batch_trash_restore_and_permanent_purge_are_operational() -> Result<(
     headless.wait_for("Recycle bin is empty. No trashed versions.")?;
     Ok(())
 }
+
+#[test]
+fn history_filter_and_order_survive_a_tab_switch() -> Result<(), String> {
+    let (_app, mut headless) = open_history_with_versions()?;
+
+    let row_y = |headless: &nsh_testing::Headless, label: &str| -> Result<f32, String> {
+        headless
+            .screen()
+            .layout_nodes()
+            .iter()
+            .find(|node| {
+                node.text
+                    .as_ref()
+                    .is_some_and(|text| text.text.visible_text().trim() == label)
+            })
+            .map(|node| node.bounds.origin.y.0)
+            .ok_or_else(|| format!("no {label} row"))
+    };
+
+    // The catalog lists every saved version newest first: #4 above #1.
+    assert!(headless.screen().matches(r"text:/Version #2 \(Saved\)/")?);
+    assert!(
+        row_y(&headless, "Version #4 (Saved)")?
+            < row_y(&headless, "Version #1 (Initial baseline)")?,
+        "the default order must list the newest version first"
+    );
+    headless.press("role:button[/Sort: Newest First/]")?;
+    headless.wait_for("role:button[/Sort: Oldest First/]")?;
+    assert!(
+        row_y(&headless, "Version #1 (Initial baseline)")?
+            < row_y(&headless, "Version #4 (Saved)")?,
+        "switching the order must reverse the rendered rows, not just the button label"
+    );
+
+    // "3" matches only the version number: #2 disappears while #3 stays.
+    headless.type_text("Filter versions…", "3")?;
+    headless.wait_for_gone(
+        r"text:/Version #2 \(Saved\)/",
+        std::time::Duration::from_secs(3),
+    )?;
+    headless.wait_for(r"text:/Version #3 \(Saved\)/")?;
+
+    headless.press("role:button[Studio]")?;
+    headless.wait_for("label:Level")?;
+    headless.press("role:button[History]")?;
+    headless.wait_for("Version History Catalog")?;
+
+    assert_eq!(
+        headless.screen().input_text("Filter versions…")?,
+        Some("3"),
+        "the history filter must survive a tab switch instead of resetting the catalog"
+    );
+    assert!(
+        headless
+            .screen()
+            .matches("role:button[/Sort: Oldest First/]")?,
+        "the history order must survive a tab switch"
+    );
+    assert!(
+        !headless.screen().matches(r"text:/Version #2 \(Saved\)/")?,
+        "the restored filter must still narrow the list after the switch"
+    );
+    assert!(
+        headless.screen().matches(r"text:/Version #3 \(Saved\)/")?,
+        "the restored filter must keep the matching row instead of hiding every row"
+    );
+    Ok(())
+}
+
+#[test]
+fn history_recycle_bin_scope_survives_a_tab_switch() -> Result<(), String> {
+    let (_app, mut headless) = open_history_with_versions()?;
+
+    // Trash a version so the recycle bin has content of its own; the first row is the protected
+    // current version, so its button is disabled and the second row is the one to trash.
+    headless.press("role:button[Move to Trash] >> nth=1")?;
+    headless.wait_for("text:/moved to the recycle bin/")?;
+    headless.press("role:button[View Recycle Bin]")?;
+    headless.wait_for("role:button[View Active Versions]")?;
+    headless.wait_for(r"text:/Version #3 \(Saved\)/")?;
+
+    headless.press("role:button[Studio]")?;
+    headless.wait_for("label:Level")?;
+    headless.press("role:button[History]")?;
+    headless.wait_for("Version History Catalog")?;
+
+    // The scope is page state: coming back must still show the recycle bin, not the catalog.
+    headless.wait_for("role:button[View Active Versions]")?;
+    assert!(
+        headless.screen().matches(r"text:/Version #3 \(Saved\)/")?,
+        "returning to History must keep showing the trashed version"
+    );
+    headless.press("role:button[View Active Versions]")?;
+    headless.wait_for("role:button[View Recycle Bin]")?;
+    assert!(
+        !headless.screen().matches(r"text:/Version #3 \(Saved\)/")?,
+        "switching back to active versions must hide the trashed version"
+    );
+    Ok(())
+}

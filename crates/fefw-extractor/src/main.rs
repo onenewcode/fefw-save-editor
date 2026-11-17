@@ -1,5 +1,6 @@
 //! FEFW Game Data Extractor & Dual-Pipeline Archive Generator CLI.
 
+mod data;
 mod diagnostics;
 mod export;
 mod item_table;
@@ -58,6 +59,78 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+
+    /// Pack, verify, fetch, or upload the published game catalog data archive
+    Data {
+        #[command(subcommand)]
+        command: DataCommands,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum DataCommands {
+    /// Pack the local catalog into fefw-assets-data.tar.zst and its .sha256 file
+    Pack {
+        /// Catalog directory to pack (defaults to crates/fefw-assets/data)
+        #[arg(long)]
+        data: Option<PathBuf>,
+
+        /// Directory that receives the archive (defaults to the catalog directory's parent)
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+
+    /// Verify an archive, or the installed catalog, against its manifest
+    Verify {
+        /// Archive to verify (defaults to the catalog directory's sibling archive)
+        #[arg(long)]
+        archive: Option<PathBuf>,
+
+        /// Installed catalog directory to verify (defaults to crates/fefw-assets/data)
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
+
+    /// Download the catalog archive from GitHub Releases and install it locally
+    Fetch {
+        /// Release tag (defaults to FEFW_DATA_RELEASE_TAG or the newest release with the asset)
+        #[arg(long)]
+        tag: Option<String>,
+
+        /// Catalog directory to replace (defaults to crates/fefw-assets/data)
+        #[arg(long)]
+        data: Option<PathBuf>,
+
+        /// Repository in owner/name form (defaults to onenewcode/fefw-save-editor)
+        #[arg(long)]
+        repo: Option<String>,
+    },
+
+    /// Regenerate the tracked support topology source from data/common/common.rkyv
+    ExportTopology {
+        /// Catalog directory holding common/common.rkyv (defaults to crates/fefw-assets/data)
+        #[arg(long)]
+        data: Option<PathBuf>,
+
+        /// Destination YAML path (defaults to crates/fefw-assets/catalog-source/support_topology.yml)
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+
+    /// Upload the packed archive and checksum to a GitHub release
+    Upload {
+        /// Release tag to create or update
+        #[arg(long)]
+        tag: String,
+
+        /// Archive to publish (defaults to the catalog directory's sibling archive)
+        #[arg(long)]
+        archive: Option<PathBuf>,
+
+        /// Repository in owner/name form (defaults to onenewcode/fefw-save-editor)
+        #[arg(long)]
+        repo: Option<String>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -76,6 +149,83 @@ fn main() -> Result<()> {
             format,
         } => run_extract(rom, out, lang, format),
         Commands::Common { source, out } => run_common(source, out),
+        Commands::Data { command } => run_data(command),
+    }
+}
+
+fn run_data(command: DataCommands) -> Result<()> {
+    match command {
+        DataCommands::Pack { data, out } => {
+            let data_dir = data.unwrap_or_else(data::default_data_dir);
+            let out_dir = out.unwrap_or_else(|| {
+                data_dir
+                    .parent()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("."))
+            });
+            let archive = data::pack(&data_dir, &out_dir)?;
+            info!(
+                path = %archive.display(),
+                checksum = %data::checksum_path(&archive).display(),
+                "packed catalog data archive"
+            );
+            Ok(())
+        }
+        DataCommands::Verify { archive, data } => {
+            match (archive, data) {
+                (Some(archive), None) => {
+                    let manifest = data::verify_archive(&archive)?;
+                    info!(
+                        archive = %archive.display(),
+                        languages = manifest.languages.len(),
+                        files = manifest.files.len(),
+                        "catalog data archive verified"
+                    );
+                }
+                (None, data) => {
+                    let data_dir = data.unwrap_or_else(data::default_data_dir);
+                    let manifest = data::DataManifest::scan(&data_dir)?;
+                    manifest.verify_dir(&data_dir)?;
+                    info!(
+                        path = %data_dir.display(),
+                        languages = manifest.languages.len(),
+                        files = manifest.files.len(),
+                        "installed catalog data verified"
+                    );
+                }
+                (Some(_), Some(_)) => {
+                    return Err(SaveError::Corrupted(
+                        "pass either --archive or --data, not both".to_owned(),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        DataCommands::Fetch { tag, data, repo } => {
+            let data_dir = data.unwrap_or_else(data::default_data_dir);
+            let repo = repo.unwrap_or_else(|| data::DEFAULT_DATA_REPOSITORY.to_owned());
+            data::fetch(&repo, tag.as_deref(), &data_dir)?;
+            Ok(())
+        }
+        DataCommands::ExportTopology { data, out } => {
+            let data_dir = data.unwrap_or_else(data::default_data_dir);
+            let out = out.unwrap_or_else(data::default_topology_source);
+            data::export_topology(&data_dir, &out)?;
+            Ok(())
+        }
+        DataCommands::Upload { tag, archive, repo } => {
+            let data_dir = data::default_data_dir();
+            let archive = archive.unwrap_or_else(|| {
+                data_dir
+                    .parent()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join(data::DATA_ARCHIVE_NAME)
+            });
+            let repo = repo.unwrap_or_else(|| data::DEFAULT_DATA_REPOSITORY.to_owned());
+            data::upload(&repo, &tag, &archive)?;
+            Ok(())
+        }
     }
 }
 
@@ -83,10 +233,14 @@ fn run_common(source: Option<PathBuf>, out: Option<PathBuf>) -> Result<()> {
     let source_dir = source.unwrap_or_else(|| {
         PathBuf::from("crates")
             .join("fefw-assets")
+            .join("catalog-source")
+    });
+    let out_dir = out.unwrap_or_else(|| {
+        PathBuf::from("crates")
+            .join("fefw-assets")
             .join("data")
             .join("common")
     });
-    let out_dir = out.unwrap_or_else(|| source_dir.clone());
     let mut report = ExtractionReport::default();
     let result = export::compile_common_catalog(&source_dir, &out_dir, &mut report);
     if let Err(error) = result.as_ref() {

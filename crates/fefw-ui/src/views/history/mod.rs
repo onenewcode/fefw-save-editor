@@ -22,12 +22,14 @@ pub use restore::history_restore_pane;
 pub fn history_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
+    search: Signal<String>,
+    sort_descending: Signal<bool>,
 ) -> impl IntoElement {
     let sub_mode = signal(HistorySubMode::List);
 
     dynamic(move || match sub_mode.get() {
         HistorySubMode::List | HistorySubMode::RecycleBin => {
-            history_list_pane(state, status_text, sub_mode).into_element()
+            history_list_pane(state, status_text, sub_mode, search, sort_descending).into_element()
         }
         HistorySubMode::Compare => history_compare_pane(state, sub_mode).into_element(),
         HistorySubMode::RestorePreview => {

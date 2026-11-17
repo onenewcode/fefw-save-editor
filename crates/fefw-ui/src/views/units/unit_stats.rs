@@ -77,6 +77,8 @@ pub fn render_unit_stats(
         signal(initial_stats[8]), // Cha
     ];
 
+    // Full names identify the field for assistive technology; the compact grid shows the
+    // short form so English labels never clip in a third-width cell.
     let stat_labels = state.with(|s| {
         [
             s.t("stats.hp"),
@@ -88,6 +90,19 @@ pub fn render_unit_stats(
             s.t("stats.def"),
             s.t("stats.res"),
             s.t("stats.cha"),
+        ]
+    });
+    let stat_short_labels = state.with(|s| {
+        [
+            s.t("stats.hp_short"),
+            s.t("stats.str_short"),
+            s.t("stats.mag_short"),
+            s.t("stats.dex_short"),
+            s.t("stats.spd_short"),
+            s.t("stats.lck_short"),
+            s.t("stats.def_short"),
+            s.t("stats.res_short"),
+            s.t("stats.cha_short"),
         ]
     });
     let number_labels = number_input_labels(state);
@@ -157,7 +172,7 @@ pub fn render_unit_stats(
                                 .items_center()
                                 .gap(px(4.0))
                                 .child(
-                                    text(full_name.clone())
+                                    text(stat_short_labels[stat_idx].clone())
                                         .flex_1()
                                         .min_w(px(0.0))
                                         .truncate()

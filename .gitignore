@@ -38,6 +38,12 @@ desktop.ini
 .claude/
 .codex/
 .grok/
+/docs/plan/
+
+# Generated game catalog data (published as a GitHub Release asset, fetched by tools/fetch_data.sh)
+crates/fefw-assets/data/
+crates/fefw-assets/fefw-assets-data.tar.zst
+crates/fefw-assets/fefw-assets-data.tar.zst.sha256
 
 # Temporary Saves & Snapshot Test Artifacts
 *.tmp

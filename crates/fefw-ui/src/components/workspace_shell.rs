@@ -6,6 +6,10 @@
 //! - Domain navigation in the page header instead of a permanent side column
 //! - Dynamic tab headers and tab pane routing
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use nsh_core::prelude::*;
 
 use crate::components::render_domain_nav;
@@ -22,9 +26,31 @@ pub struct WorkspaceShellProps {
     pub active_tab: Signal<Tab>,
     pub is_dirty: Signal<bool>,
     pub selected_unit: Signal<usize>,
+    pub roster_search: Signal<String>,
+    pub roster_sort: Signal<usize>,
+    /// The roster's scroll offset per file, so a return lands where the user left.
+    pub roster_scrolls: Signal<Rc<RefCell<HashMap<u64, f32>>>>,
+    pub convoy_query: Signal<String>,
+    pub convoy_category: Signal<usize>,
+    pub convoy_page: Signal<usize>,
+    pub convoy_page_size: Signal<usize>,
+    pub convoy_sort: Signal<usize>,
+    pub flags_query: Signal<String>,
+    pub flags_category: Signal<usize>,
+    pub flags_page: Signal<usize>,
+    pub flags_page_size: Signal<usize>,
+    pub flags_sort: Signal<usize>,
+    pub supports_query: Signal<String>,
+    pub supports_rank: Signal<usize>,
+    pub supports_page: Signal<usize>,
+    pub supports_page_size: Signal<usize>,
+    pub supports_sort: Signal<usize>,
     pub lang_signal: Signal<String>,
     pub file_revision: Signal<u64>,
     pub drafts_revision: Signal<u64>,
+    /// History's filter and order, kept at the app root so a tab switch restores them.
+    pub history_search: Signal<String>,
+    pub history_sort_descending: Signal<bool>,
 }
 
 pub fn render_workspace_shell(
@@ -37,9 +63,29 @@ pub fn render_workspace_shell(
         active_tab,
         is_dirty,
         selected_unit,
+        roster_search,
+        roster_sort,
+        roster_scrolls,
+        convoy_query,
+        convoy_category,
+        convoy_page,
+        convoy_page_size,
+        convoy_sort,
+        flags_query,
+        flags_category,
+        flags_page,
+        flags_page_size,
+        flags_sort,
+        supports_query,
+        supports_rank,
+        supports_page,
+        supports_page_size,
+        supports_sort,
         lang_signal,
         file_revision,
         drafts_revision,
+        history_search,
+        history_sort_descending,
     } = props;
 
     dynamic(move || {
@@ -80,7 +126,12 @@ pub fn render_workspace_shell(
                 .flex_1()
                 .p(px(20.0))
                 .bg(colors::BG_APP)
-                .child(history_pane(state, status_text))
+                .child(history_pane(
+                    state,
+                    status_text,
+                    history_search,
+                    history_sort_descending,
+                ))
                 .into_element(),
             ActiveView::Recovery => scroll()
                 .flex_1()
@@ -94,6 +145,24 @@ pub fn render_workspace_shell(
                 active_tab,
                 is_dirty,
                 selected_unit,
+                roster_search,
+                roster_sort,
+                roster_scrolls,
+                convoy_query,
+                convoy_category,
+                convoy_page,
+                convoy_page_size,
+                convoy_sort,
+                flags_query,
+                flags_category,
+                flags_page,
+                flags_page_size,
+                flags_sort,
+                supports_query,
+                supports_rank,
+                supports_page,
+                supports_page_size,
+                supports_sort,
                 lang_signal,
                 file_revision,
                 drafts_revision,
@@ -110,6 +179,24 @@ fn render_editor_workspace(
     active_tab: Signal<Tab>,
     is_dirty: Signal<bool>,
     selected_unit: Signal<usize>,
+    roster_search: Signal<String>,
+    roster_sort: Signal<usize>,
+    roster_scrolls: Signal<Rc<RefCell<HashMap<u64, f32>>>>,
+    convoy_query: Signal<String>,
+    convoy_category: Signal<usize>,
+    convoy_page: Signal<usize>,
+    convoy_page_size: Signal<usize>,
+    convoy_sort: Signal<usize>,
+    flags_query: Signal<String>,
+    flags_category: Signal<usize>,
+    flags_page: Signal<usize>,
+    flags_page_size: Signal<usize>,
+    flags_sort: Signal<usize>,
+    supports_query: Signal<String>,
+    supports_rank: Signal<usize>,
+    supports_page: Signal<usize>,
+    supports_page_size: Signal<usize>,
+    supports_sort: Signal<usize>,
     lang_signal: Signal<String>,
     file_revision: Signal<u64>,
     drafts_revision: Signal<u64>,
@@ -196,24 +283,55 @@ fn render_editor_workspace(
                             state,
                             status_text,
                             selected_unit,
+                            roster_search,
+                            roster_sort,
+                            roster_scrolls,
                             is_dirty,
                             drafts_revision,
                             compact,
                         )
                         .into_element(),
-                        Tab::Convoy => {
-                            convoy_pane(state, status_text, is_dirty, drafts_revision, compact)
-                                .into_element()
-                        }
+                        Tab::Convoy => convoy_pane(
+                            state,
+                            status_text,
+                            is_dirty,
+                            drafts_revision,
+                            compact,
+                            convoy_query,
+                            convoy_category,
+                            convoy_page,
+                            convoy_page_size,
+                            convoy_sort,
+                        )
+                        .into_element(),
                         Tab::Economy => scroll()
                             .flex_1()
                             .child(economy_pane(state, status_text, is_dirty))
                             .into_element(),
-                        Tab::Supports => {
-                            supports_pane(state, status_text, is_dirty, drafts_revision, compact)
-                                .into_element()
-                        }
-                        Tab::Flags => flags_pane(state, status_text, compact).into_element(),
+                        Tab::Supports => supports_pane(
+                            state,
+                            status_text,
+                            is_dirty,
+                            drafts_revision,
+                            compact,
+                            supports_query,
+                            supports_rank,
+                            supports_page,
+                            supports_page_size,
+                            supports_sort,
+                        )
+                        .into_element(),
+                        Tab::Flags => flags_pane(
+                            state,
+                            status_text,
+                            compact,
+                            flags_query,
+                            flags_category,
+                            flags_page,
+                            flags_page_size,
+                            flags_sort,
+                        )
+                        .into_element(),
                     }
                 })),
         )

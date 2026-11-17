@@ -235,7 +235,7 @@ pub fn files_list_pane(
                                                 switched_template_for_row.clone();
                                             ui_button(
                                                 button_open_studio,
-                                                ButtonVariant::Primary,
+                                                ButtonVariant::Secondary,
                                                 ButtonSize::Sm,
                                                 move || {
                                                     state.with(|s| s.switch_file(fid));

@@ -74,7 +74,9 @@ pub fn history_compare_pane(
                 }
             });
 
-            if let Some(err) = error_msg {
+            let Some(comp) = comparison else {
+                let err = error_msg
+                    .unwrap_or_else(|| state.with(|s| s.t("history.compare_no_selection")));
                 return card_panel(
                     state.with(|s| s.t("history.compare_unavailable")),
                     Some(state.with(|s| s.t("history.notice"))),
@@ -83,9 +85,7 @@ pub fn history_compare_pane(
                         .child(text(err).text_sm().text_color(colors::TEXT_MUTED)),
                 )
                 .into_element();
-            }
-
-            let comp = comparison.unwrap();
+            };
             let left_num = comp.left_version.display_number;
             let right_num = comp.right_version.display_number;
 

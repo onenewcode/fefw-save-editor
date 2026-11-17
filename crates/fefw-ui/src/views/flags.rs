@@ -18,7 +18,8 @@ use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
     BadgeVariant, ButtonSize, ButtonVariant, DataTableLabels, DataTableProps, TableColumnDef,
-    card_panel, category_filter_bar, search_input_box, ui_badge, ui_button, ui_data_table,
+    card_panel, category_filter_bar, search_input_box_with_change, ui_badge, ui_button,
+    ui_data_table,
 };
 
 /// Semantic category filter for flag enumeration.
@@ -183,16 +184,18 @@ fn filter_flags(
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn flags_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     compact: bool,
+    search_query: Signal<String>,
+    active_cat: Signal<usize>,
+    current_page: Signal<usize>,
+    page_size: Signal<usize>,
+    sort_mode: Signal<usize>,
 ) -> impl IntoElement {
     let flags_rev = signal(0usize);
-    let search_query = signal(state.with(|s| s.flag_search.clone()));
-    let active_cat = signal(0usize);
-    let current_page = signal(0usize);
-    let page_size = signal(50usize);
 
     // Category filter pills bar
     let cat_names = state.with(|s| {
@@ -206,6 +209,8 @@ pub fn flags_pane(
         ]
     });
     let cat_bar = category_filter_bar(&cat_names, active_cat, Some(current_page));
+    // The order control shows the current order the way the category bar shows the current filter.
+    let sort_names = state.with(|s| vec![s.t("flags.sort_hash"), s.t("flags.sort_value")]);
 
     let (
         title_text,
@@ -254,64 +259,65 @@ pub fn flags_pane(
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
-                    .child(search_input_box(search_ph, search_query))
-                    .child(cat_bar),
+                    .child(search_input_box_with_change(
+                        search_ph,
+                        search_query,
+                        move |_| current_page.set(0),
+                    ))
+                    .child(cat_bar)
+                    // Wide windows keep the order pills on the search row; narrow ones give them
+                    // their own row so they never land inside the wrapped category pills.
+                    .when(!compact, |row| {
+                        row.child(view().flex_none().child(category_filter_bar(
+                            &sort_names,
+                            sort_mode,
+                            Some(current_page),
+                        )))
+                    }),
             )
+            .when(compact, |panel| {
+                panel.child(
+                    view()
+                        .flex_row()
+                        .justify_end()
+                        .child(view().flex_none().child(category_filter_bar(
+                            &sort_names,
+                            sort_mode,
+                            Some(current_page),
+                        ))),
+                )
+            })
             .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        text(move || {
-                            let _ = flags_rev.get();
-                            state.with(|s| {
-                                if let Some(save) = &s.save_file {
-                                    let registry = save.flags();
-                                    let active = registry
-                                        .maps
-                                        .iter()
-                                        .flat_map(|m| &m.flags)
-                                        .filter(|f| f.value != 0)
-                                        .count();
-                                    let total =
-                                        registry.maps.iter().map(|m| m.flags.len()).sum::<usize>();
-                                    let inactive = total.saturating_sub(active);
-                                    format!(
-                                        "{} {active}  ·  {} {inactive}  ·  {} {total}",
-                                        s.t("flags.active_flags"),
-                                        s.t("flags.inactive_flags"),
-                                        s.t("flags.total_flags")
-                                    )
-                                } else {
-                                    String::new()
-                                }
-                            })
+                view().flex_row().items_center().justify_between().child(
+                    text(move || {
+                        let _ = flags_rev.get();
+                        state.with(|s| {
+                            if let Some(save) = &s.save_file {
+                                let registry = save.flags();
+                                let active = registry
+                                    .maps
+                                    .iter()
+                                    .flat_map(|m| &m.flags)
+                                    .filter(|f| f.value != 0)
+                                    .count();
+                                let total =
+                                    registry.maps.iter().map(|m| m.flags.len()).sum::<usize>();
+                                let inactive = total.saturating_sub(active);
+                                format!(
+                                    "{} {active}  ·  {} {inactive}  ·  {} {total}",
+                                    s.t("flags.active_flags"),
+                                    s.t("flags.inactive_flags"),
+                                    s.t("flags.total_flags")
+                                )
+                            } else {
+                                String::new()
+                            }
                         })
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(colors::TEXT_MUTED),
-                    )
-                    .child(ui_badge(
-                        move || {
-                            let _ = flags_rev.get();
-                            state.with(|s| {
-                                if let Some(save) = &s.save_file {
-                                    let count = save
-                                        .flags()
-                                        .maps
-                                        .iter()
-                                        .flat_map(|m| &m.flags)
-                                        .filter(|f| f.value != 0)
-                                        .count();
-                                    format!("{count} {}", s.t("flags.value_active"))
-                                } else {
-                                    format!("0 {}", s.t("flags.value_active"))
-                                }
-                            })
-                        },
-                        BadgeVariant::Success,
-                    )),
+                    })
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colors::TEXT_MUTED),
+                ),
             ),
     );
 
@@ -323,7 +329,19 @@ pub fn flags_pane(
         let cat_filter = FlagCategoryFilter::from_index(active_cat.get());
 
         let all_flags = extract_flags(state);
-        let filtered_flags = filter_flags(all_flags, &query_str, cat_filter);
+        let mut filtered_flags = filter_flags(all_flags, &query_str, cat_filter);
+        // Hash order is ascending by hash so the list is predictable regardless of how the maps
+        // happen to be laid out; value order puts every set flag first (a negative value is still
+        // "set"), then the largest value, then hash so equal values stay stable.
+        match sort_mode.get() {
+            0 => filtered_flags.sort_by_key(|flag| flag.hash),
+            _ => filtered_flags.sort_by(|a, b| {
+                (a.value == 0)
+                    .cmp(&(b.value == 0))
+                    .then_with(|| b.value.cmp(&a.value))
+                    .then_with(|| a.hash.cmp(&b.hash))
+            }),
+        }
 
         let (hash_width, name_width, category_width, value_width) = if compact {
             (90.0, 240.0, 90.0, 110.0)
@@ -387,13 +405,10 @@ pub fn flags_pane(
                     },
                 );
 
+                // Toggling is reversible, so it never carries the destructive color.
                 let toggle_btn = ui_button(
                     toggle_lbl_clone.clone(),
-                    if is_active {
-                        ButtonVariant::Danger
-                    } else {
-                        ButtonVariant::Primary
-                    },
+                    ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     move || {
                         let next_val = if is_active { 0 } else { 1 };

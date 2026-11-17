@@ -323,20 +323,17 @@ fn test_ui_managed_export_package() {
         WorkspaceCoordinator::export_version(&state, v1_id, export_dest, "Test Package").unwrap();
 
     assert!(pkg_root.exists());
-    assert!(pkg_root.join("files").is_dir());
-    assert!(pkg_root.join("manifest.json").is_file());
-    assert!(pkg_root.join("coverage.json").is_file());
-    assert!(pkg_root.join("export.json").is_file());
+    for metadata in ["manifest.json", "coverage.json", "export.json", "files"] {
+        assert!(
+            !pkg_root.join(metadata).exists(),
+            "clean export must not contain {metadata}"
+        );
+    }
 
-    // Verify files/ contains managed files but NOT root Global
-    assert!(pkg_root.join("files").join("Auto").is_file());
-    assert!(pkg_root.join("files").join("Chapter_1").is_file());
-    assert!(!pkg_root.join("files").join("Global").exists());
-
-    // Verify coverage.json documents Global exclusion
-    let coverage_content = fs::read_to_string(pkg_root.join("coverage.json")).unwrap();
-    assert!(coverage_content.contains("Global"));
-    assert!(coverage_content.contains("未包含根目录 Global"));
+    // Verify the package root holds managed native files but NOT root Global
+    assert!(pkg_root.join("Auto").is_file());
+    assert!(pkg_root.join("Chapter_1").is_file());
+    assert!(!pkg_root.join("Global").exists());
 }
 
 #[test]

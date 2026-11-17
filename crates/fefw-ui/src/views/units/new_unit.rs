@@ -9,12 +9,15 @@
 use std::rc::Rc;
 
 use fefw_assets::{JobChoice, UnitChoice};
-use nsh_base::{ButtonElement, button, dialog};
+use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::theme::colors;
-use crate::ui::{BadgeVariant, ButtonSize, ButtonVariant, text_input, ui_badge, ui_button};
+use crate::ui::{
+    BadgeVariant, ButtonSize, ButtonVariant, form_dialog, text_input_with_edit, ui_badge,
+    ui_button, ui_unfocusable_icon_button,
+};
 
 /// How many filtered rows the picker renders at once; the field says how to narrow the rest.
 const CHOICE_RESULT_LIMIT: usize = 120;
@@ -23,20 +26,29 @@ fn result_note(template: &str, shown: usize, matched: usize) -> Option<String> {
     (shown < matched).then(|| template.replace("{count}", &shown.to_string()))
 }
 
-fn choice_row(selected: bool, title: String, on_press: Rc<dyn Fn()>) -> ButtonElement {
+fn choice_row(
+    selected: bool,
+    highlighted: bool,
+    title: String,
+    on_press: Rc<dyn Fn()>,
+) -> impl IntoElement {
     let accessible = if selected {
         format!("{title} ✓")
     } else {
         title.clone()
     };
-    button()
+    view()
+        // Rows are pointer targets plus the arrow-key highlight, not individual Tab stops: the
+        // dialog's predictable focus order is search -> search -> Cancel -> Add.
+        .focusable(false)
+        .role(AccessibilityRole::Button)
         .w_full()
         .px(px(8.0))
         .py(px(5.0))
         .rounded_md()
         .border(px(1.0))
         .border_color(move || {
-            if selected {
+            if selected || highlighted {
                 colors::BORDER_DEFAULT
             } else {
                 colors::TRANSPARENT
@@ -45,13 +57,15 @@ fn choice_row(selected: bool, title: String, on_press: Rc<dyn Fn()>) -> ButtonEl
         .bg(move || {
             if selected {
                 colors::BG_BTN_SECONDARY
+            } else if highlighted {
+                colors::BG_BTN_GHOST_HOVER
             } else {
                 colors::TRANSPARENT
             }
         })
         .hover(|style| style.bg(colors::BG_BTN_GHOST_HOVER))
         .focus_visible(|style| style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
-        .accessibility_label(accessible)
+        .label(accessible)
         .on_press(move |_: &()| on_press())
         .child(
             view()
@@ -75,6 +89,65 @@ fn choice_row(selected: bool, title: String, on_press: Rc<dyn Fn()>) -> ButtonEl
         )
 }
 
+/// Rendered row height: 20pt line + 5pt vertical padding on each side + 1pt borders.
+const CHOICE_ROW_HEIGHT: f32 = 32.0;
+/// Gap between rows in both choice lists.
+const CHOICE_ROW_GAP: f32 = 2.0;
+/// Height of each choice list viewport.
+const CHOICE_VIEWPORT_HEIGHT: f32 = 240.0;
+/// Distance between two row tops, including the list gap.
+const CHOICE_ROW_PITCH: f32 = CHOICE_ROW_HEIGHT + CHOICE_ROW_GAP;
+
+fn filtered_characters(query: &str, choices: &[UnitChoice]) -> Vec<UnitChoice> {
+    let query = query.to_lowercase();
+    choices
+        .iter()
+        .filter(|choice| {
+            query.is_empty()
+                || choice.name.to_lowercase().contains(&query)
+                || choice.pid.to_lowercase().contains(&query)
+        })
+        .take(CHOICE_RESULT_LIMIT)
+        .cloned()
+        .collect()
+}
+
+fn filtered_classes(query: &str, choices: &[JobChoice]) -> Vec<JobChoice> {
+    let query = query.to_lowercase();
+    choices
+        .iter()
+        .filter(|choice| {
+            query.is_empty()
+                || choice.name.to_lowercase().contains(&query)
+                || choice.jid.to_lowercase().contains(&query)
+        })
+        .take(CHOICE_RESULT_LIMIT)
+        .cloned()
+        .collect()
+}
+
+/// Moves a highlighted index with wrap-around; the first Down picks index 0 and the first Up
+/// picks the last match.
+fn step_highlight(current: Option<usize>, len: usize, delta: i32) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    Some(match current {
+        Some(index) if delta > 0 => (index + 1) % len,
+        Some(index) => (index + len - 1) % len,
+        None if delta > 0 => 0,
+        None => len - 1,
+    })
+}
+
+fn scroll_offset(index: usize) -> f32 {
+    (index as f32 * CHOICE_ROW_PITCH - (CHOICE_VIEWPORT_HEIGHT - CHOICE_ROW_PITCH) / 2.0).max(0.0)
+}
+
+fn scroll_highlight(scroll_ref: &ElementRef, index: usize) {
+    scroll_ref.scroll_to_offset(px(scroll_offset(index)), true);
+}
+
 /// Renders the modal new-record dialog.
 pub fn new_unit_dialog(
     state: Stored<AppState>,
@@ -83,6 +156,7 @@ pub fn new_unit_dialog(
     is_open: Signal<bool>,
     selected_unit: Signal<usize>,
     roster_rev: Signal<usize>,
+    reveal_selected: Signal<Option<usize>>,
 ) -> impl IntoElement {
     let character_query = signal(String::new());
     let class_query = signal(String::new());
@@ -92,6 +166,28 @@ pub fn new_unit_dialog(
     let selected_class = signal(None::<u32>);
     let message = signal(None::<String>);
     let catalog_available = signal(true);
+    let character_highlight = signal(None::<usize>);
+    let class_highlight = signal(None::<usize>);
+    let character_scroll_ref = element_ref();
+    let class_scroll_ref = element_ref();
+    let character_search_ref = element_ref();
+    let class_search_ref = element_ref();
+    // Which control owns the keyboard: 0 = character search, 1 = class search, 2 = class just
+    // chosen, 3 = Cancel, 4 = Add. Search `on_focus` sets 0/1; Tab tracking moves
+    // 0 -> 1 -> 3 -> 4 and wraps 4 -> 0. The header close is not a Tab stop. Arrows only act
+    // on the searches, and Return at 3/4 is left to the focused button.
+    let active_choice_list = signal(0usize);
+    // True only between choosing a class and the next navigation/editing key: Return then
+    // confirms; any arrow, Tab, caret movement or edit disarms it.
+    let confirm_armed = signal(false);
+    effect(move || {
+        character_query.get();
+        character_highlight.set(None);
+    });
+    effect(move || {
+        class_query.get();
+        class_highlight.set(None);
+    });
 
     let (
         title,
@@ -133,6 +229,10 @@ pub fn new_unit_dialog(
         Rc::new(move || {
             character_query.set(String::new());
             class_query.set(String::new());
+            character_highlight.set(None);
+            class_highlight.set(None);
+            active_choice_list.set(0);
+            confirm_armed.set(false);
             message.set(None);
             let template_class = state.with(|s| {
                 s.save_file
@@ -183,10 +283,16 @@ pub fn new_unit_dialog(
 
     let select_character = Rc::new(move |hash: u32| {
         selected_character.set(Some(hash));
+        character_highlight.set(None);
+        active_choice_list.set(0);
+        confirm_armed.set(false);
         message.set(None);
     });
     let select_class = Rc::new(move |hash: u32| {
         selected_class.set(Some(hash));
+        class_highlight.set(None);
+        active_choice_list.set(1);
+        confirm_armed.set(false);
         message.set(None);
     });
 
@@ -233,6 +339,7 @@ pub fn new_unit_dialog(
                         .with(|s| s.t("units.new_unit_created_named"))
                         .replace("{name}", &character_name);
                     selected_unit.set(selected_index);
+                    reveal_selected.set(Some(selected_index));
                     is_dirty.set(dirty);
                     roster_rev.update(|revision| *revision = revision.wrapping_add(1));
                     status_text.set(Some((success_message, false)));
@@ -256,13 +363,159 @@ pub fn new_unit_dialog(
         }) as Rc<dyn Fn()>
     };
 
+    // Keyboard path for both lists: 0 = character search, 1 = class search, 2 = class just
+    // chosen and Return may confirm, 3 = Cancel focused, 4 = Add focused. Down/Up wrap the
+    // highlight only while a search owns focus; Return chooses a highlighted row in the
+    // searches and passes through to the focused button at 3/4.
+    {
+        let select_character = select_character.clone();
+        let select_class = select_class.clone();
+        let create = create.clone();
+        let step_list = move |delta: i32| {
+            if !is_open.get() {
+                return;
+            }
+            confirm_armed.set(false);
+            if active_choice_list.get() == 2 {
+                // Keep the chosen class visible; arrows resume browsing the class list.
+                active_choice_list.set(1);
+            }
+            if active_choice_list.get() == 0 {
+                let len =
+                    filtered_characters(&character_query.get(), &character_choices.get()).len();
+                let next = step_highlight(character_highlight.get(), len, delta);
+                character_highlight.set(next);
+                if let Some(index) = next {
+                    scroll_highlight(&character_scroll_ref, index);
+                }
+            } else if active_choice_list.get() == 1 {
+                let len = filtered_classes(&class_query.get(), &class_choices.get()).len();
+                let next = step_highlight(class_highlight.get(), len, delta);
+                class_highlight.set(next);
+                if let Some(index) = next {
+                    scroll_highlight(&class_scroll_ref, index);
+                }
+            }
+        };
+        let step_down = step_list;
+        let step_up = step_list;
+        on_key_with(
+            "down",
+            KeyOptions {
+                when: When::Always,
+                pass_through: true,
+                ..KeyOptions::default()
+            },
+            move |_| step_down(1),
+        );
+        on_key_with(
+            "up",
+            KeyOptions {
+                when: When::Always,
+                pass_through: true,
+                ..KeyOptions::default()
+            },
+            move |_| step_up(-1),
+        );
+        // Rows are not Tab stops, so Tab from the class search lands on Cancel and the next
+        // Tab lands on Add. Track those stops to keep arrows off buttons and to disarm the
+        // one-key confirm; Return itself is handled by whichever button has focus.
+        for (keys, forward) in [("tab", true), ("shift+tab", false)] {
+            on_key_with(
+                keys,
+                KeyOptions {
+                    when: When::Always,
+                    pass_through: true,
+                    ..KeyOptions::default()
+                },
+                move |_| {
+                    if !is_open.get() {
+                        return;
+                    }
+                    confirm_armed.set(false);
+                    let next = match (forward, active_choice_list.get()) {
+                        (true, 0) => 1,
+                        (true, 1 | 2) => 3,
+                        (true, 3) => 4,
+                        (true, 4) => 0,
+                        (false, 0) => 4,
+                        (false, 1 | 2) => 0,
+                        (false, 3) => 1,
+                        (false, 4) => 3,
+                        _ => 0,
+                    };
+                    active_choice_list.set(next);
+                },
+            );
+        }
+        for keys in ["left", "right", "home", "end", "pageup", "pagedown"] {
+            on_key_with(
+                keys,
+                KeyOptions {
+                    when: When::Always,
+                    pass_through: true,
+                    ..KeyOptions::default()
+                },
+                move |_| {
+                    if is_open.get() {
+                        confirm_armed.set(false);
+                    }
+                },
+            );
+        }
+        on_key_with(
+            "return",
+            KeyOptions {
+                when: When::Always,
+                pass_through: true,
+                ..KeyOptions::default()
+            },
+            move |_| {
+                if !is_open.get() {
+                    return;
+                }
+                if active_choice_list.get() == 2 {
+                    if confirm_armed.get() {
+                        confirm_armed.set(false);
+                        create();
+                    }
+                    return;
+                }
+                if active_choice_list.get() >= 3 {
+                    return;
+                }
+                if active_choice_list.get() == 0 {
+                    let Some(index) = character_highlight.get() else {
+                        return;
+                    };
+                    let choices =
+                        filtered_characters(&character_query.get(), &character_choices.get());
+                    if let Some(choice) = choices.get(index) {
+                        select_character(choice.hash);
+                        active_choice_list.set(1);
+                        class_search_ref.focus();
+                    }
+                } else if active_choice_list.get() == 1 {
+                    let Some(index) = class_highlight.get() else {
+                        return;
+                    };
+                    let choices = filtered_classes(&class_query.get(), &class_choices.get());
+                    if let Some(choice) = choices.get(index) {
+                        select_class(choice.hash);
+                        active_choice_list.set(2);
+                        confirm_armed.set(true);
+                    }
+                }
+            },
+        );
+    }
+
     when(move || is_open.get(), {
         let reset = reset.clone();
         let close = close.clone();
         let create = create.clone();
         move || {
-            let search_ref = element_ref();
-            let search_ref_open = search_ref;
+            let search_ref_open = character_search_ref;
             let close_open = close.clone();
             let close_header = close.clone();
             let close_footer = close.clone();
@@ -276,20 +529,19 @@ pub fn new_unit_dialog(
                 let unavailable = unavailable.clone();
                 let limit_note = limit_note.clone();
                 dynamic(move || {
-                    let query = character_query.get().to_lowercase();
+                    let query = character_query.get();
                     let choices = character_choices.get();
                     let choices_empty = choices.is_empty();
-                    let matched: Vec<UnitChoice> = choices
-                        .into_iter()
+                    let total = choices
+                        .iter()
                         .filter(|choice| {
+                            let query = query.to_lowercase();
                             query.is_empty()
                                 || choice.name.to_lowercase().contains(&query)
                                 || choice.pid.to_lowercase().contains(&query)
                         })
-                        .collect();
-                    let total = matched.len();
-                    let filtered: Vec<UnitChoice> =
-                        matched.into_iter().take(CHOICE_RESULT_LIMIT).collect();
+                        .count();
+                    let filtered = filtered_characters(&query, &choices);
                     let shown = filtered.len();
                     let mut list = view().flex_col().w_full().gap(px(2.0));
                     if filtered.is_empty() {
@@ -302,14 +554,16 @@ pub fn new_unit_dialog(
                         };
                         list = list.child(text(note).text_xs().text_color(colors::TEXT_MUTED));
                     }
-                    for choice in filtered {
+                    for (index, choice) in filtered.into_iter().enumerate() {
                         let hash = choice.hash;
                         let select = select_character.clone();
                         list = list.child(dynamic(move || {
                             let is_selected = selected_character.get() == Some(hash);
+                            let is_highlighted = character_highlight.get() == Some(index);
                             let select = select.clone();
                             choice_row(
                                 is_selected,
+                                is_highlighted,
                                 choice.name.clone(),
                                 Rc::new(move || select(hash)),
                             )
@@ -320,7 +574,13 @@ pub fn new_unit_dialog(
                         .flex_col()
                         .w_full()
                         .gap(px(4.0))
-                        .child(scroll().max_h(px(240.0)).flex_col().child(list))
+                        .child(
+                            scroll()
+                                .element_ref(&character_scroll_ref)
+                                .max_h(px(CHOICE_VIEWPORT_HEIGHT))
+                                .flex_col()
+                                .child(list),
+                        )
                         .child(match note {
                             Some(note) => text(note).text_xs().text_color(colors::TEXT_MUTED),
                             None => text("").text_xs(),
@@ -333,19 +593,18 @@ pub fn new_unit_dialog(
                 let no_matches = no_matches.clone();
                 let limit_note = limit_note.clone();
                 dynamic(move || {
-                    let query = class_query.get().to_lowercase();
+                    let query = class_query.get();
                     let choices = class_choices.get();
-                    let matched: Vec<JobChoice> = choices
-                        .into_iter()
+                    let total = choices
+                        .iter()
                         .filter(|choice| {
+                            let query = query.to_lowercase();
                             query.is_empty()
                                 || choice.name.to_lowercase().contains(&query)
                                 || choice.jid.to_lowercase().contains(&query)
                         })
-                        .collect();
-                    let total = matched.len();
-                    let filtered: Vec<JobChoice> =
-                        matched.into_iter().take(CHOICE_RESULT_LIMIT).collect();
+                        .count();
+                    let filtered = filtered_classes(&query, &choices);
                     let shown = filtered.len();
                     let mut list = view().flex_col().w_full().gap(px(2.0));
                     if filtered.is_empty() {
@@ -355,14 +614,16 @@ pub fn new_unit_dialog(
                                 .text_color(colors::TEXT_MUTED),
                         );
                     }
-                    for choice in filtered {
+                    for (index, choice) in filtered.into_iter().enumerate() {
                         let hash = choice.hash;
                         let select = select_class.clone();
                         list = list.child(dynamic(move || {
                             let is_selected = selected_class.get() == Some(hash);
+                            let is_highlighted = class_highlight.get() == Some(index);
                             let select = select.clone();
                             choice_row(
                                 is_selected,
+                                is_highlighted,
                                 choice.name.clone(),
                                 Rc::new(move || select(hash)),
                             )
@@ -373,7 +634,13 @@ pub fn new_unit_dialog(
                         .flex_col()
                         .w_full()
                         .gap(px(4.0))
-                        .child(scroll().max_h(px(240.0)).flex_col().child(list))
+                        .child(
+                            scroll()
+                                .element_ref(&class_scroll_ref)
+                                .max_h(px(CHOICE_VIEWPORT_HEIGHT))
+                                .flex_col()
+                                .child(list),
+                        )
                         .child(match note {
                             Some(note) => text(note).text_xs().text_color(colors::TEXT_MUTED),
                             None => text("").text_xs(),
@@ -381,22 +648,27 @@ pub fn new_unit_dialog(
                 })
             };
 
-            dialog()
-                .label(title.clone())
-                .close_on_escape(true)
-                .close_on_backdrop_press(false)
-                .close_on_swipe(false)
-                .on_cancel(move |_: &()| close_open())
+            // The app-level Escape hook handles numeric drafts and consumes the key, so the
+            // dialog binds its own newer Escape to close itself.
+            let escape_close = close_open.clone();
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: When::Always,
+                    pass_through: false,
+                    ..KeyOptions::default()
+                },
+                move |_| escape_close(),
+            );
+            // Escape is handled by the binding above so exactly one path dismisses the
+            // dialog; the native default would run a second close.
+            form_dialog(title.clone(), move || close_open())
                 .on_open(move |_: &()| {
                     reset_for_open();
+                    active_choice_list.set(0);
+                    confirm_armed.set(false);
                     search_ref_open.focus();
                 })
-                .flex_1()
-                .bg(colors::BACKDROP.opacity(0.65))
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .p(px(16.0))
                 .child(
                     view()
                         .flex_col()
@@ -437,15 +709,10 @@ pub fn new_unit_dialog(
                                                 .truncate(),
                                         ),
                                 )
-                                .child(
-                                    ui_button(
-                                        "✕",
-                                        ButtonVariant::Ghost,
-                                        ButtonSize::Sm,
-                                        move || close_header(),
-                                    )
-                                    .accessibility_label(dismiss_label.clone()),
-                                ),
+                                .child(ui_unfocusable_icon_button(
+                                    dismiss_label.clone(),
+                                    move || close_header(),
+                                )),
                         )
                         .child(
                             view()
@@ -512,12 +779,20 @@ pub fn new_unit_dialog(
                                                 )),
                                         )
                                         .child(
-                                            text_input(
+                                            text_input_with_edit(
                                                 character_label.clone(),
                                                 character_placeholder.clone(),
                                                 character_query,
+                                                move |_| {
+                                                    active_choice_list.set(0);
+                                                    confirm_armed.set(false);
+                                                },
                                             )
-                                            .element_ref(&search_ref),
+                                            .on_focus(move |_: &()| {
+                                                active_choice_list.set(0);
+                                                confirm_armed.set(false);
+                                            })
+                                            .element_ref(&character_search_ref),
                                         )
                                         .child(character_list),
                                 )
@@ -579,11 +854,22 @@ pub fn new_unit_dialog(
                                                     BadgeVariant::Default,
                                                 )),
                                         )
-                                        .child(text_input(
-                                            class_label.clone(),
-                                            class_placeholder.clone(),
-                                            class_query,
-                                        ))
+                                        .child(
+                                            text_input_with_edit(
+                                                class_label.clone(),
+                                                class_placeholder.clone(),
+                                                class_query,
+                                                move |_| {
+                                                    active_choice_list.set(1);
+                                                    confirm_armed.set(false);
+                                                },
+                                            )
+                                            .on_focus(move |_: &()| {
+                                                active_choice_list.set(1);
+                                                confirm_armed.set(false);
+                                            })
+                                            .element_ref(&class_search_ref),
+                                        )
                                         .child(class_list),
                                 ),
                         )
@@ -632,4 +918,32 @@ pub fn new_unit_dialog(
                 )
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scroll_offset_keeps_every_highlighted_row_inside_the_viewport() {
+        for index in 0..=CHOICE_RESULT_LIMIT {
+            let top = index as f32 * CHOICE_ROW_PITCH;
+            let bottom = top + CHOICE_ROW_HEIGHT;
+            let offset = scroll_offset(index);
+            assert!(
+                offset <= top && bottom <= offset + CHOICE_VIEWPORT_HEIGHT,
+                "row {index} [{top}..{bottom}] is outside offset {offset}..{}",
+                offset + CHOICE_VIEWPORT_HEIGHT
+            );
+        }
+    }
+
+    #[test]
+    fn step_highlight_wraps_both_ways() {
+        assert_eq!(step_highlight(None, 3, 1), Some(0));
+        assert_eq!(step_highlight(None, 3, -1), Some(2));
+        assert_eq!(step_highlight(Some(2), 3, 1), Some(0));
+        assert_eq!(step_highlight(Some(0), 3, -1), Some(2));
+        assert_eq!(step_highlight(Some(0), 0, 1), None);
+    }
 }

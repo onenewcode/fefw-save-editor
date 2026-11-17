@@ -21,7 +21,7 @@ FEFW Save Editor 用于读取、分析和编辑 Switch 平台及 Eden、Ryujinx�
 - **批量与检索**：跨存档同步货币/设置/运输队/单位，Nucleo 模糊搜索约 5 万个 Flag 及
   角色、道具字典。
 - **工作区历史**：动态读取受管理文件，排除根目录 `Global` 内容；支持按范围放弃、
-  SQLite/SHA-256 版本、保存与恢复日志、受管理导出包。保存逐个替换文件，完整交互与故障路径仍在验收中。
+  纯 Rust redb 版本目录与 SHA-256 内容寻址、保存与恢复日志、干净的原生存档导出包。保存逐个替换文件，完整交互与故障路径仍在验收中。
 - **多语言数据**：运行时发现 `locales/` 语言包并按需加载；新增 YAML/JSON 语言包
   并重启即可生效，无需重新编译；实体字典仍按语言分区。
 
@@ -32,9 +32,17 @@ FEFW Save Editor 用于读取、分析和编辑 Switch 平台及 Eden、Ryujinx�
 | `crates/fefw-core` | 领域聚合、应用命令、二进制引擎与内嵌字典 |
 | `crates/fefw-ui` | Longbridge NSH 桌面应用 |
 | `crates/fefw-cli` | `fefw-editor` 命令行检查与修复工具 |
-| `crates/fefw-extractor` | RomFS/MSBT → YAML 资产提取器 |
+| `crates/fefw-extractor` | RomFS/MSBT 资产提取器与目录数据发布工具（`pack`/`fetch`/`upload`） |
 
 ## 运行
+
+生成的游戏目录数据（`crates/fefw-assets/data/`）不纳入 Git，作为 GitHub Release 资产
+`fefw-assets-data.tar.zst` 发布；缺少该目录时 `crates/fefw-assets/build.rs` 会让构建直接失败。
+每个检出先拉取一次：
+
+```bash
+tools/fetch_data.sh
+```
 
 在仓库根目录执行：
 
@@ -59,6 +67,7 @@ cargo test --workspace
 
 ## 文档
 
+- [设计系统](DESIGN.md) — 主题令牌、组件层、交互状态与动效清单
 - [架构文档](docs/architecture/ARCHITECTURE.md)
 - [存储格式规范](docs/architecture/save-format.md)
 - [CLI 适配器与命令](docs/architecture/cli.md)

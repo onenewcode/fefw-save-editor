@@ -5,7 +5,10 @@
 //! - Responsive Main Workspace: Sidebar + Scrollable Domain Pane + Sliding Diff Drawer
 //! - Proper Bottom Status Strip anchored to window bottom
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
@@ -16,6 +19,79 @@ use crate::components::{
 };
 use crate::state::{ActiveView, AppState, Tab};
 use crate::theme::colors;
+/// Search/category/page position for a paginated domain table, retained per file.
+#[derive(Clone)]
+struct TableViewState {
+    query: String,
+    category: usize,
+    page: usize,
+    page_size: usize,
+    /// The table's own ordering (slot/archive order, or name A–Z).
+    sort: usize,
+}
+
+impl Default for TableViewState {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            category: 0,
+            page: 0,
+            page_size: 50,
+            sort: 0,
+        }
+    }
+}
+
+type PerFileTableStates = HashMap<u64, TableViewState>;
+
+/// Restores a table's query/category/page when the active file changes: the departing file's
+/// values are written back and the arriving file's values (or defaults) are applied. While the
+/// file is unchanged the map tracks edits, so a tab remount sees the latest position.
+#[allow(clippy::too_many_arguments)]
+fn restore_table_view(
+    state: Stored<AppState>,
+    file_revision: Signal<u64>,
+    states: Rc<RefCell<PerFileTableStates>>,
+    tracked: Signal<Option<u64>>,
+    query: Signal<String>,
+    category: Signal<usize>,
+    page: Signal<usize>,
+    page_size: Signal<usize>,
+    sort: Signal<usize>,
+) {
+    let states_for_effect = Rc::clone(&states);
+    effect(move || {
+        let _ = file_revision.get();
+        let current = state.with(|s| s.current_file_id.map(|id| id.0));
+        let last = tracked.get();
+        let view = TableViewState {
+            query: query.get(),
+            category: category.get(),
+            page: page.get(),
+            page_size: page_size.get(),
+            sort: sort.get(),
+        };
+        if last == current {
+            if let Some(id) = current {
+                states_for_effect.borrow_mut().insert(id, view);
+            }
+            return;
+        }
+        if let Some(id) = last {
+            states_for_effect.borrow_mut().insert(id, view);
+        }
+        let restored = current
+            .and_then(|id| states_for_effect.borrow().get(&id).cloned())
+            .unwrap_or_default();
+        query.set(restored.query);
+        category.set(restored.category);
+        page.set(restored.page);
+        page_size.set(restored.page_size.max(1));
+        sort.set(restored.sort);
+        tracked.set(current);
+    });
+}
+
 use crate::ui::{
     ConfirmDialogProps, DialogVariant, DirectoryDialogProps, begin_numeric_cancel_generation,
     cancel_focused_numeric_draft, confirm_dialog, directory_dialog, end_numeric_cancel_generation,
@@ -53,6 +129,52 @@ pub fn FefwSaveEditorApp(
     let active_tab = signal(Tab::Units);
     let status_text = signal(initial_status);
     let selected_unit = signal(0usize);
+    let file_revision = signal(0u64);
+    let drafts_revision = signal(0u64);
+    // Page-owned query state lives at the app root so switching tabs and returning restores
+    // the roster's search instead of silently resetting it. Queries are kept per file, so
+    // switching files does not leak a filter into a different roster.
+    let roster_search = signal(String::new());
+    let roster_queries: Rc<RefCell<HashMap<u64, String>>> = Rc::new(RefCell::new(HashMap::new()));
+    let roster_query_file = signal(None::<u64>);
+    let roster_queries_for_effect = Rc::clone(&roster_queries);
+    // Roster ordering (roster order / localized name) is page state as well.
+    let roster_sort = signal(0usize);
+    let roster_sorts: Rc<RefCell<HashMap<u64, usize>>> = Rc::new(RefCell::new(HashMap::new()));
+    let roster_sorts_for_effect = Rc::clone(&roster_sorts);
+    let roster_sort_file = signal(None::<u64>);
+    // The roster's exact scroll offset is page state as well: returning to a page must land where
+    // the user left it, not merely keep the inspected row somewhere in view. The roster writes
+    // this map directly on scroll, so a remounted pane reads the right value without depending on
+    // an effect having run first.
+    let roster_scrolls: Signal<Rc<RefCell<HashMap<u64, f32>>>> =
+        signal(Rc::new(RefCell::new(HashMap::new())));
+    // Convoy and flag tables keep their search/category/page per file too.
+    let convoy_query = signal(String::new());
+    let convoy_category = signal(0usize);
+    let convoy_page = signal(0usize);
+    let convoy_page_size = signal(50usize);
+    let convoy_sort = signal(0usize);
+    let convoy_states: Rc<RefCell<PerFileTableStates>> = Rc::new(RefCell::new(HashMap::new()));
+    let convoy_tracked = signal(None::<u64>);
+    let flags_query = signal(String::new());
+    let flags_category = signal(0usize);
+    let flags_page = signal(0usize);
+    let flags_page_size = signal(50usize);
+    let flags_sort = signal(0usize);
+    let flags_states: Rc<RefCell<PerFileTableStates>> = Rc::new(RefCell::new(HashMap::new()));
+    let flags_tracked = signal(None::<u64>);
+    let supports_query = signal(String::new());
+    let supports_rank = signal(0usize);
+    let supports_page = signal(0usize);
+    let supports_page_size = signal(50usize);
+    let supports_sort = signal(0usize);
+    let supports_states: Rc<RefCell<PerFileTableStates>> = Rc::new(RefCell::new(HashMap::new()));
+    let supports_tracked = signal(None::<u64>);
+    // History's filter and order live at the app root so leaving the page and returning restores
+    // them instead of silently resetting the list to an unfiltered newest-first catalog.
+    let history_search = signal(String::new());
+    let history_sort_descending = signal(true);
     let lang_signal = signal(state.with(|s| s.current_language.clone()));
     let theme_signal = signal(state.with(|s| s.theme_mode));
     let settings_open = signal(false);
@@ -66,8 +188,80 @@ pub fn FefwSaveEditorApp(
             .unwrap_or_default()
     }));
     let folder_dialog_error = signal(None::<String>);
-    let file_revision = signal(0u64);
-    let drafts_revision = signal(0u64);
+    effect(move || {
+        let _ = file_revision.get();
+        let current = state.with(|s| s.current_file_id.map(|id| id.0));
+        let last = roster_query_file.get();
+        if last == current {
+            return;
+        }
+        if let Some(id) = last {
+            roster_queries_for_effect
+                .borrow_mut()
+                .insert(id, roster_search.get());
+        }
+        let restored = current
+            .and_then(|id| roster_queries_for_effect.borrow().get(&id).cloned())
+            .unwrap_or_default();
+        roster_search.set(restored);
+        roster_query_file.set(current);
+    });
+    effect(move || {
+        let _ = file_revision.get();
+        let current = state.with(|s| s.current_file_id.map(|id| id.0));
+        let last = roster_sort_file.get();
+        if last == current {
+            if let Some(id) = current {
+                roster_sorts_for_effect
+                    .borrow_mut()
+                    .insert(id, roster_sort.get());
+            }
+            return;
+        }
+        if let Some(id) = last {
+            roster_sorts_for_effect
+                .borrow_mut()
+                .insert(id, roster_sort.get());
+        }
+        let restored = current
+            .and_then(|id| roster_sorts_for_effect.borrow().get(&id).copied())
+            .unwrap_or_default();
+        roster_sort.set(restored);
+        roster_sort_file.set(current);
+    });
+    restore_table_view(
+        state,
+        file_revision,
+        Rc::clone(&convoy_states),
+        convoy_tracked,
+        convoy_query,
+        convoy_category,
+        convoy_page,
+        convoy_page_size,
+        convoy_sort,
+    );
+    restore_table_view(
+        state,
+        file_revision,
+        Rc::clone(&flags_states),
+        flags_tracked,
+        flags_query,
+        flags_category,
+        flags_page,
+        flags_page_size,
+        flags_sort,
+    );
+    restore_table_view(
+        state,
+        file_revision,
+        Rc::clone(&supports_states),
+        supports_tracked,
+        supports_query,
+        supports_rank,
+        supports_page,
+        supports_page_size,
+        supports_sort,
+    );
     let open_folder_after_close = signal(false);
     effect(move || set_color_scheme(theme_signal.get().into()));
     // One app-level Escape hook cancels the focused numeric field's draft; each field registers
@@ -115,6 +309,21 @@ pub fn FefwSaveEditorApp(
         }
         folder_dialog_error.set(None);
         folder_dialog_open.set(false);
+        roster_queries.borrow_mut().clear();
+        roster_query_file.set(None);
+        roster_sorts.borrow_mut().clear();
+        roster_sort_file.set(None);
+        roster_scrolls.get_untracked().borrow_mut().clear();
+        convoy_states.borrow_mut().clear();
+        convoy_tracked.set(None);
+        flags_states.borrow_mut().clear();
+        flags_tracked.set(None);
+        supports_states.borrow_mut().clear();
+        supports_tracked.set(None);
+        // The history catalog belongs to the folder, not to a file: a different folder has a
+        // different set of versions, so its filter and order start from the defaults.
+        history_search.set(String::new());
+        history_sort_descending.set(true);
         has_save.set(true);
         is_dirty.set(dirty);
         active_tab.set(Tab::Units);
@@ -173,9 +382,29 @@ pub fn FefwSaveEditorApp(
                         active_tab,
                         is_dirty,
                         selected_unit,
+                        roster_search,
+                        roster_sort,
+                        roster_scrolls,
+                        convoy_query,
+                        convoy_category,
+                        convoy_page,
+                        convoy_page_size,
+                        convoy_sort,
+                        flags_query,
+                        flags_category,
+                        flags_page,
+                        flags_page_size,
+                        flags_sort,
+                        supports_query,
+                        supports_rank,
+                        supports_page,
+                        supports_page_size,
+                        supports_sort,
                         lang_signal,
                         file_revision,
                         drafts_revision,
+                        history_search,
+                        history_sort_descending,
                     },
                 )
             },
@@ -187,6 +416,7 @@ pub fn FefwSaveEditorApp(
             lang_signal,
             file_revision,
             state,
+            active_view,
         ))
         // 4. Modals & Overlays
         .child(render_settings_dialog(

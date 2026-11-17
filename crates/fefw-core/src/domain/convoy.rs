@@ -15,7 +15,7 @@ pub const CONVOY_CAPACITY: usize = 1329;
 const CONVOY_CAPACITY_U16: u16 = 1329;
 
 /// A single storage slot in the convoy warehouse.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ConvoySlot {
     pub qty: u16,
     pub item: Option<CarriedItem>,
@@ -23,7 +23,7 @@ pub struct ConvoySlot {
 
 impl ConvoySlot {
     pub fn empty() -> Self {
-        Self { qty: 0, item: None }
+        Self::default()
     }
 
     pub fn new(qty: u16, item: CarriedItem) -> Self {
@@ -332,5 +332,6 @@ mod tests {
         assert_eq!(withdrawn.qty, 5);
         assert!(convoy.slots[0].is_empty());
         assert_eq!(ConvoySlot::empty().serialize(), vec![0, 0]);
+        assert_eq!(ConvoySlot::default(), ConvoySlot::empty());
     }
 }

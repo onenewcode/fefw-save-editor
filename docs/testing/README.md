@@ -27,9 +27,45 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
 
+### Manual fixture for screen review
+
+The automated suites build their fixture in a temporary directory. To review the running app
+screen by screen, export the same fixture and point an isolated app directory at it:
+
+```bash
+FEFW_EXPORT_UI_FIXTURE=/tmp/fefw-ui-fixture \
+  cargo test -p fefw-ui --test ui_fixture_export
+```
+
+`docs/testing/ui-review.md` records the screen-by-screen review performed with that fixture,
+including the environment limits (the Linux/X11 verifier cannot run on macOS) and the
+findings that are still open.
+
+### Real-save UI smoke
+
+A host save can exercise the production UI without changing the default test fixture:
+
+```bash
+FEFW_REAL_SAVE_DIR="$HOME/Downloads/000" \
+  cargo test -p fefw-ui --test headless_editor_workflows \
+  real_save_roster_flow_smoke -- --ignored --nocapture
+```
+
+The test copies only the `Auto` file into an isolated temporary workspace, loads it through
+the production app, reads and logs the real roster count (asserting it is non-zero), asserts row selection, exercises
+Down/PageUp/PageDown over real records, opens/closes the read-only Advanced Info layer,
+opens and cancels the creation dialog, then selects the first record again, sets Level to
+42, saves, waits for version #2, re-reads the copied save to assert the stored level; it
+then multi-selects the next two records, batch-sets Level 43, saves version #3, re-reads
+42/43/43, and compares the source bytes before/after. The source save is never written. It is `#[ignore]`d by default; when the directory or `Auto` file is
+absent it prints a skip and returns. This is a Rust/headless workflow check, not a native
+screenshot, appearance, input-method (IME), or screen-reader check.
+
 UI probe runs are optional and independent of these checks. Native screenshots validate
-appearance only for their actual binary, content, theme, and window size. Rust tests do
-not verify layout, and mock screenshots do not verify the production renderer.
+appearance only for their actual binary, content, theme, and window size. Rust headless
+tests assert layout geometry directly where a test measures it (for example the
+multi-select chrome text bounds), but they do not verify the production renderer's appearance;
+mock screenshots do not verify the production renderer either.
 
 ## 2. Existing presentation probe model
 
@@ -97,7 +133,8 @@ marker mismatches, observed unexpected process exits, and forced cleanup kills f
 the run. Missing native prerequisites or a scene with no observable markers remain
 `not_verified`. There is no mock mode or synthetic-capture fallback in this runner.
 
-The eleven default scenes attempt welcome, studio, files, pending changes, history,
+The eleven default scenes attempt welcome, units studio (`units_studio`),
+files registry (`files_registry`), pending changes, history catalog (`history_catalog`),
 recovery, convoy, economy, supports, flags, and settings navigation. A custom JSON
 plan selects its own markers and coordinate/key/text actions. Their successful markers
 prove only that those fragments were observed. They do not prove domain edits,

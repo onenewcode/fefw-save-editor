@@ -119,14 +119,15 @@ pub fn render_unit_masteries(
                             });
                             let draft_field = format!("unit.mastery.{entry_idx}");
 
+                            // Two lines: the category name keeps its own line so it never
+                            // competes with the rank badge, stepper, and MAX action for width.
                             view()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
+                                .flex_col()
+                                .items_stretch()
                                 .min_w(px(0.0))
-                                .gap(px(6.0))
+                                .gap(px(4.0))
                                 .px(px(5.0))
-                                .py(px(2.0))
+                                .py(px(3.0))
                                 .rounded_md()
                                 .bg(colors::BG_CARD_SUBTLE)
                                 .border(px(1.0))
@@ -134,10 +135,9 @@ pub fn render_unit_masteries(
                                 .child(
                                     view()
                                         .flex_row()
-                                        .flex_1()
-                                        .min_w(px(0.0))
                                         .items_center()
-                                        .gap(px(4.0))
+                                        .justify_between()
+                                        .gap(px(6.0))
                                         .child(
                                             text(name.clone())
                                                 .flex_1()
@@ -149,13 +149,14 @@ pub fn render_unit_masteries(
                                         )
                                         .child(ui_badge(
                                             move || mastery_rank(exp_sig.get()).0,
-                                            mastery_rank(exp_sig.get()).1,
+                                            move || mastery_rank(exp_sig.get()).1,
                                         )),
                                 )
                                 .child(
                                     view()
                                         .flex_row()
                                         .items_center()
+                                        .justify_end()
                                         .gap(px(4.0))
                                         .child(ui_number_input(
                                             NumberInputProps::new(

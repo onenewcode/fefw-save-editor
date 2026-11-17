@@ -10,12 +10,13 @@
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
-use fefw_core::app::workspace::OpaqueRecordId;
+use fefw_core::app::workspace::{FileId, OpaqueRecordId};
 
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    BadgeVariant, ButtonSize, ButtonVariant, card_panel, search_input_box, ui_badge, ui_button,
+    BadgeVariant, ButtonSize, ButtonVariant, card_panel, search_input_box_auto_focus, ui_badge,
+    ui_button,
 };
 
 /// How many inline results to render at once.
@@ -92,6 +93,23 @@ pub struct SkillTarget {
     pub current_id: u32,
 }
 
+/// A pending "focus this row's Change button" request. The active file, unit and record identify
+/// the row beyond `(list_idx, entry_idx)`, so a request cannot match a same-shaped row after
+/// switching units or files (record ids are document-local).
+pub type SkillFocusTarget = (Option<FileId>, usize, Option<OpaqueRecordId>, usize, usize);
+
+/// Whether a pending restore request names exactly `(file, unit, record, list, entry)`.
+fn focus_target_matches(
+    requested: Option<SkillFocusTarget>,
+    file_id: Option<FileId>,
+    unit_idx: usize,
+    record_id: Option<OpaqueRecordId>,
+    list_idx: usize,
+    entry_idx: usize,
+) -> bool {
+    requested == Some((file_id, unit_idx, record_id, list_idx, entry_idx))
+}
+
 /// Collects the unit's skill lists with localized headings and skill names.
 ///
 /// Slots the record does not carry are omitted rather than shown empty, so an unparsed
@@ -133,6 +151,7 @@ pub fn render_unit_skills(
     wide: bool,
     target: Signal<Option<SkillTarget>>,
     query: Signal<String>,
+    restore_focus: Signal<Option<SkillFocusTarget>>,
 ) -> impl IntoElement {
     let lists = state.with(|s| collect_skill_lists(s, unit_idx));
     let record_id = state.with(|s| s.unit_record_id(unit_idx));
@@ -212,6 +231,7 @@ pub fn render_unit_skills(
                                                 record_id,
                                                 target,
                                                 query,
+                                                restore_focus,
                                                 list_idx,
                                                 entry_idx,
                                                 entry,
@@ -240,6 +260,7 @@ fn render_skill_row(
     record_id: Option<OpaqueRecordId>,
     target: Signal<Option<SkillTarget>>,
     query: Signal<String>,
+    restore_focus: Signal<Option<SkillFocusTarget>>,
     list_idx: usize,
     entry_idx: usize,
     entry: SkillEntryDisplay,
@@ -264,10 +285,25 @@ fn render_skill_row(
             entry_idx,
             current_id,
         });
+    let file_id = state.with(|s| s.current_file_id);
+    let edit_ref = element_ref();
     view()
         .flex_col()
         .w_full()
         .gap(px(2.0))
+        .on_layout(move |_: &Bounds<Points>| {
+            if focus_target_matches(
+                restore_focus.get(),
+                file_id,
+                unit_idx,
+                record_id,
+                list_idx,
+                entry_idx,
+            ) {
+                restore_focus.set(None);
+                edit_ref.focus();
+            }
+        })
         .child(
             view()
                 .flex_row()
@@ -285,29 +321,37 @@ fn render_skill_row(
                     ), // The stored id stays internal: an unresolved row already renders the
                        // localized id placeholder, and a second hex line is redundant noise.
                 )
-                .child(ui_button(
-                    if is_editing {
-                        state.with(|s| s.t("action.cancel"))
-                    } else {
-                        edit_label
-                    },
-                    ButtonVariant::Ghost,
-                    ButtonSize::Sm,
-                    move || {
+                .child(
+                    ui_button(
                         if is_editing {
-                            target.set(None);
+                            state.with(|s| s.t("action.cancel"))
                         } else {
-                            query.set(String::new());
-                            target.set(Some(SkillTarget {
-                                unit_idx,
-                                record_id,
-                                list_idx,
-                                entry_idx,
-                                current_id,
-                            }));
-                        }
-                    },
-                )),
+                            edit_label
+                        },
+                        ButtonVariant::Ghost,
+                        ButtonSize::Sm,
+                        move || {
+                            if is_editing {
+                                restore_focus
+                                    .set(Some((file_id, unit_idx, record_id, list_idx, entry_idx)));
+                                target.set(None);
+                            } else {
+                                // Opening a picker cancels any restore request still waiting for
+                                // layout, so it cannot steal focus from the new search field.
+                                restore_focus.set(None);
+                                query.set(String::new());
+                                target.set(Some(SkillTarget {
+                                    unit_idx,
+                                    record_id,
+                                    list_idx,
+                                    entry_idx,
+                                    current_id,
+                                }));
+                            }
+                        },
+                    )
+                    .element_ref(&edit_ref),
+                ),
         )
         .child(when(
             move || is_editing,
@@ -319,6 +363,8 @@ fn render_skill_row(
                     record_id,
                     target,
                     query,
+                    restore_focus,
+                    unit_idx,
                     list_idx,
                     entry_idx,
                     current_id,
@@ -335,6 +381,8 @@ fn apply_skill_choice(
     is_dirty: Signal<bool>,
     record_id: Option<OpaqueRecordId>,
     target: Signal<Option<SkillTarget>>,
+    restore_focus: Signal<Option<SkillFocusTarget>>,
+    unit_idx: usize,
     list_idx: usize,
     entry_idx: usize,
     skill_id: u32,
@@ -349,7 +397,64 @@ fn apply_skill_choice(
             (state.with(|s| s.t("units.skills_edit_failed")), true)
         }
     }));
+    let file_id = state.with(|s| s.current_file_id);
+    restore_focus.set(Some((
+        file_id,
+        unit_idx,
+        Some(record_id),
+        list_idx,
+        entry_idx,
+    )));
     target.set(None);
+}
+
+/// One result row: pointer target plus arrow-key highlight, never an individual Tab stop.
+fn picker_row(
+    index: usize,
+    label: String,
+    highlighted: bool,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let text_color = if highlighted {
+        colors::TEXT_PRIMARY
+    } else {
+        colors::TEXT_SECONDARY
+    };
+    view()
+        .w_full()
+        .focusable(false)
+        .role(AccessibilityRole::Button)
+        .label(label.clone())
+        .test_id(&format!("skill-option-{index}"))
+        // `selected` tracks the arrow-key highlight, the item Return will apply. The equipped
+        // marker stays in the row label (✓ …), so both states are distinguishable.
+        .accessibility_state(move || AccessibilityState {
+            selected: highlighted,
+            ..AccessibilityState::default()
+        })
+        .px(px(8.0))
+        .py(px(3.0))
+        .rounded_md()
+        .border(px(1.0))
+        .border_color(if highlighted {
+            colors::BORDER_DEFAULT
+        } else {
+            colors::TRANSPARENT
+        })
+        .bg(if highlighted {
+            colors::BG_BTN_SECONDARY
+        } else {
+            colors::BG_HEADER
+        })
+        .hover(|style| style.bg(colors::BG_BTN_GHOST_HOVER))
+        .active(|style| style.bg(colors::BG_BTN_SECONDARY_ACTIVE))
+        .on_press(move |_: &()| on_press())
+        .child(
+            text(label)
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(text_color),
+        )
 }
 
 /// The inline editor under one entry: a search field and the matching skill choices.
@@ -361,6 +466,8 @@ fn render_inline_picker(
     record_id: Option<OpaqueRecordId>,
     target: Signal<Option<SkillTarget>>,
     query: Signal<String>,
+    restore_focus: Signal<Option<SkillFocusTarget>>,
+    unit_idx: usize,
     list_idx: usize,
     entry_idx: usize,
     current_id: u32,
@@ -447,6 +554,8 @@ fn render_inline_picker(
                         is_dirty,
                         record_id,
                         target,
+                        restore_focus,
+                        unit_idx,
                         list_idx,
                         entry_idx,
                         skill_id,
@@ -469,6 +578,8 @@ fn render_inline_picker(
                 if !picker_focused.get() {
                     return;
                 }
+                let file_id = state.with(|s| s.current_file_id);
+                restore_focus.set(Some((file_id, unit_idx, record_id, list_idx, entry_idx)));
                 close_target.set(None);
                 close_query.set(String::new());
             },
@@ -562,18 +673,15 @@ fn render_inline_picker(
                             (false, true) => format!("✓ {display} · 0x{skill_id:08X}"),
                             (false, false) => format!("{display} · 0x{skill_id:08X}"),
                         };
-                        let variant = if highlighted == Some(index) {
-                            ButtonVariant::Secondary
-                        } else {
-                            ButtonVariant::Ghost
-                        };
-                        ui_button(label, variant, ButtonSize::Sm, move || {
+                        picker_row(index, label, highlighted == Some(index), move || {
                             apply_skill_choice(
                                 state,
                                 status_text,
                                 is_dirty,
                                 record_id,
                                 target,
+                                restore_focus,
+                                unit_idx,
                                 list_idx,
                                 entry_idx,
                                 skill_id,
@@ -615,6 +723,68 @@ fn render_inline_picker(
         .border(px(1.0))
         .border_color(colors::BORDER_DEFAULT)
         .element_ref(&picker_ref)
-        .child(search_input_box(placeholder, query))
+        .child(search_input_box_auto_focus(placeholder, query))
         .child(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(id: u64) -> Option<OpaqueRecordId> {
+        Some(OpaqueRecordId(id))
+    }
+
+    #[test]
+    fn focus_request_matches_only_the_same_file_unit_record_and_entry() {
+        let pending = Some((Some(FileId(1)), 2, record(3), 4, 5));
+        assert!(focus_target_matches(
+            pending,
+            Some(FileId(1)),
+            2,
+            record(3),
+            4,
+            5
+        ));
+        assert!(!focus_target_matches(
+            pending,
+            Some(FileId(9)),
+            2,
+            record(3),
+            4,
+            5
+        ));
+        assert!(!focus_target_matches(
+            pending,
+            Some(FileId(1)),
+            7,
+            record(3),
+            4,
+            5
+        ));
+        assert!(!focus_target_matches(
+            pending,
+            Some(FileId(1)),
+            2,
+            record(9),
+            4,
+            5
+        ));
+        assert!(!focus_target_matches(
+            pending,
+            Some(FileId(1)),
+            2,
+            record(3),
+            8,
+            5
+        ));
+        assert!(!focus_target_matches(
+            pending,
+            Some(FileId(1)),
+            2,
+            record(3),
+            4,
+            9
+        ));
+    }
 }
