@@ -1,0 +1,10 @@
+[package]
+name = "fefw-catalog-bridge"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+
+[dependencies]
+fefw-core = { workspace = true }
+fefw-assets = { workspace = true }
+thiserror = { workspace = true }
