@@ -67,6 +67,7 @@ cargo test --workspace
 
 ## 文档
 
+- [设计系统](DESIGN.md) — 主题令牌、组件层、交互状态与动效清单
 - [架构文档](docs/architecture/ARCHITECTURE.md)
 - [存储格式规范](docs/architecture/save-format.md)
 - [CLI 适配器与命令](docs/architecture/cli.md)
