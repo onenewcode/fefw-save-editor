@@ -1047,3 +1047,126 @@ fn roster_multi_select_chrome_and_batch_dialog_fit_supported_windows() -> Result
     }
     Ok(())
 }
+
+/// Opens one modal surface, checks that its text stays inside the window, and closes it.
+fn check_dialog_fits(
+    headless: &mut nsh_testing::Headless,
+    opener: &str,
+    width: f32,
+    height: f32,
+    context: &str,
+) -> Result<(), String> {
+    headless.press(opener)?;
+    headless.wait_for("role:dialog")?;
+    assert_visible_text_fits(headless, width, height);
+    let nodes = headless.screen().layout_nodes();
+    let modal = nodes
+        .iter()
+        .find(|node| node.kind == nsh_core::ViewKind::Modal)
+        .ok_or_else(|| format!("{context} did not mount a modal at {width}x{height}"))?;
+    let bounds = modal.bounds;
+    let right = bounds.origin.x.0 + bounds.size.width.0;
+    let bottom = bounds.origin.y.0 + bounds.size.height.0;
+    assert!(
+        bounds.origin.x.0 >= -0.5
+            && bounds.origin.y.0 >= -0.5
+            && right <= width + 0.5
+            && bottom <= height + 0.5,
+        "{context} modal escapes the {width}x{height} window: {bounds:?}"
+    );
+    // The modal's own content must stay inside the window as well; the views behind it are
+    // scrolled out of the window and are not part of this check.
+    for node in descendants(&nodes, modal.id) {
+        let Some(layout_text) = node.text.as_ref() else {
+            continue;
+        };
+        let label = layout_text.text.visible_text().trim().to_owned();
+        if label.is_empty() {
+            continue;
+        }
+        let content = layout_text.content;
+        let content_right = content.origin.x.0 + content.size.width.0;
+        let content_bottom = content.origin.y.0 + content.size.height.0;
+        assert!(
+            content.origin.x.0 >= -0.5
+                && content.origin.y.0 >= -0.5
+                && content_right <= width + 0.5
+                && content_bottom <= height + 0.5,
+            "{context} dialog text {label:?} escapes the {width}x{height} window: {content:?}"
+        );
+    }
+    headless.press_key("escape")?;
+    if headless
+        .wait_for_gone("role:dialog", std::time::Duration::from_secs(3))
+        .is_err()
+    {
+        headless.press("role:dialog >> role:button[/Cancel|Close|Done/] >> nth=0")?;
+        headless
+            .wait_for_gone("role:dialog", std::time::Duration::from_secs(3))
+            .map_err(|error| format!("{context} dialog did not close: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Every modal surface reachable from a view keeps its text inside the supported window sizes.
+///
+/// The screen review could not open these dialogs because the interactive session was locked;
+/// this covers their layout and dismissal headlessly.
+#[test]
+fn dialog_surfaces_fit_supported_windows() -> Result<(), String> {
+    for (width, height) in [(1280.0, 872.0), (800.0, 600.0)] {
+        let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+        let mut headless = start_headless_at(width, height);
+        headless.wait_for("Unit Studio")?;
+
+        check_dialog_fits(
+            &mut headless,
+            "role:button[Settings]",
+            width,
+            height,
+            "settings",
+        )?;
+        check_dialog_fits(
+            &mut headless,
+            "role:button[Open Game Folder…]",
+            width,
+            height,
+            "directory",
+        )?;
+        check_dialog_fits(
+            &mut headless,
+            "role:button[Delete Unit…]",
+            width,
+            height,
+            "delete unit",
+        )?;
+
+        headless.press("role:button[Support Matrix]")?;
+        headless.wait_for("role:button[View status]")?;
+        check_dialog_fits(
+            &mut headless,
+            "role:button[View status] >> nth=0",
+            width,
+            height,
+            "support conversation",
+        )?;
+
+        headless.press("role:button[History]")?;
+        headless.wait_for("role:button[Add note…]")?;
+        check_dialog_fits(
+            &mut headless,
+            "role:button[Add note…] >> nth=0",
+            width,
+            height,
+            "history note",
+        )?;
+        // The export flow is a history sub-view, not a modal: it must fit like any pane and
+        // return to the list through its Cancel action.
+        headless.press("role:button[Export…] >> nth=0")?;
+        headless.wait_for("Export Managed Version Package")?;
+        assert_visible_text_fits(&headless, width, height);
+        headless.press("role:button[Cancel] >> nth=0")?;
+        headless.wait_for("role:button[Export…]")?;
+    }
+    Ok(())
+}

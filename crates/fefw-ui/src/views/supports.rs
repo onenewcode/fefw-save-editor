@@ -620,6 +620,11 @@ pub fn supports_pane(
 
     let dialog_labels = labels.clone();
     let dialog = dynamic(move || {
+        // The modal is mounted only while it is open; closing it must remove the surface, not
+        // just reset its internal state.
+        if !status_open.get() {
+            return view().into_element();
+        }
         let Some(pair) = selected_pair.get() else {
             return view().into_element();
         };
