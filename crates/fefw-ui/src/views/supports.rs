@@ -15,8 +15,8 @@ use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
     BadgeVariant, ButtonSize, ButtonVariant, DataTableLabels, DataTableProps, NumberInputProps,
-    TableColumnDef, card_panel, category_filter_bar, search_input_box, ui_badge, ui_button,
-    ui_data_table, ui_number_input,
+    TableColumnDef, card_panel, category_filter_bar, search_input_box_with_change, ui_badge,
+    ui_button, ui_data_table, ui_number_input,
 };
 use crate::views::number_input_labels;
 
@@ -105,18 +105,20 @@ impl SupportLabels {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn supports_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
     drafts_revision: Signal<u64>,
     compact: bool,
+    search: Signal<String>,
+    rank_filter: Signal<usize>,
+    page: Signal<usize>,
+    page_size: Signal<usize>,
+    sort_mode: Signal<usize>,
 ) -> impl IntoElement {
     let revision = signal(0u64);
-    let search = signal(String::new());
-    let rank_filter = signal(0usize);
-    let page = signal(0usize);
-    let page_size = signal(50usize);
     let status_open = signal(false);
     let selected_pair = signal(None::<SupportPairDisplay>);
     let labels = state.with(|s| SupportLabels::from_state(s));
@@ -162,6 +164,9 @@ pub fn supports_pane(
         )
     });
 
+    let sort_names =
+        state.with(|s| vec![s.t("supports.sort_default"), s.t("supports.sort_points")]);
+
     let sync_revision = move || revision.update(|value| *value = value.wrapping_add(1));
     let report_labels = labels.clone();
     let report_result = move |result: Result<(), String>| {
@@ -189,7 +194,11 @@ pub fn supports_pane(
                     .items_center()
                     .justify_between()
                     .gap(px(10.0))
-                    .child(search_input_box(labels.search_placeholder.clone(), search))
+                    .child(search_input_box_with_change(
+                        labels.search_placeholder.clone(),
+                        search,
+                        move |_| page.set(0),
+                    ))
                     .child(
                         view()
                             .flex_row()
@@ -286,6 +295,14 @@ pub fn supports_pane(
                     .justify_between()
                     .gap(px(8.0))
                     .child(category_filter_bar(&filter_names, rank_filter, Some(page)))
+                    // Order control: the support matrix is a relationship list, so its default
+                    // order is the table's existing pair-hash order; points order surfaces the
+                    // strongest pairs. Row identity stays the pair hash, never the sorted position.
+                    .child(view().flex_none().child(category_filter_bar(
+                        &sort_names,
+                        sort_mode,
+                        Some(page),
+                    )))
                     .child(
                         text(move || {
                             let _ = revision.get();
@@ -345,7 +362,7 @@ pub fn supports_pane(
                 Some(hashes)
             };
 
-            let rows: Vec<_> = rows
+            let mut rows: Vec<_> = rows
                 .into_iter()
                 .filter(|pair| {
                     matched
@@ -362,8 +379,19 @@ pub fn supports_pane(
                 })
                 .collect();
 
+            // Points order is descending; equal points keep the default (pair-hash) order so the
+            // list is stable and no pair moves because another pair changed.
+            if sort_mode.get() == 1 {
+                rows.sort_by_key(|pair| std::cmp::Reverse(pair.points));
+            }
+
+            // At 800pt the row's three action buttons (~240pt) plus the fixed columns used to
+            // push "Max Points"/"Reset" past the window edge. The points column keeps its input's
+            // intrinsic width (steppers + 4-digit field + suffix ≈ 130pt) and the space comes from
+            // the conversations cell, which only shows "C B A S"; long names may wrap to a second
+            // line, but no cell is pushed outside its column.
             let (pair_width, points_width, rank_width, conversations_width) = if compact {
-                (210.0, 135.0, 96.0, 145.0)
+                (170.0, 135.0, 80.0, 85.0)
             } else {
                 (300.0, 155.0, 110.0, 190.0)
             };
@@ -424,7 +452,6 @@ pub fn supports_pane(
                     let row_labels = row_labels.clone();
                     let row_numbers = row_numbers.clone();
                     let row_report = row_report.clone();
-                    let conversations = format_conversations(pair);
                     let accessible_pair = format!("{} 0x{pair_hash:08X}", pair.title);
 
                     view()
@@ -486,12 +513,27 @@ pub fn supports_pane(
                                 .child(ui_badge(pair.rank_label.clone(), pair.rank_variant)),
                         )
                         .child(
-                            view().w(px(conversations_width)).child(
-                                text(conversations)
+                            view()
+                                .w(px(conversations_width))
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .children(pair.conversations.iter().map(|conversation| {
+                                    text(format!(
+                                        "{}:{}",
+                                        conversation.rank,
+                                        if conversation.unlocked { "✓" } else { "–" }
+                                    ))
                                     .text_xs()
                                     .font_family("monospace")
-                                    .text_color(colors::TEXT_SECONDARY),
-                            ),
+                                    .text_color(
+                                        if conversation.unlocked {
+                                            colors::STATUS_SUCCESS
+                                        } else {
+                                            colors::TEXT_MUTED
+                                        },
+                                    )
+                                })),
                         )
                         .child(
                             view()
@@ -725,20 +767,6 @@ fn collect_pairs(state: &AppState) -> (Vec<SupportPairDisplay>, HashSet<u32>) {
         })
         .collect();
     (rows, known_hashes)
-}
-
-fn format_conversations(pair: &SupportPairDisplay) -> String {
-    pair.conversations
-        .iter()
-        .map(|conversation| {
-            format!(
-                "{}:{}",
-                conversation.rank,
-                if conversation.unlocked { "✓" } else { "–" }
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn rank_badge(state: &AppState, points: u32) -> (String, BadgeVariant) {

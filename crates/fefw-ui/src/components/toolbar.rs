@@ -7,12 +7,14 @@
 //! - Reactive internationalization updating instantly on language change
 //! - Static SVG vector gear icon
 
-use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::state::{ActiveView, AppState, Tab};
 use crate::theme::colors;
-use crate::ui::{BadgeVariant, ButtonSize, ButtonVariant, icon_gear, ui_badge, ui_button};
+use crate::ui::{
+    BadgeVariant, ButtonSize, ButtonVariant, NavPillVariant, icon_gear, nav_pill, ui_badge,
+    ui_button, ui_chip,
+};
 
 /// Configuration and reactive signals for the top application toolbar.
 #[derive(Clone, Copy)]
@@ -54,6 +56,26 @@ pub fn render_toolbar(
         pending_change_count,
         open_folder_after_close,
     } = props;
+    // Overlay triggers take focus back when their dialog closes.
+    let settings_ref = element_ref();
+    let folder_ref = element_ref();
+    let settings_was_open = signal(false);
+    let folder_was_open = signal(false);
+    effect(move || {
+        let open = settings_open.get();
+        if settings_was_open.get() && !open {
+            settings_ref.focus();
+        }
+        settings_was_open.set(open);
+    });
+    effect(move || {
+        let open = folder_dialog_open.get();
+        if folder_was_open.get() && !open {
+            folder_ref.focus();
+        }
+        folder_was_open.set(open);
+    });
+
     let i18n = state.with(|s| s.i18n.clone());
 
     view()
@@ -80,10 +102,13 @@ pub fn render_toolbar(
                         .gap(px(10.0))
                         .min_w(px(0.0))
                         .child(
-                            text("FEFW Save Editor")
-                                .font_weight(FontWeight::BOLD)
-                                .text_base()
-                                .text_color(colors::TEXT_HEADING),
+                            text(move || {
+                                let _ = lang_signal.get();
+                                state.with(|s| s.t("app.title"))
+                            })
+                            .font_weight(FontWeight::BOLD)
+                            .text_base()
+                            .text_color(colors::TEXT_HEADING),
                         )
                         .child(when(
                             move || has_save.get(),
@@ -226,28 +251,36 @@ pub fn render_toolbar(
                         .flex_wrap()
                         .items_center()
                         .gap(px(8.0))
-                        .child(ui_button(
+                        // Only a loaded workspace needs a folder action here; on the welcome
+                        // screen the hero button is the single affordance for it.
+                        .child(when(
+                            move || has_save.get(),
                             move || {
-                                let _ = lang_signal.get();
-                                state.with(|s| s.t("action.open_folder"))
-                            },
-                            ButtonVariant::Secondary,
-                            ButtonSize::Sm,
-                            move || {
-                                if is_dirty.get() {
-                                    open_folder_after_close.set(true);
-                                    close_confirm_open.set(true);
-                                    return;
-                                }
-                                folder_dialog_path.set(state.with(|s| {
-                                    s.config
-                                        .last_game_folder
-                                        .as_ref()
-                                        .map(|path| path.display().to_string())
-                                        .unwrap_or_default()
-                                }));
-                                folder_dialog_error.set(None);
-                                folder_dialog_open.set(true);
+                                ui_button(
+                                    move || {
+                                        let _ = lang_signal.get();
+                                        state.with(|s| s.t("action.open_folder"))
+                                    },
+                                    ButtonVariant::Secondary,
+                                    ButtonSize::Sm,
+                                    move || {
+                                        if is_dirty.get() {
+                                            open_folder_after_close.set(true);
+                                            close_confirm_open.set(true);
+                                            return;
+                                        }
+                                        folder_dialog_path.set(state.with(|s| {
+                                            s.config
+                                                .last_game_folder
+                                                .as_ref()
+                                                .map(|path| path.display().to_string())
+                                                .unwrap_or_default()
+                                        }));
+                                        folder_dialog_error.set(None);
+                                        folder_dialog_open.set(true);
+                                    },
+                                )
+                                .element_ref(&folder_ref)
                             },
                         ))
                         .child(when(
@@ -298,31 +331,24 @@ pub fn render_toolbar(
                             },
                         ))
                         .child(
-                            button()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded_md()
-                                .border(px(1.0))
-                                .border_color(colors::BORDER_DEFAULT)
-                                .bg(colors::BG_CARD_SUBTLE)
-                                .active(|s| s.bg(colors::BG_BTN_PRIMARY_ACTIVE))
-                                .focus_visible(|s| {
-                                    s.outline(px(2.0)).outline_color(colors::BORDER_FOCUS)
-                                })
-                                .on_press(move |_: &()| settings_open.set(true))
-                                .child(icon_gear(14.0))
-                                .child(
-                                    text(move || {
-                                        let _ = lang_signal.get();
-                                        state.with(|s| s.t("action.settings"))
-                                    })
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(colors::TEXT_SECONDARY),
-                                ),
+                            ui_chip(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(icon_gear(14.0))
+                                    .child(
+                                        text(move || {
+                                            let _ = lang_signal.get();
+                                            state.with(|s| s.t("action.settings"))
+                                        })
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors::TEXT_SECONDARY),
+                                    ),
+                                move || settings_open.set(true),
+                            )
+                            .element_ref(&settings_ref),
                         ),
                 ),
         )
@@ -406,40 +432,24 @@ fn workspace_nav_button(
     active_view: Signal<ActiveView>,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    button()
-        .px(px(10.0))
-        .py(px(5.0))
-        .rounded_md()
-        .bg(move || {
-            let selected = match destination {
-                ActiveView::Editor(_) => matches!(active_view.get(), ActiveView::Editor(_)),
-                _ => active_view.get() == destination,
-            };
-            if selected {
-                colors::BG_BTN_ACTIVE
-            } else {
-                colors::BG_SIDEBAR
-            }
-        })
-        .active(|style| style.bg(colors::BG_BTN_PRIMARY_ACTIVE))
-        .focus_visible(|style| style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
-        .on_press(move |_: &()| on_press())
-        .child(
-            text(label)
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || {
-                    let selected = match destination {
-                        ActiveView::Editor(_) => {
-                            matches!(active_view.get(), ActiveView::Editor(_))
-                        }
-                        _ => active_view.get() == destination,
-                    };
-                    if selected {
-                        colors::TEXT_ON_PRIMARY
-                    } else {
-                        colors::TEXT_SECONDARY
-                    }
-                }),
-        )
+    let is_selected = move || match destination {
+        ActiveView::Editor(_) => matches!(active_view.get(), ActiveView::Editor(_)),
+        _ => active_view.get() == destination,
+    };
+    nav_pill(
+        is_selected,
+        NavPillVariant::Filled,
+        false,
+        text(label)
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(move || {
+                if is_selected() {
+                    colors::TEXT_ON_PRIMARY
+                } else {
+                    colors::TEXT_SECONDARY
+                }
+            }),
+        on_press,
+    )
 }

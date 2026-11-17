@@ -5,11 +5,11 @@
 //! - Persistent selected, hover, pressed, and keyboard-focus states
 //! - Responsive wrapping without a permanently occupied navigation column
 
-use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::state::{AppState, Tab};
 use crate::theme::colors;
+use crate::ui::{NavPillVariant, nav_pill};
 
 pub fn render_domain_nav(
     active_tab: Signal<Tab>,
@@ -84,39 +84,10 @@ fn domain_nav_button(
     lang_signal: Signal<String>,
     compact: bool,
 ) -> impl IntoElement {
-    let mut nav = button()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .px(px(10.0))
-        .py(px(5.0))
-        .rounded_md()
-        .border(px(1.0))
-        .border_color(move || {
-            if active.get() == tab {
-                colors::BORDER_DEFAULT
-            } else {
-                colors::TRANSPARENT
-            }
-        })
-        .bg(move || {
-            if active.get() == tab {
-                colors::BG_CARD
-            } else {
-                colors::TRANSPARENT
-            }
-        })
-        .hover(|style| style.bg(colors::BG_BTN_SECONDARY_HOVER))
-        .active(|s| s.bg(colors::BG_BTN_PRIMARY_ACTIVE))
-        .focus_visible(|style| style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
-        .selected(move || active.get() == tab)
-        .on_press(move |_: &()| active.set(tab));
-    nav = if compact {
-        nav.flex_1().min_w(px(104.0))
-    } else {
-        nav
-    };
-    nav.child(
+    nav_pill(
+        move || active.get() == tab,
+        NavPillVariant::Surface,
+        compact,
         text(move || {
             let _ = lang_signal.get();
             state.with(|s| s.t(i18n_key))
@@ -130,5 +101,6 @@ fn domain_nav_button(
                 colors::TEXT_SECONDARY
             }
         }),
+        move || active.set(tab),
     )
 }

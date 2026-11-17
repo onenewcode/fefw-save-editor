@@ -60,7 +60,7 @@ pub fn history_export_pane(
                 (None, 0)
             });
 
-            if target_id.is_none() {
+            let Some(vid) = target_id else {
                 return card_panel(
                     state.with(|s| s.t("history.no_version_selected")),
                     Some(state.with(|s| s.t("history.notice"))),
@@ -71,9 +71,7 @@ pub fn history_export_pane(
                     ),
                 )
                 .into_element();
-            }
-
-            let vid = target_id.unwrap();
+            };
 
             card_panel(
                 state

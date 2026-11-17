@@ -30,6 +30,37 @@ pub fn text_input(
         .selection_color(|| color(colors::BG_BTN_SECONDARY))
 }
 
+/// Single-line text editing that also reports each edit to a caller listener, for views that
+/// need to track which field the user is typing into without adding a second `on_change`.
+pub fn text_input_with_edit(
+    label: impl IntoReactive<SharedString> + 'static,
+    placeholder: impl Into<String>,
+    value: Signal<String>,
+    on_edit: impl Fn(&str) + 'static,
+) -> Input {
+    let placeholder = placeholder.into();
+    input()
+        .label(label)
+        .placeholder(placeholder)
+        .value(move || value.get())
+        .submit_behavior(SubmitBehavior::Submit)
+        .on_change(move |text: &str| {
+            value.set(text.to_owned());
+            on_edit(text);
+        })
+        .w_full()
+        .p(px(10.0))
+        .rounded_md()
+        .border(px(1.0))
+        .border_color(colors::BORDER_DEFAULT)
+        .focus(|s| s.border_color(colors::BORDER_FOCUS))
+        .bg(colors::BG_INPUT)
+        .text_sm()
+        .text_color(colors::TEXT_PRIMARY)
+        .caret_color(|| color(colors::TEXT_PRIMARY))
+        .selection_color(|| color(colors::BG_BTN_SECONDARY))
+}
+
 /// Multiline text editing with a native caret, selection, and newline behavior.
 /// Length validation belongs to the caller; the control never truncates user input.
 pub fn text_area(label: impl IntoReactive<SharedString> + 'static) -> Input {
@@ -55,7 +86,62 @@ pub fn search_input_box(
     placeholder_text: impl Into<String>,
     val_signal: Signal<String>,
 ) -> impl IntoElement {
+    search_input_box_with_focus(placeholder_text, val_signal, false, |_| {})
+}
+
+/// A search box that also reports each edit, for callers that must reset a companion
+/// pagination signal when the query changes.
+pub fn search_input_box_with_change(
+    placeholder_text: impl Into<String>,
+    val_signal: Signal<String>,
+    on_change: impl Fn(&str) + 'static,
+) -> impl IntoElement {
+    search_input_box_with_focus(placeholder_text, val_signal, false, on_change)
+}
+
+/// A search box that takes keyboard focus when it appears: inline pickers use it so the arrow
+/// keys and Return work without a pointer click first.
+pub fn search_input_box_auto_focus(
+    placeholder_text: impl Into<String>,
+    val_signal: Signal<String>,
+) -> impl IntoElement {
+    search_input_box_with_focus(placeholder_text, val_signal, true, |_| {})
+}
+
+fn search_input_box_with_focus(
+    placeholder_text: impl Into<String>,
+    val_signal: Signal<String>,
+    focus_on_appear: bool,
+    on_change: impl Fn(&str) + 'static,
+) -> impl IntoElement {
     let ph: String = placeholder_text.into();
+    let field_ref = element_ref();
+    let focused_once = signal(false);
+    let field = input()
+        .flex_1()
+        .label(ph.clone())
+        .placeholder(ph)
+        .text_sm()
+        .text_color(colors::TEXT_PRIMARY)
+        .value(move || val_signal.get())
+        .on_change(move |new_val: &str| {
+            val_signal.set(new_val.to_string());
+            on_change(new_val);
+        })
+        .element_ref(&field_ref);
+    // `auto_focus` is a native-window hint the headless surface ignores; the layout callback
+    // focuses the field once after it appears so the inline picker's keyboard path starts live
+    // on every platform.
+    let field = if focus_on_appear {
+        field.on_layout(move |_: &Bounds<Points>| {
+            if !focused_once.get() {
+                focused_once.set(true);
+                field_ref.focus();
+            }
+        })
+    } else {
+        field
+    };
     view()
         .flex_row()
         .items_center()
@@ -73,14 +159,5 @@ pub fn search_input_box(
                 .font_weight(FontWeight::BOLD)
                 .text_color(colors::TEXT_MUTED),
         )
-        .child(
-            input()
-                .flex_1()
-                .label(ph.clone())
-                .placeholder(ph)
-                .text_sm()
-                .text_color(colors::TEXT_PRIMARY)
-                .value(move || val_signal.get())
-                .on_change(move |new_val: &str| val_signal.set(new_val.to_string())),
-        )
+        .child(field)
 }

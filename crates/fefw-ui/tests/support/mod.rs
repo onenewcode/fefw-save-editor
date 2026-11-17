@@ -233,6 +233,20 @@ impl IsolatedApp {
         }
     }
 
+    /// Isolated application state whose Auto save is a copy of a real save file.
+    ///
+    /// Used by the opt-in real-save smoke test; the source is only read, never written.
+    pub fn new_with_real_auto(language: &str, theme: &str, source: &Path) -> Self {
+        let app = Self::new(language, theme, WorkspaceMode::AutoLoad);
+        let auto = app
+            .workspace
+            .as_ref()
+            .expect("real-save workspace")
+            .join("Auto");
+        fs::copy(source, &auto).expect("copy real Auto save");
+        app
+    }
+
     /// Root of the disposable test run.
     #[allow(dead_code)]
     pub fn path(&self) -> &Path {
@@ -248,6 +262,21 @@ impl IsolatedApp {
 /// Starts the production app root at a desktop default window size.
 pub fn start_headless() -> Headless {
     start_headless_at(1280.0, 840.0)
+}
+
+/// Starts the app with a desktop environment so Tab moves view focus in headless tests.
+pub fn start_headless_desktop() -> Headless {
+    let environment = nsh_core::platform::Environment {
+        os: nsh_core::platform::Os::MacOs,
+        idiom: nsh_core::platform::Idiom::Desktop,
+        ..nsh_core::platform::Environment::default()
+    };
+    Headless::start(EngineConfig {
+        viewport: Size::new(Points(1280.0), Points(840.0)),
+        environment,
+        ..EngineConfig::new(Root::of::<fefw_ui::app::FefwSaveEditorApp>())
+    })
+    .expect("headless desktop UI should start")
 }
 
 /// Starts the production app root at an explicit logical window size.

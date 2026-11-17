@@ -135,7 +135,6 @@ pub fn pending_changes_pane(
         save_all,
         empty_title,
         empty_desc,
-        empty_body,
         summary_fields,
         summary_files,
         summary_drafts,
@@ -160,7 +159,6 @@ pub fn pending_changes_pane(
             s.t("pending.save_all"),
             s.t("pending.empty_title"),
             s.t("pending.empty_desc"),
-            s.t("pending.empty_body"),
             s.t("pending.summary_fields"),
             s.t("pending.summary_files"),
             s.t("pending.summary_drafts"),
@@ -223,15 +221,33 @@ pub fn pending_changes_pane(
                             .text_color(colors::TEXT_MUTED),
                         ),
                 )
-                .child(
+                .child(dynamic(move || {
+                    let _ = changes_revision.get();
+                    let _ = drafts_revision.get();
+                    let _ = file_revision.get();
+                    let (workspace_has_pending, current_has_pending) = state.with(|s| {
+                        let changes = s
+                            .session
+                            .as_ref()
+                            .is_some_and(|session| !session.compute_pending_changes().is_empty());
+                        let drafts = !s.drafts.drafts.is_empty();
+                        let current_drafts = s.drafts.len_for(s.current_file_id) > 0;
+                        (changes || drafts, changes || current_drafts)
+                    });
+                    if !workspace_has_pending {
+                        // Nothing to save or discard: the actions stay absent instead of
+                        // offering an enabled destructive action for an empty state.
+                        return view().flex_row();
+                    }
+                    let discard_nothing_active = discard_nothing_active.clone();
                     view()
                         .flex_row()
                         .items_center()
                         .gap(px(8.0))
                         // Discard All
                         .child(ui_button(
-                            discard_all,
-                            ButtonVariant::Danger,
+                            discard_all.clone(),
+                            ButtonVariant::DangerGhost,
                             ButtonSize::Sm,
                             move || {
                                 let (message, dirty) = state.with(|s| {
@@ -263,26 +279,31 @@ pub fn pending_changes_pane(
                             },
                         ))
                         // Save All
-                        .child(ui_button(
-                            save_all,
-                            ButtonVariant::Primary,
-                            ButtonSize::Sm,
+                        .child(when(move || current_has_pending, {
+                            let save_all = save_all.clone();
                             move || {
-                                let (message, dirty) = state.with(|s| {
-                                    s.save_all();
-                                    (s.status_message.clone(), s.is_dirty())
-                                });
-                                status_text.set(message);
-                                is_dirty.set(dirty);
-                                changes_revision.update(|value| {
-                                    *value = value.wrapping_add(1);
-                                });
-                                drafts_revision.update(|value| {
-                                    *value = value.wrapping_add(1);
-                                });
-                            },
-                        )),
-                ),
+                                ui_button(
+                                    save_all.clone(),
+                                    ButtonVariant::Primary,
+                                    ButtonSize::Sm,
+                                    move || {
+                                        let (message, dirty) = state.with(|s| {
+                                            s.save_all();
+                                            (s.status_message.clone(), s.is_dirty())
+                                        });
+                                        status_text.set(message);
+                                        is_dirty.set(dirty);
+                                        changes_revision.update(|value| {
+                                            *value = value.wrapping_add(1);
+                                        });
+                                        drafts_revision.update(|value| {
+                                            *value = value.wrapping_add(1);
+                                        });
+                                    },
+                                )
+                            }
+                        }))
+                })),
         )
         // Grouped Pending Diffs
         .child(dynamic(move || {
@@ -320,11 +341,9 @@ pub fn pending_changes_pane(
             });
 
             if is_empty {
-                let mut body = view().flex_col().gap(px(8.0)).p(px(8.0)).child(
-                    text(empty_body.clone())
-                        .text_sm()
-                        .text_color(colors::TEXT_MUTED),
-                );
+                // The card description already states that the file matches its baseline;
+                // the body only adds what the description cannot say.
+                let mut body = view().flex_col().gap(px(8.0)).p(px(8.0));
                 if other_drafts > 0 {
                     body = body.child(
                         text(other_drafts_notice.replace("{count}", &other_drafts.to_string()))

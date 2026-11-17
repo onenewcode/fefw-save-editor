@@ -172,7 +172,7 @@ fn test_t01_t04_normal_save_transaction_and_global_exclusion() {
     let disk_global = fs::read(ws_root.join("Global")).unwrap();
     assert_eq!(disk_global, global_bytes);
 
-    // Committed operation must exist in SQLite
+    // Committed operation must exist in the redb catalog
     let op = history.get_committed_operation(tx_id).unwrap();
     assert!(op.is_some());
     let (committed_hash, v_id) = op.unwrap();
@@ -386,7 +386,7 @@ fn test_t13_t15_crash_recovery_dual_authority() {
         }],
     );
 
-    // Scenario A: Journal exists, Auto was modified on disk, but SQLite was NEVER committed
+    // Scenario A: Journal exists, Auto was modified on disk, but the redb catalog was NEVER committed
     let _journal = TransactionJournal::create(&journal_dir, &plan).unwrap();
     fs::write(ws_root.join("Auto"), auto_v2).unwrap();
 
@@ -399,7 +399,7 @@ fn test_t13_t15_crash_recovery_dual_authority() {
     // Journal must be removed
     assert!(!journal_dir.join(tx_id.to_string()).exists());
 
-    // Scenario B: Version WAS committed in SQLite, but journal wasn't cleaned before crash
+    // Scenario B: Version WAS committed in the redb catalog, but journal wasn't cleaned before crash
     let auto_file_v2 = make_captured_file("Auto", auto_v2);
     let v_rec = history
         .publish_version(
@@ -518,31 +518,26 @@ fn test_x06_x08_x13_managed_export() {
         ExportCoordinator::export_version(&history, v1.version_id, &export_dir, "fortune-save")
             .unwrap();
 
-    // Check package layout
+    // Check package layout: native save files only, no auxiliary metadata documents.
     assert!(pkg.package_root.exists());
     assert!(pkg.files_dir.exists());
-    assert!(pkg.manifest_path.exists());
-    assert!(pkg.coverage_path.exists());
-    assert!(pkg.export_path.exists());
+    assert_eq!(pkg.package_root, pkg.files_dir);
+    for metadata in ["manifest.json", "coverage.json", "export.json"] {
+        assert!(
+            !pkg.package_root.join(metadata).exists(),
+            "export must not write {metadata}"
+        );
+    }
 
-    // Verify files in files/
+    // Verify native files are published at the package root
     let exported_auto = fs::read(pkg.files_dir.join("Auto")).unwrap();
     assert_eq!(exported_auto, auto_bytes);
 
     let exported_ch1 = fs::read(pkg.files_dir.join("Chapter_1")).unwrap();
     assert_eq!(exported_ch1, ch1_bytes);
 
-    // Invariant: Root Global must NOT exist in files/
+    // Invariant: Root Global must NOT exist in the export
     assert!(!pkg.files_dir.join("Global").exists());
-
-    // Verify coverage.json explicit statement
-    let cov_json = fs::read_to_string(&pkg.coverage_path).unwrap();
-    assert!(cov_json.contains("未包含根目录 Global"));
-
-    // Verify manifest.json
-    let man_json = fs::read_to_string(&pkg.manifest_path).unwrap();
-    assert!(man_json.contains("Auto"));
-    assert!(man_json.contains("Chapter_1"));
 }
 
 #[test]

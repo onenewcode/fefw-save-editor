@@ -50,6 +50,7 @@ fn skill_edit_enters_pending_changes_and_can_be_discarded() -> Result<(), String
     headless.press("role:button[Change…] >> nth=0")?;
     headless.wait_for("Search skill name or id")?;
     headless.type_text("label:Search skill name or id", "Battle")?;
+    headless.wait_for("role:button >> text:/Battle Blow/ >> nth=0")?;
     headless.press("role:button >> text:/Battle Blow/ >> nth=0")?;
     headless.wait_for("text:/Skill entry updated/")?;
 

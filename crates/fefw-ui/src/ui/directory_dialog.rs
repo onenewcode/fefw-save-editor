@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
 use crate::theme::colors;
@@ -45,10 +46,22 @@ pub fn directory_dialog(
                 move || callback()
             };
             let cancel_on_escape = cancel_action.clone();
+            let cancel_for_escape = cancel_action.clone();
+            // The app-level Escape hook consumes Escape for numeric drafts; this newer
+            // binding is the single close path, with the native default disabled.
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: When::Always,
+                    pass_through: false,
+                    ..KeyOptions::default()
+                },
+                move |_| cancel_for_escape(),
+            );
 
             nsh_base::dialog()
                 .label(props.title.clone())
-                .close_on_escape(true)
+                .close_on_escape(false)
                 .close_on_backdrop_press(false)
                 .close_on_swipe(false)
                 .on_cancel(move |_: &()| cancel_on_escape())

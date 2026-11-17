@@ -25,9 +25,9 @@ three adapters: a desktop app, a command-line tool, and a RomFS asset extractor.
 - **Batch and search**: multi-slot synchronization of currencies, settings, convoy, and
   units; Nucleo fuzzy search across units, items, and ~50,098 catalogued flags.
 - **Workspace history**: dynamic managed-file capture excluding root `Global` content,
-  scoped discard, SQLite/SHA-256 versions, journaled saves and recovery, and managed
-  export packages. Saves replace files individually; complete interaction and
-  failure-path acceptance is still in progress.
+  scoped discard, pure-Rust redb version catalog with SHA-256 content addressing, journaled
+  saves and recovery, and clean native export packages. Saves replace files individually;
+  complete interaction and failure-path acceptance is still in progress.
 - **Localization**: runtime-discovered `locales/` packs with lazy per-language loading;
   add a YAML or JSON pack and restart without recompiling, and keep entity catalogs
   partitioned by language.
@@ -39,9 +39,17 @@ three adapters: a desktop app, a command-line tool, and a RomFS asset extractor.
 | `crates/fefw-core` | Domain aggregates, application commands, binary engine, and embedded catalogs |
 | `crates/fefw-ui` | Longbridge NSH desktop application |
 | `crates/fefw-cli` | `fefw-editor` command-line inspector and repair tool |
-| `crates/fefw-extractor` | RomFS/MSBT to YAML asset extractor |
+| `crates/fefw-extractor` | RomFS/MSBT asset extractor and catalog release tooling (`pack`/`fetch`/`upload`) |
 
 ## Run
+
+The generated game catalog (`crates/fefw-assets/data/`) is not tracked by Git. It ships as the
+`fefw-assets-data.tar.zst` GitHub Release asset and `crates/fefw-assets/build.rs` fails the
+build without it, so fetch it once per checkout:
+
+```bash
+tools/fetch_data.sh
+```
 
 From the repository root:
 

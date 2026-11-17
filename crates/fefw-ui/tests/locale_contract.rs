@@ -348,7 +348,10 @@ fn retired_application_actions_do_not_return_to_the_ui() {
 
 #[test]
 fn about_metadata_and_canonical_repository_url_are_shipped() {
-    assert_eq!(GITHUB_REPO_URL, "https://github.com/fefw/fefw-save-editor");
+    assert_eq!(
+        GITHUB_REPO_URL,
+        "https://github.com/onenewcode/fefw-save-editor"
+    );
     for (code, entries) in load_locales() {
         for key in [
             "settings.about",

@@ -43,6 +43,7 @@ The application layer (`fefw-core::app`) orchestrates domain mutations and queri
 
 | File | Contents |
 | :--- | :--- |
+| `mod.rs` | Application module declarations and re-exports |
 | `commands.rs` | `Command` trait; `SetGoldCommand`, `SetRenownCommand`, `SetKarmaCommand`, `SetUnitLevelExpCommand`, `SetUnitStatsCommand`, `SetUnitMasteryCommand`, `SetUnitSkillCommand`, `SetUnitClassCommand`, `SetUnitHpCommand`, `SetConvoySlotQtyCommand`, `ReplaceConvoySlotCommand`, `RepairConvoyCommand`, `MaxAllConvoyCommand`, `SetFlagCommand`, `SetSupportPairPointsCommand`, `BatchSetSupportPointsCommand`, `BatchUnlockSupportConversationsCommand`, `SetGameSettingsCommand` |
 | `memento.rs` | `UndoRedoManager` (bounded undo/redo stack) |
 | `diff.rs` | `SaveDiff::compute` |
@@ -53,6 +54,7 @@ The application layer (`fefw-core::app`) orchestrates domain mutations and queri
 | `workspace/coverage.rs` | Coverage policy `managed-files-v1`, exact root `Global` exclusion rule, `ExcludedObservation`, `VersionCoverage` |
 | `workspace/document.rs` | `DocumentBuffer`, `DocumentEntry`, `DocumentRevision`, baseline/current `RecordIndex`, allocation watermark, support hash context, unchanged-container preservation and saved-baseline acceptance |
 | `workspace/editing.rs` | Strongly-typed `EditIntent`, atomic execution, and `EditResult` |
+| `workspace/fields.rs` | Stable document and unit-record numeric targets, range limits, packed level/EXP, HP and convoy-quantity merging, validated candidate preparation and atomic publication |
 | `workspace/changes.rs` | `PendingChangeSet`, `PendingDiff`, `DiscardScope`, `DiscardPreview` |
 | `workspace/discard.rs` | Candidate reconstruction for field/record/file/workspace scopes and codec read-back; stable record restoration without command replay |
 | `workspace/session.rs` | `WorkspaceSession` coordinating document buffers, intent application, revision-bound discard previews and all-candidate publication |

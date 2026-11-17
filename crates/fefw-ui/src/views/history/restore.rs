@@ -90,7 +90,7 @@ pub fn history_restore_pane(
                 (None, 0, Vec::new())
             });
 
-            if target_id.is_none() {
+            let Some(vid) = target_id else {
                 return card_panel(
                     state.with(|s| s.t("history.no_version_selected")),
                     Some(state.with(|s| s.t("history.notice"))),
@@ -101,9 +101,7 @@ pub fn history_restore_pane(
                     ),
                 )
                 .into_element();
-            }
-
-            let vid = target_id.unwrap();
+            };
 
             let mut col = view().flex_col().gap(px(12.0));
 

@@ -14,24 +14,41 @@ pub enum BadgeVariant {
     Accent,
 }
 
+pub trait BadgeVariantProvider: 'static {
+    fn get_variant(&self) -> BadgeVariant;
+}
+
+impl BadgeVariantProvider for BadgeVariant {
+    fn get_variant(&self) -> BadgeVariant {
+        *self
+    }
+}
+
+impl<F: Fn() -> BadgeVariant + 'static> BadgeVariantProvider for F {
+    fn get_variant(&self) -> BadgeVariant {
+        self()
+    }
+}
+
 pub fn ui_badge(
     label: impl IntoReactive<SharedString> + 'static,
-    variant: BadgeVariant,
+    variant: impl BadgeVariantProvider,
 ) -> impl IntoElement {
-    let (bg_col, text_col) = match variant {
-        BadgeVariant::Default => (colors::BG_CARD_SUBTLE, colors::TEXT_SECONDARY),
-        BadgeVariant::Success => (colors::BG_CARD_SUBTLE, colors::STATUS_SUCCESS),
-        BadgeVariant::Warning => (colors::BG_CARD_SUBTLE, colors::STATUS_WARNING),
-        BadgeVariant::Danger => (colors::BG_CARD_SUBTLE, colors::STATUS_ERROR),
-        BadgeVariant::Info => (colors::BG_CARD_SUBTLE, colors::STATUS_INFO),
-        BadgeVariant::Accent => (colors::BG_CARD_SUBTLE, colors::ACCENT_GOLD),
+    let variant = std::rc::Rc::new(variant);
+    let text_col = move || match variant.get_variant() {
+        BadgeVariant::Default => colors::TEXT_SECONDARY,
+        BadgeVariant::Success => colors::STATUS_SUCCESS,
+        BadgeVariant::Warning => colors::STATUS_WARNING,
+        BadgeVariant::Danger => colors::STATUS_ERROR,
+        BadgeVariant::Info => colors::STATUS_INFO,
+        BadgeVariant::Accent => colors::ACCENT_GOLD,
     };
 
     view()
         .px(px(6.0))
         .py(px(2.0))
         .rounded_sm()
-        .bg(bg_col)
+        .bg(colors::BG_CARD_SUBTLE)
         .border(px(1.0))
         .border_color(colors::BORDER_DEFAULT)
         .child(

@@ -1,9 +1,8 @@
-//! History storage repository: SQLite catalog and content-addressed immutable objects.
+//! History storage repository: redb catalog and content-addressed immutable objects.
 
 pub mod annotation;
 pub mod catalog;
 pub mod objects;
-pub mod schema;
 pub mod version;
 
 use std::fs::{File, OpenOptions};
@@ -36,7 +35,7 @@ impl HistoryRepository {
         std::fs::create_dir_all(&root)?;
         let _writer = acquire_history_write_lock(&root)?;
 
-        let db_path = root.join("catalog.sqlite3");
+        let db_path = root.join("catalog.redb");
         let mut catalog = HistoryCatalog::open(&db_path)?;
         catalog.register_workspace(workspace_id, &format!("Workspace {}", workspace_id))?;
 
@@ -72,7 +71,7 @@ impl HistoryRepository {
             self.objects.store_object(&f.bytes)?;
         }
 
-        // 2. Publish in SQLite catalog
+        // 2. Publish in redb catalog
         self.catalog
             .publish_initial_baseline(self.workspace_id, tx_id, files, excluded, policy)
     }
@@ -95,7 +94,7 @@ impl HistoryRepository {
             self.objects.store_object(&f.bytes)?;
         }
 
-        // 2. Publish in SQLite catalog
+        // 2. Publish in redb catalog
         self.catalog.publish_version(
             self.workspace_id,
             tx_id,
@@ -118,7 +117,7 @@ impl HistoryRepository {
         self.catalog.get_version(version_id)
     }
 
-    /// Check whether a tx_id has a committed operation in the SQLite catalog.
+    /// Check whether a tx_id has a committed operation in the redb catalog.
     pub fn get_committed_operation(&self, tx_id: Uuid) -> Result<Option<([u8; 32], VersionId)>> {
         self.catalog.get_committed_operation(tx_id)
     }
@@ -207,6 +206,27 @@ impl HistoryRepository {
             }
         }
         Ok(count)
+    }
+
+    pub fn add_task_pin(
+        &mut self,
+        task_id: &str,
+        version_id: Option<VersionId>,
+        manifest_hash: Option<[u8; 32]>,
+        content_sha256: Option<[u8; 32]>,
+    ) -> Result<()> {
+        let _writer = acquire_history_write_lock(&self.history_dir)?;
+        self.catalog
+            .add_task_pin(task_id, version_id, manifest_hash, content_sha256)
+    }
+
+    pub fn clear_task_pins(&mut self) -> Result<()> {
+        let _writer = acquire_history_write_lock(&self.history_dir)?;
+        self.catalog.clear_task_pins()
+    }
+
+    pub fn annotation_counts(&self) -> Result<(i64, i64, i64)> {
+        self.catalog.annotation_counts(self.workspace_id)
     }
 }
 

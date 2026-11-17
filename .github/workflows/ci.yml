@@ -38,6 +38,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
 
+      # `crates/fefw-assets/data/` is not tracked by Git: it ships as the
+      # `fefw-assets-data.tar.zst` release asset and the crate build script fails without it.
+      - name: Fetch Game Catalog Data
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: sh tools/fetch_data.sh
+
       - name: Check Formatting
         run: cargo fmt --check
 

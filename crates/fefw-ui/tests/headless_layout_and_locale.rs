@@ -33,6 +33,130 @@ fn visible_text_nodes_outside_horizontally(
     overflow
 }
 
+/// The visible text node labelled `label`, if any.
+fn text_node<'a>(
+    nodes: &'a [nsh_testing::LayoutNode],
+    label: &str,
+) -> Option<&'a nsh_testing::LayoutNode> {
+    nodes.iter().find(|node| {
+        node.text
+            .as_ref()
+            .is_some_and(|text| text.text.visible_text().trim() == label)
+    })
+}
+
+/// Ancestors of `id`, nearest first.
+fn ancestors(nodes: &[nsh_testing::LayoutNode], id: nsh_core::NodeId) -> Vec<nsh_core::NodeId> {
+    let parent_of = |id| {
+        nodes
+            .iter()
+            .find(|node| node.id == id)
+            .map(|node| node.parent)
+    };
+    let mut chain = Vec::new();
+    let mut current = id;
+    while let Some(parent) = parent_of(current) {
+        chain.push(parent);
+        if parent == nsh_core::ROOT_ID {
+            break;
+        }
+        current = parent;
+    }
+    chain
+}
+
+/// All descendants of `root`, including text views.
+fn descendants(
+    nodes: &[nsh_testing::LayoutNode],
+    root: nsh_core::NodeId,
+) -> Vec<nsh_testing::LayoutNode> {
+    let mut found = Vec::new();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        for node in nodes.iter().filter(|node| node.parent == id) {
+            found.push(node.clone());
+            stack.push(node.id);
+        }
+    }
+    found
+}
+
+/// The smallest view holding every text in `labels`: a dialog panel.
+fn text_common_ancestor(
+    nodes: &[nsh_testing::LayoutNode],
+    labels: &[&str],
+) -> Option<(nsh_testing::LayoutNode, Vec<nsh_core::NodeId>)> {
+    let ids: Vec<_> = labels
+        .iter()
+        .map(|label| text_node(nodes, label).map(|node| node.id))
+        .collect::<Option<_>>()?;
+    let first = *ids.first()?;
+    for ancestor in ancestors(nodes, first) {
+        let inside = descendants(nodes, ancestor);
+        if ids
+            .iter()
+            .all(|id| inside.iter().any(|node| node.id == *id))
+        {
+            let panel = nodes.iter().find(|node| node.id == ancestor)?.clone();
+            let inside_ids = inside.iter().map(|node| node.id).collect();
+            return Some((panel, inside_ids));
+        }
+    }
+    None
+}
+
+/// Asserts every text inside `panel` stays within its bounds and no two texts overlap.
+fn assert_panel_text_is_contained_and_disjoint(
+    nodes: &[nsh_testing::LayoutNode],
+    panel: &nsh_testing::LayoutNode,
+    inside: &[nsh_core::NodeId],
+    context: &str,
+) {
+    let panel_left = panel.bounds.origin.x.0;
+    let panel_top = panel.bounds.origin.y.0;
+    let panel_right = panel_left + panel.bounds.size.width.0;
+    let panel_bottom = panel_top + panel.bounds.size.height.0;
+    let mut texts = Vec::new();
+    for node in nodes {
+        if !inside.contains(&node.id) || node.hidden {
+            continue;
+        }
+        let Some(layout_text) = node.text.as_ref() else {
+            continue;
+        };
+        let label = layout_text.text.visible_text().trim().to_owned();
+        if label.is_empty() {
+            continue;
+        }
+        let content = layout_text.content;
+        let right = content.origin.x.0 + content.size.width.0;
+        let bottom = content.origin.y.0 + content.size.height.0;
+        assert!(
+            content.origin.x.0 >= panel_left - 0.5
+                && right <= panel_right + 0.5
+                && content.origin.y.0 >= panel_top - 0.5
+                && bottom <= panel_bottom + 0.5,
+            "{context}: {label:?} escapes its panel {panel_bounds:?}: {content:?}",
+            panel_bounds = panel.bounds,
+        );
+        texts.push((label, content));
+    }
+    for (index, (first_label, first)) in texts.iter().enumerate() {
+        for (second_label, second) in &texts[index + 1..] {
+            let overlap_x = (first.origin.x.0 + first.size.width.0)
+                .min(second.origin.x.0 + second.size.width.0)
+                - first.origin.x.0.max(second.origin.x.0);
+            let overlap_y = (first.origin.y.0 + first.size.height.0)
+                .min(second.origin.y.0 + second.size.height.0)
+                - first.origin.y.0.max(second.origin.y.0);
+            assert!(
+                overlap_x <= 0.5 || overlap_y <= 0.5,
+                "{context}: {first_label:?} and {second_label:?} overlap: {first:?} / {second:?}"
+            );
+        }
+    }
+}
+
 fn assert_visible_text_fits(headless: &nsh_testing::Headless, width: f32, height: f32) {
     let overflow = visible_text_nodes_outside_horizontally(headless, width, height);
     assert!(
@@ -79,6 +203,302 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
         assert_visible_text_fits(&headless, width, height);
         headless.press("role:dialog[Add Character] >> role:button[Cancel]")?;
         headless.wait_for("Character Roster")?;
+
+        // The support order control shares the rank-filter row; its pills must stay above the
+        // table, inside the window, non-overlapping and pressable at every width.
+        headless.press("role:button[Support Matrix]")?;
+        headless.wait_for("Derived Rank")?;
+        assert_visible_text_fits(&headless, width, height);
+        {
+            let nodes = headless.screen().layout_nodes();
+            let header_y = nodes
+                .iter()
+                .find(|node| {
+                    node.text
+                        .as_ref()
+                        .is_some_and(|text| text.text.visible_text().trim() == "Derived Rank")
+                })
+                .map(|node| node.bounds.origin.y.0)
+                .ok_or_else(|| format!("no support table header at {width}x{height}"))?;
+            let pill = |label: &str| -> Result<(f32, f32, f32, f32), String> {
+                nodes
+                    .iter()
+                    .filter(|node| node.text.is_some() && node.bounds.origin.y.0 < header_y)
+                    .find(|node| {
+                        node.text
+                            .as_ref()
+                            .is_some_and(|text| text.text.visible_text().trim() == label)
+                    })
+                    .map(|node| {
+                        let b = node.bounds;
+                        (
+                            b.origin.x.0,
+                            b.origin.y.0,
+                            b.origin.x.0 + b.size.width.0,
+                            b.origin.y.0 + b.size.height.0,
+                        )
+                    })
+                    .ok_or_else(|| format!("no {label} support order pill at {width}x{height}"))
+            };
+            let default_pill = pill("Default")?;
+            let points_pill = pill("Points")?;
+            for (label, bounds) in [("Default", default_pill), ("Points", points_pill)] {
+                assert!(
+                    bounds.3 < header_y,
+                    "the {label} support order pill must stay above the table header at \
+                     {width}x{height}"
+                );
+                assert!(
+                    bounds.2 <= width,
+                    "the {label} support order pill must stay inside the window at {width}x{height}"
+                );
+            }
+            assert!(
+                default_pill.2 <= points_pill.0 + 0.5,
+                "the support order pills must not overlap at {width}x{height}: \
+                 Default {default_pill:?}, Points {points_pill:?}"
+            );
+        }
+        {
+            // Every rendered support row must keep its cells inside the row, and each row's "pts"
+            // suffix must sit on its points input's line: a points column narrower than the input
+            // wraps the suffix onto a second line, which a window-edge check cannot see. Cells are
+            // taken from the row container's descendants so the status bar or the next row can
+            // never leak into the comparison.
+            let nodes = headless.screen().layout_nodes();
+            let titles: Vec<nsh_testing::LayoutNode> = nodes
+                .iter()
+                .filter(|node| {
+                    node.text.as_ref().is_some_and(|text| {
+                        text.text.visible_text().trim().starts_with('#')
+                            && text.text.visible_text().contains(" & ")
+                    })
+                })
+                .cloned()
+                .collect();
+            assert!(!titles.is_empty(), "no support row at {width}x{height}");
+            for title in &titles {
+                // The row is the smallest ancestor that spans the table but stays one row tall.
+                let row = ancestors(&nodes, title.id)
+                    .into_iter()
+                    .filter_map(|id| nodes.iter().find(|node| node.id == id))
+                    .find(|node| {
+                        node.bounds.size.width.0 > 500.0 && node.bounds.size.height.0 <= 64.0
+                    })
+                    .ok_or_else(|| format!("no row container at {width}x{height}"))?;
+                let cells: Vec<(f32, f32, f32, String)> = descendants(&nodes, row.id)
+                    .into_iter()
+                    .filter(|node| node.kind == nsh_core::ViewKind::Input || node.text.is_some())
+                    .map(|node| {
+                        let b = node.bounds;
+                        let label = node
+                            .text
+                            .as_ref()
+                            .map(|text| text.text.visible_text().trim().to_string())
+                            .unwrap_or_else(|| "input".to_string());
+                        (
+                            b.origin.y.0,
+                            b.origin.x.0,
+                            b.origin.x.0 + b.size.width.0,
+                            label,
+                        )
+                    })
+                    .collect();
+                // Containment, not text-box adjacency: a text node's box can span its whole cell,
+                // so neighbouring boxes touch legitimately; what must hold is that no cell's
+                // content leaves the row.
+                for cell in &cells {
+                    assert!(
+                        cell.1 >= row.bounds.origin.x.0 - 0.5
+                            && cell.2 <= row.bounds.origin.x.0 + row.bounds.size.width.0 + 0.5,
+                        "support row cell leaves the row at {width}x{height}: {:?} in {:?}",
+                        cell,
+                        row.bounds
+                    );
+                }
+                let input_y = cells
+                    .iter()
+                    .find(|cell| cell.3 == "input")
+                    .map(|cell| cell.0)
+                    .ok_or_else(|| {
+                        format!("no points input in a support row at {width}x{height}")
+                    })?;
+                let suffix_y = cells
+                    .iter()
+                    .find(|cell| cell.3 == "pts")
+                    .map(|cell| cell.0)
+                    .ok_or_else(|| format!("no points suffix at {width}x{height}"))?;
+                assert!(
+                    (suffix_y - input_y).abs() <= 14.0,
+                    "the points suffix must sit on the input's line at {width}x{height}: \
+                     input {input_y}, suffix {suffix_y}"
+                );
+            }
+        }
+        headless.press("role:radio[Points]").map_err(|error| {
+            format!("pressing support Points order at {width}x{height}: {error}")
+        })?;
+        assert!(
+            headless.screen().selected("role:radio[Points]")?,
+            "the support Points order pill must be pressable at {width}x{height}"
+        );
+        headless.press("role:radio[Default]")?;
+
+        // The flag order control lives on the search row (its own row below 1100pt); its pills
+        // must stay above the table and pressable at every width.
+        headless.press("role:button[Flag Registry]")?;
+        headless.wait_for("Flag Hash")?;
+        assert_visible_text_fits(&headless, width, height);
+        {
+            let nodes = headless.screen().layout_nodes();
+            let header_y = nodes
+                .iter()
+                .find(|node| {
+                    node.text
+                        .as_ref()
+                        .is_some_and(|text| text.text.visible_text().trim() == "Flag Hash")
+                })
+                .map(|node| node.bounds.origin.y.0)
+                .ok_or_else(|| format!("no flag table header at {width}x{height}"))?;
+            let pill = |label: &str| -> Result<(f32, f32, f32, f32), String> {
+                nodes
+                    .iter()
+                    .filter(|node| node.text.is_some() && node.bounds.origin.y.0 < header_y)
+                    .find(|node| {
+                        node.text
+                            .as_ref()
+                            .is_some_and(|text| text.text.visible_text().trim() == label)
+                    })
+                    .map(|node| {
+                        let b = node.bounds;
+                        (
+                            b.origin.x.0,
+                            b.origin.y.0,
+                            b.origin.x.0 + b.size.width.0,
+                            b.origin.y.0 + b.size.height.0,
+                        )
+                    })
+                    .ok_or_else(|| format!("no {label} flag order pill at {width}x{height}"))
+            };
+            let hash_pill = pill("Hash")?;
+            let value_pill = pill("Value")?;
+            for (label, bounds) in [("Hash", hash_pill), ("Value", value_pill)] {
+                assert!(
+                    bounds.3 < header_y,
+                    "the {label} flag order pill must stay above the table header at {width}x{height}"
+                );
+                assert!(
+                    bounds.2 <= width,
+                    "the {label} flag order pill must stay inside the window at {width}x{height}"
+                );
+            }
+            assert!(
+                hash_pill.2 <= value_pill.0 + 0.5,
+                "the flag order pills must not overlap at {width}x{height}: Hash {hash_pill:?}, \
+                 Value {value_pill:?}"
+            );
+            // The order pills share the category row on wide windows and take their own row
+            // below it on narrow ones, so they never land inside the wrapped category pills.
+            let category_y = nodes
+                .iter()
+                .filter(|node| node.text.is_some() && node.bounds.origin.y.0 < header_y)
+                .find(|node| {
+                    node.text
+                        .as_ref()
+                        .is_some_and(|text| text.text.visible_text().trim() == "All")
+                })
+                .map(|node| node.bounds.origin.y.0)
+                .ok_or_else(|| format!("no flag category pill at {width}x{height}"))?;
+            if width >= 1100.0 {
+                assert!(
+                    (hash_pill.1 - category_y).abs() < 0.5,
+                    "wide windows must keep the order pills on the category row at \
+                     {width}x{height}: category {category_y}, Hash {}",
+                    hash_pill.1
+                );
+            } else {
+                assert!(
+                    hash_pill.1 > category_y,
+                    "narrow windows must put the order pills on their own row below the \
+                     categories at {width}x{height}: category {category_y}, Hash {}",
+                    hash_pill.1
+                );
+            }
+        }
+        headless
+            .press("role:radio[Value]")
+            .map_err(|error| format!("pressing flag Value order at {width}x{height}: {error}"))?;
+        assert!(
+            headless.screen().selected("role:radio[Value]")?,
+            "the flag Value order pill must be pressable at {width}x{height}"
+        );
+        headless.press("role:radio[Hash]")?;
+
+        // The warehouse order control shares the category row; its pills must stay inside the
+        // card, above the table header, side by side, and pressable at every width.
+        headless.press("role:button[Convoy Storage]")?;
+        headless.wait_for("Page 1 of 27")?;
+        assert_visible_text_fits(&headless, width, height);
+        let nodes = headless.screen().layout_nodes();
+        let header_y = nodes
+            .iter()
+            .find(|node| {
+                node.text
+                    .as_ref()
+                    .is_some_and(|text| text.text.visible_text().trim() == "Item Name")
+            })
+            .map(|node| node.bounds.origin.y.0)
+            .ok_or_else(|| format!("no convoy table header at {width}x{height}"))?;
+        // Only nodes above the table header count: the header has its own "Slot" column title,
+        // which would otherwise satisfy the lookup and make the assertion meaningless.
+        let pill = |label: &str| -> Result<(f32, f32, f32, f32), String> {
+            nodes
+                .iter()
+                .filter(|node| node.text.is_some() && node.bounds.origin.y.0 < header_y)
+                .find(|node| {
+                    node.text
+                        .as_ref()
+                        .is_some_and(|text| text.text.visible_text().trim() == label)
+                })
+                .map(|node| {
+                    let b = node.bounds;
+                    (
+                        b.origin.x.0,
+                        b.origin.y.0,
+                        b.origin.x.0 + b.size.width.0,
+                        b.origin.y.0 + b.size.height.0,
+                    )
+                })
+                .ok_or_else(|| format!("no {label} pill at {width}x{height}"))
+        };
+        let slot_pill = pill("Slot")?;
+        let name_pill = pill("Name")?;
+        for (label, bounds) in [("Slot", slot_pill), ("Name", name_pill)] {
+            assert!(
+                bounds.3 < header_y,
+                "the {label} order pill must stay above the table header at {width}x{height}"
+            );
+            assert!(
+                bounds.2 <= width,
+                "the {label} order pill must stay inside the window at {width}x{height}"
+            );
+        }
+        assert!(
+            slot_pill.2 <= name_pill.0 + 0.5,
+            "the order pills must not overlap at {width}x{height}: Slot {slot_pill:?}, Name {name_pill:?}"
+        );
+        headless
+            .press("role:radio[Name]")
+            .map_err(|error| format!("pressing Name order at {width}x{height}: {error}"))?;
+        assert!(
+            headless.screen().selected("role:radio[Name]")?,
+            "the Name order pill must be pressable at {width}x{height}"
+        );
+        headless.press("role:radio[Slot]")?;
+        assert!(
+            headless.screen().selected("role:radio[Slot]")?,
+            "the Slot order pill must be pressable at {width}x{height}"
+        );
 
         headless.press("role:button[History]")?;
         headless.wait_for("Version History Catalog")?;
@@ -415,4 +835,215 @@ fn lowest_visible_text_bottom(headless: &nsh_testing::Headless) -> f32 {
         .filter(|(text, _)| !text.text.visible_text().trim().is_empty())
         .map(|(_, bounds)| bounds.origin.y.0 + bounds.size.height.0)
         .fold(0.0f32, f32::max)
+}
+
+#[test]
+fn roster_multi_select_chrome_and_batch_dialog_fit_supported_windows() -> Result<(), String> {
+    for (width, height) in [(1280.0, 840.0), (1000.0, 720.0), (800.0, 600.0)] {
+        let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+        let mut headless = start_headless_at(width, height);
+        headless.wait_for("Unit Studio")?;
+        let row_top_before = headless
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|node| node.test_id.as_deref() == Some("roster-row-0"))
+            .map(|node| node.bounds.origin.y.0)
+            .ok_or_else(|| format!("no roster row before selecting at {width}x{height}"))?;
+        headless.press("role:button[Select Multiple]")?;
+        headless.wait_for("role:button[Done]")?;
+        headless
+            .press("role:button >> text:/#02/ >> nth=0")
+            .map_err(|error| format!("selecting #02 at {width}x{height}: {error}"))?;
+        headless.wait_for("text:/1 selected/")?;
+        headless.wait_for("role:button[Batch Edit…]")?;
+        assert_visible_text_fits(&headless, width, height);
+        let nodes = headless.screen().layout_nodes();
+        // The sort control shares the search row; its pills must stay inside the roster column,
+        // above the first row, side by side, and both must remain pressable at every width.
+        let row = nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some("roster-row-0"))
+            .map(|node| node.bounds)
+            .ok_or_else(|| format!("no roster row after selecting at {width}x{height}"))?;
+        let sort_text = |label: &str| -> Result<(f32, f32, f32, f32), String> {
+            let node = nodes
+                .iter()
+                .filter(|node| node.text.is_some())
+                .filter(|node| {
+                    node.bounds.origin.x.0 >= row.origin.x.0 - 0.5
+                        && node.bounds.origin.x.0 + node.bounds.size.width.0
+                            <= row.origin.x.0 + row.size.width.0 + 0.5
+                        && node.bounds.origin.y.0 < row.origin.y.0
+                })
+                .find(|node| {
+                    node.text
+                        .as_ref()
+                        .is_some_and(|text| text.text.visible_text().trim() == label)
+                })
+                .ok_or_else(|| {
+                    format!("no {label} sort pill inside the roster at {width}x{height}")
+                })?;
+            let b = node.bounds;
+            Ok((
+                b.origin.x.0,
+                b.origin.y.0,
+                b.origin.x.0 + b.size.width.0,
+                b.origin.y.0 + b.size.height.0,
+            ))
+        };
+        let roster_sort = sort_text("Roster")?;
+        let name_sort = sort_text("Name")?;
+        for (label, bounds) in [("Roster", roster_sort), ("Name", name_sort)] {
+            assert!(
+                bounds.3 <= row.origin.y.0 + 0.5,
+                "{label} sort pill must stay above the first roster row at {width}x{height}"
+            );
+        }
+        assert!(
+            roster_sort.2 <= name_sort.0 + 0.5,
+            "the sort pills must not overlap each other at {width}x{height}: Roster {roster_sort:?}, Name {name_sort:?}"
+        );
+        headless
+            .press("role:radio[Name]")
+            .map_err(|error| format!("pressing Name sort at {width}x{height}: {error}"))?;
+        headless.wait_for("role:radio[Name]")?;
+        assert!(
+            headless.screen().selected("role:radio[Name]")?,
+            "the Name sort pill must be pressable at {width}x{height}"
+        );
+        headless.press("role:radio[Roster]")?;
+        assert!(
+            headless.screen().selected("role:radio[Roster]")?,
+            "the Roster sort pill must be pressable at {width}x{height}"
+        );
+        // The title-row toggle must stay inside the roster column, not just the window.
+        let nodes = headless.screen().layout_nodes();
+        let row = nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some("roster-row-0"))
+            .map(|node| node.bounds)
+            .ok_or_else(|| format!("no roster row at {width}x{height}"))?;
+        // Entering multi-select replaces the action row instead of inserting a new bar, so the
+        // first row must not move down and shrink the visible roster.
+        assert!(
+            (row.origin.y.0 - row_top_before).abs() <= 0.5,
+            "multi-select must not push the roster down at {width}x{height}: before {row_top_before}, after {}",
+            row.origin.y.0
+        );
+        let left = row.origin.x.0;
+        let right = left + row.size.width.0;
+        let mut header_texts = Vec::new();
+        let delete_label = format!("Delete #{:02}…", 1);
+        for label in [
+            "Character Roster",
+            "Done",
+            "1 selected",
+            "Batch Edit…",
+            "Clear",
+            delete_label.as_str(),
+        ] {
+            let text = text_node(&nodes, label)
+                .ok_or_else(|| format!("{label:?} missing at {width}x{height}"))?;
+            let content = text.text.as_ref().expect("text node").content;
+            assert!(
+                content.origin.x.0 >= left - 0.5
+                    && content.origin.x.0 + content.size.width.0 <= right + 0.5,
+                "{label:?} escapes the roster column at {width}x{height}: {content:?} not inside [{left}, {right}]",
+            );
+            assert!(
+                content.origin.y.0 + content.size.height.0 <= row.origin.y.0 + 0.5,
+                "{label:?} must stay above the roster rows at {width}x{height}: {content:?} vs row {row:?}"
+            );
+            header_texts.push((label, content));
+        }
+        for (index, (first_label, first)) in header_texts.iter().enumerate() {
+            for (second_label, second) in &header_texts[index + 1..] {
+                let overlap_x = (first.origin.x.0 + first.size.width.0)
+                    .min(second.origin.x.0 + second.size.width.0)
+                    - first.origin.x.0.max(second.origin.x.0);
+                let overlap_y = (first.origin.y.0 + first.size.height.0)
+                    .min(second.origin.y.0 + second.size.height.0)
+                    - first.origin.y.0.max(second.origin.y.0);
+                assert!(
+                    overlap_x <= 0.5 || overlap_y <= 0.5,
+                    "{first_label:?} overlaps {second_label:?} at {width}x{height}: {first:?} / {second:?}"
+                );
+            }
+        }
+
+        headless.press("role:button[Batch Edit…]")?;
+        headless.wait_for("role:dialog[Batch Edit Levels]")?;
+        assert_visible_text_fits(&headless, width, height);
+        let nodes = headless.screen().layout_nodes();
+        let (panel, inside) =
+            text_common_ancestor(&nodes, &["Batch Edit Levels", "Cancel", "Apply"])
+                .ok_or_else(|| format!("no batch dialog panel at {width}x{height}"))?;
+        assert!(
+            panel.bounds.origin.x.0 >= -0.5
+                && panel.bounds.origin.y.0 >= -0.5
+                && panel.bounds.origin.x.0 + panel.bounds.size.width.0 <= width + 0.5
+                && panel.bounds.origin.y.0 + panel.bounds.size.height.0 <= height + 0.5,
+            "batch dialog panel is outside the window at {width}x{height}: {:?}",
+            panel.bounds
+        );
+        assert_panel_text_is_contained_and_disjoint(
+            &nodes,
+            &panel,
+            &inside,
+            &format!("batch dialog at {width}x{height}"),
+        );
+        // Dialog text must also stay between the window's top and bottom edges.
+        for label in ["Batch Edit Levels", "Cancel", "Apply"] {
+            let node = headless
+                .screen()
+                .layout_nodes()
+                .into_iter()
+                .find(|node| {
+                    node.text
+                        .as_ref()
+                        .is_some_and(|text| text.text.visible_text().trim() == label)
+                })
+                .ok_or_else(|| format!("{label:?} missing at {width}x{height}"))?;
+            let content = node.text.expect("text node").content;
+            let bottom = content.origin.y.0 + content.size.height.0;
+            assert!(
+                content.origin.y.0 >= -0.5 && bottom <= height + 0.5,
+                "{label:?} is vertically cropped at {width}x{height}: {content:?}"
+            );
+        }
+
+        // A filter that hides the inspected record must explain it inside the roster column
+        // and keep its Clear filter action reachable at every supported width.
+        headless.press_key("escape")?;
+        headless.wait_for_gone(
+            "role:dialog[Batch Edit Levels]",
+            std::time::Duration::from_secs(3),
+        )?;
+        headless.type_text("label:Filter name or class…", "Leda")?;
+        headless.wait_for("Current character is not in the filtered results.")?;
+        headless.wait_for("role:button[Clear filter]")?;
+        let notice_nodes = headless.screen().layout_nodes();
+        for label in [
+            "Current character is not in the filtered results.",
+            "Clear filter",
+        ] {
+            let text = text_node(&notice_nodes, label)
+                .ok_or_else(|| format!("{label:?} missing at {width}x{height}"))?;
+            let content = text.text.as_ref().expect("text node").content;
+            assert!(
+                content.origin.x.0 >= left - 0.5
+                    && content.origin.x.0 + content.size.width.0 <= right + 0.5
+                    && content.origin.y.0 >= -0.5
+                    && content.origin.y.0 + content.size.height.0 <= height + 0.5,
+                "{label:?} escapes the roster column at {width}x{height}: {content:?}"
+            );
+        }
+        headless.press("role:button[Clear filter]")?;
+        headless.wait_for_gone(
+            "text:/Current character is not in the filtered results./",
+            std::time::Duration::from_secs(3),
+        )?;
+    }
+    Ok(())
 }

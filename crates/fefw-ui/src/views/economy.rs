@@ -7,14 +7,13 @@
 //! - Numeric commits validate and publish through the active workspace session
 
 use fefw_core::app::workspace::NumericField;
-use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    ButtonSize, ButtonVariant, DraftCallback, NumberInputProps, card_panel, format_integer,
-    ui_button, ui_number_input,
+    ButtonSize, ButtonVariant, DraftCallback, NumberInputProps, card_panel, choice_chip,
+    format_integer, ui_button, ui_number_input,
 };
 use crate::views::number_input_labels;
 
@@ -340,11 +339,10 @@ fn currency_control_row(
         state.with(|s| s.refresh_pending_change_count());
     });
 
-    let mut row_view = view()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .child(ui_number_input(
+    // Fixed lane for the numeric field: the range hint inside it changes width with the
+    // value, and without a lane the preset buttons start at a different x in every row.
+    let mut row_view = view().flex_row().items_center().gap(px(8.0)).child(
+        view().w(px(260.0)).child(ui_number_input(
             NumberInputProps::new(
                 sig,
                 0u32,
@@ -366,7 +364,8 @@ fn currency_control_row(
             .suffix(suffix.clone())
             .reset_token(reset_token)
             .on_draft(on_draft),
-        ));
+        )),
+    );
 
     for &add_amount in presets {
         let btn_label = format!("+{}", format_integer(i64::from(add_amount)));
@@ -478,51 +477,21 @@ fn setting_row(label: impl Into<String>, controls: impl IntoElement) -> impl Int
 }
 
 fn selectable_btn(
-    label_fn: impl Fn() -> String + 'static,
+    label_fn: impl Fn() -> String + 'static + Copy,
     val: u8,
     active: Signal<u8>,
     active_bg: nsh_core::element::AdaptiveColor,
-    on_select: impl Fn(u8) + 'static,
+    on_select: impl Fn(u8) + 'static + Copy,
 ) -> impl IntoElement {
-    button()
-        .px(px(10.0))
-        .py(px(4.0))
-        .rounded_md()
-        .border(px(1.0))
-        .border_color(move || {
-            if active.get() == val {
-                colors::BG_BTN_PRIMARY_HOVER
-            } else {
-                colors::BORDER_DEFAULT
-            }
-        })
-        .bg(move || {
-            if active.get() == val {
-                active_bg
-            } else {
-                colors::BG_BTN_SECONDARY
-            }
-        })
-        .active(|s| s.bg(colors::BG_BTN_PRIMARY_ACTIVE))
-        .role(AccessibilityRole::Radio)
-        .selected(move || active.get() == val)
-        .focus_visible(|style| style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
-        .child(
-            text(label_fn)
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || {
-                    if active.get() == val {
-                        colors::TEXT_ON_PRIMARY
-                    } else {
-                        colors::TEXT_SECONDARY
-                    }
-                }),
-        )
-        .on_press(move |_: &()| {
+    choice_chip(
+        label_fn,
+        move || active.get() == val,
+        active_bg,
+        move || {
             active.set(val);
             on_select(val);
-        })
+        },
+    )
 }
 
 fn segmented_btn(

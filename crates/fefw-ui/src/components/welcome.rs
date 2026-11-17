@@ -19,6 +19,17 @@ pub fn render_welcome_screen(
     folder_dialog_path: Signal<String>,
     folder_dialog_error: Signal<Option<String>>,
 ) -> impl IntoElement {
+    // The hero button is the only folder affordance on this screen, so it owns the focus that
+    // returns when the folder dialog closes.
+    let hero_ref = element_ref();
+    let hero_was_open = signal(false);
+    effect(move || {
+        let open = folder_dialog_open.get();
+        if hero_was_open.get() && !open {
+            hero_ref.focus();
+        }
+        hero_was_open.set(open);
+    });
     view()
         .flex_1()
         .flex_col()
@@ -29,7 +40,7 @@ pub fn render_welcome_screen(
         .bg(colors::BG_APP)
         .child(dynamic(move || {
             let _ = lang_signal.get();
-            let (title, desc, open_folder_lbl, g_title, g_atomic, g_snap, g_history) =
+            let (title, desc, open_folder_lbl, g_title, g_atomic, g_snap, g_history, g_convoy) =
                 state.with(|s| {
                     (
                         s.t("empty_state.title"),
@@ -39,6 +50,7 @@ pub fn render_welcome_screen(
                         s.t("empty_state.guarantee_atomic"),
                         s.t("empty_state.guarantee_snapshot"),
                         s.t("empty_state.guarantee_history"),
+                        s.t("empty_state.guarantee_convoy"),
                     )
                 });
 
@@ -95,22 +107,25 @@ pub fn render_welcome_screen(
                                 .items_center()
                                 .justify_center()
                                 .pt(px(8.0))
-                                .child(ui_button(
-                                    open_folder_lbl,
-                                    ButtonVariant::Primary,
-                                    ButtonSize::Lg,
-                                    move || {
-                                        folder_dialog_path.set(state.with(|s| {
-                                            s.config
-                                                .last_game_folder
-                                                .as_ref()
-                                                .map(|path| path.display().to_string())
-                                                .unwrap_or_default()
-                                        }));
-                                        folder_dialog_error.set(None);
-                                        folder_dialog_open.set(true);
-                                    },
-                                )),
+                                .child(
+                                    ui_button(
+                                        open_folder_lbl,
+                                        ButtonVariant::Primary,
+                                        ButtonSize::Lg,
+                                        move || {
+                                            folder_dialog_path.set(state.with(|s| {
+                                                s.config
+                                                    .last_game_folder
+                                                    .as_ref()
+                                                    .map(|path| path.display().to_string())
+                                                    .unwrap_or_default()
+                                            }));
+                                            folder_dialog_error.set(None);
+                                            folder_dialog_open.set(true);
+                                        },
+                                    )
+                                    .element_ref(&hero_ref),
+                                ),
                         ),
                 )
                 // 2. Safety & Engineering Highlights
@@ -144,22 +159,28 @@ pub fn render_welcome_screen(
                             view()
                                 .flex_col()
                                 .gap(px(4.0))
-                                .child(
-                                    text(format!("• {g_atomic}"))
-                                        .text_xs()
-                                        .text_color(colors::TEXT_SECONDARY),
-                                )
-                                .child(
-                                    text(format!("• {g_snap}"))
-                                        .text_xs()
-                                        .text_color(colors::TEXT_SECONDARY),
-                                )
-                                .child(
-                                    text(format!("• {g_history}"))
-                                        .text_xs()
-                                        .text_color(colors::TEXT_SECONDARY),
-                                ),
+                                .child(guarantee_line(g_atomic))
+                                .child(guarantee_line(g_snap))
+                                .child(guarantee_line(g_history))
+                                .child(guarantee_line(g_convoy)),
                         ),
                 )
         }))
+}
+
+/// One guarantee bullet: the marker keeps its own column so wrapped lines indent under the
+/// text instead of starting at the bullet.
+fn guarantee_line(text_value: String) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_start()
+        .gap(px(6.0))
+        .child(text("•").text_xs().text_color(colors::TEXT_SECONDARY))
+        .child(
+            text(text_value)
+                .flex_1()
+                .min_w(px(0.0))
+                .text_xs()
+                .text_color(colors::TEXT_SECONDARY),
+        )
 }

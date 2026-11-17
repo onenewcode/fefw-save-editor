@@ -28,8 +28,8 @@ use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
     BadgeVariant, ButtonSize, ButtonVariant, DataTableLabels, DataTableProps, NumberInputProps,
-    TableColumnDef, card_panel, category_filter_bar, search_input_box, ui_badge, ui_button,
-    ui_data_table, ui_number_input,
+    TableColumnDef, card_panel, category_filter_bar, search_input_box_with_change, ui_badge,
+    ui_button, ui_data_table, ui_number_input,
 };
 use crate::views::number_input_labels;
 
@@ -45,18 +45,20 @@ struct ConvoyItemDisplay {
     forge_level: String,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn convoy_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
     drafts_revision: Signal<u64>,
     compact: bool,
+    search_query: Signal<String>,
+    active_cat: Signal<usize>,
+    current_page: Signal<usize>,
+    page_size: Signal<usize>,
+    sort_mode: Signal<usize>,
 ) -> impl IntoElement {
     let convoy_rev = signal(0usize);
-    let search_query = signal(state.with(|s| s.convoy_search.clone()));
-    let active_cat = signal(0usize);
-    let current_page = signal(0usize);
-    let page_size = signal(50usize);
     let number_labels = number_input_labels(state);
     // Repeated rows need pane-owned signals for presets and per-row reset tokens. Create the
     // full capacity up front so structural repair/salvage can populate slots without creating
@@ -105,6 +107,9 @@ pub fn convoy_pane(
         ]
     });
     let cat_bar = category_filter_bar(&cat_names, active_cat, Some(current_page));
+    // The order control shows the current order the way the category bar shows the current
+    // filter, so the table never silently reorders without saying how.
+    let sort_names = state.with(|s| vec![s.t("convoy.sort_slot"), s.t("convoy.sort_name")]);
 
     let (
         title_text,
@@ -168,7 +173,11 @@ pub fn convoy_pane(
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
-                    .child(search_input_box(search_ph, search_query))
+                    .child(search_input_box_with_change(
+                        search_ph,
+                        search_query,
+                        move |_| current_page.set(0),
+                    ))
                     .child(
                         view()
                             .flex_row()
@@ -263,6 +272,11 @@ pub fn convoy_pane(
                     .items_center()
                     .justify_between()
                     .child(cat_bar)
+                    .child(view().flex_none().child(category_filter_bar(
+                        &sort_names,
+                        sort_mode,
+                        Some(current_page),
+                    )))
                     .child(
                         text(move || {
                             let _ = convoy_rev.get();
@@ -404,6 +418,20 @@ pub fn convoy_pane(
                 }
             })
             .collect();
+
+        // The table's own order: slot/archive order by default, item name A–Z on request. Name
+        // order lists occupied slots first — otherwise the 1,200+ empty slots would fill every
+        // page before the first item — then compares the localized label, falling back to the
+        // slot so equal names stay stable. It never looks at the quantity being edited.
+        let mut filtered_slots = filtered_slots;
+        if sort_mode.get() == 1 {
+            filtered_slots.sort_by(|a, b| {
+                a.is_empty
+                    .cmp(&b.is_empty)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                    .then_with(|| a.slot_idx.cmp(&b.slot_idx))
+            });
+        }
 
         // Columns specification for DataTable
         let (slot_width, name_width, category_width, quantity_width, forge_width) = if compact {
@@ -565,7 +593,7 @@ pub fn convoy_pane(
                     let clear_lbl = clear_btn_lbl_clone.clone();
                     view().flex_row().gap(px(6.0)).child(ui_button(
                         clear_lbl,
-                        ButtonVariant::Danger,
+                        ButtonVariant::DangerGhost,
                         ButtonSize::Sm,
                         {
                             let row_qty = row_qty.clone();

@@ -8,6 +8,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: write
+
 jobs:
   build-release:
     name: Build Release on ${{ matrix.os }} (${{ matrix.target }})
@@ -19,15 +22,18 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             artifact_name: fefw-editor-windows-x64.zip
-            binary_name: fefw-editor.exe
+            ui_binary: fefw-ui.exe
+            cli_binary: fefw-editor.exe
           - os: macos-latest
             target: aarch64-apple-darwin
             artifact_name: fefw-editor-macos-arm64.tar.gz
-            binary_name: fefw-editor
+            ui_binary: fefw-ui
+            cli_binary: fefw-editor
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             artifact_name: fefw-editor-linux-x86_64.tar.gz
-            binary_name: fefw-editor
+            ui_binary: fefw-ui
+            cli_binary: fefw-editor
 
     steps:
       - name: Checkout Repository
@@ -43,28 +49,42 @@ jobs:
         with:
           key: ${{ matrix.target }}-release
 
-      - name: Build Release Binary
-        run: cargo build --release --target ${{ matrix.target }} --bin fefw-editor
+      - name: Install Linux System Dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
+
+      - name: Fetch Game Catalog Data
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: sh tools/fetch_data.sh
+
+      - name: Build Release Binaries
+        run: |
+          cargo build --release --target ${{ matrix.target }} --bin fefw-ui --bin fefw-editor
 
       - name: Package Artifact (Windows)
         if: matrix.os == 'windows-latest'
         shell: bash
         run: |
           mkdir dist
-          cp target/${{ matrix.target }}/release/fefw-editor.exe dist/
-          cp -R crates/fefw-assets/locales dist/locales
-          cd dist
-          FEFW_LOCALES_DIR=locales ./fefw-editor.exe locales
-          7z a ../${{ matrix.artifact_name }} *
+          cp target/${{ matrix.target }}/release/${{ matrix.ui_binary }} dist/
+          cp target/${{ matrix.target }}/release/${{ matrix.cli_binary }} dist/
+          cp -R crates/fefw-assets/data dist/data
+          cp -R crates/fefw-ui/locales dist/locales
+          7z a ../${{ matrix.artifact_name }} dist/*
 
       - name: Package Artifact (Unix)
         if: matrix.os != 'windows-latest'
         shell: bash
         run: |
           mkdir dist
-          cp target/${{ matrix.target }}/release/fefw-editor dist/
-          cp -R crates/fefw-assets/locales dist/locales
-          FEFW_LOCALES_DIR=dist/locales ./dist/fefw-editor locales
+          cp target/${{ matrix.target }}/release/${{ matrix.ui_binary }} dist/
+          cp target/${{ matrix.target }}/release/${{ matrix.cli_binary }} dist/
+          cp -R crates/fefw-assets/data dist/data
+          cp -R crates/fefw-ui/locales dist/locales
           tar -czvf ${{ matrix.artifact_name }} -C dist .
 
       - name: Generate SHA256 Checksum
@@ -83,3 +103,34 @@ jobs:
             ${{ matrix.artifact_name }}
             ${{ matrix.artifact_name }}.sha256
           generate_release_notes: true
+
+  publish-catalog-data:
+    name: Publish Game Catalog Data Asset
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: catalog-data-release
+
+      - name: Fetch Game Catalog Data
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: sh tools/fetch_data.sh
+
+      - name: Pack Catalog Data Archive
+        run: cargo run --quiet -p fefw-extractor -- data pack
+
+      - name: Upload Catalog Data Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            crates/fefw-assets/fefw-assets-data.tar.zst
+            crates/fefw-assets/fefw-assets-data.tar.zst.sha256

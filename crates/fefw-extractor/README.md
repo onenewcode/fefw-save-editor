@@ -13,7 +13,7 @@
    - Strictly follows Nintendo Switch MSBT binary specifications and the runtime entity ID hash (low 32 bits of FNV-1 64), ensuring generated keys match the IDs stored in save files.
 3. **Strict Language Decoupling**:
    - Extracted datasets are organized into language-specific folders (e.g., `data/en/`, `data/ja/`, `data/zh/`).
-   - Language-free relationship topology (`data/common/`) is maintained as tracked catalog data: `data/common/support_topology.yml` is the tracked source of truth, and the `common` subcommand compiles it into `data/common/common.rkyv`; `extract` writes only the language bundles.
+   - Language-free relationship topology is maintained as tracked text: `crates/fefw-assets/catalog-source/support_topology.yml` is the source of truth, and the `common` subcommand compiles it into `data/common/common.rkyv`; `extract` writes only the language bundles. The compiled `data/` tree itself is published as a GitHub Release asset instead of being tracked.
 
 ---
 
@@ -125,10 +125,14 @@ crates/fefw-assets/data/
 │   ├── skills.yml
 │   ├── units.yml
 │   └── flags.yml
-└── common/                 # Tracked language-free topology (not written by `extract`)
-    ├── support_topology.yml   # Tracked source of truth
+└── common/                 # Language-free topology (not written by `extract`)
     └── common.rkyv            # Compiled by `fefw-extractor common`
 ```
+
+`crates/fefw-assets/data/` is a fetched artifact: it is not tracked by Git, ships as the
+`fefw-assets-data.tar.zst` release asset, and `crates/fefw-assets/build.rs` fails the build when
+it is missing. The tracked topology source lives at
+`crates/fefw-assets/catalog-source/support_topology.yml`.
 
 ### Localized Entity Specification
 Each entity uses its 8-character lowercase hexadecimal hash as key:
@@ -166,10 +170,44 @@ cargo run -p fefw-extractor -- extract --rom /path/to/extracted/romfs --out crat
 cargo run -p fefw-extractor -- common
 ```
 
-`common` reads `data/common/support_topology.yml` (pairs, support point hashes, and the canonical
-support id to unit PID hash mapping), verifies every mapping's `pid_hash` against its recorded
-`pid`, and refuses to write an archive whose topology or character mapping is empty. `--source` and
-`--out` override the directories; relative defaults resolve against the current directory.
+`common` reads `crates/fefw-assets/catalog-source/support_topology.yml` (pairs, support point
+hashes, and the canonical support id to unit PID hash mapping) and writes
+`crates/fefw-assets/data/common/common.rkyv`. When a mapping records the `pid` its hash came from,
+the hash is re-derived and verified; regenerated sources omit `pid` because the compiled archive
+stores only the hash. The command refuses to write an archive whose topology or character mapping
+is empty. `--source` and `--out` override the directories; relative defaults resolve against the
+current directory.
+
+**Catalog data release**:
+
+```bash
+# Fetch and install the published catalog (release asset, checksum verified)
+cargo run -p fefw-extractor -- data fetch
+cargo run -p fefw-extractor -- data fetch --tag data-v1 --data /tmp/catalog
+
+# Pack the local catalog into fefw-assets-data.tar.zst + .sha256
+cargo run -p fefw-extractor -- data pack
+
+# Verify an archive, or the installed catalog
+cargo run -p fefw-extractor -- data verify --archive crates/fefw-assets/fefw-assets-data.tar.zst
+cargo run -p fefw-extractor -- data verify
+
+# Publish the archive and checksum to a GitHub release (creates the release when needed)
+cargo run -p fefw-extractor -- data upload --tag data-v1
+
+# Regenerate the tracked topology source from a fetched common.rkyv
+cargo run -p fefw-extractor -- data export-topology
+```
+
+`data fetch` resolves an explicit `--tag`, `FEFW_DATA_RELEASE_TAG`, or the newest release that
+carries the asset; it downloads through the GitHub API asset endpoint using `GITHUB_TOKEN`,
+`GH_TOKEN`, or `gh auth token`, verifies the detached `.sha256`, and installs the catalog through a
+sibling staging directory that is renamed into place. The archive carries `manifest.json` with the
+archive layout version, generator, common catalog format version, sorted language list, and a
+SHA-256 and byte length per file. HTTP uses the system `curl` binary, so the tool adds no TLS or
+HTTP crate. On a fresh checkout run `tools/fetch_data.sh`, which wraps the bootstrap
+(`FEFW_DATA_BOOTSTRAP=1 cargo run -p fefw-extractor -- data fetch`) because the crate build script
+rejects a workspace without catalog data.
 
 ### Field diagnostics
 

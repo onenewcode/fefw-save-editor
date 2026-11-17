@@ -1,6 +1,5 @@
 //! History version catalog list view (with Recycle Bin toggle, batch selection, filtering, and sorting).
 
-use nsh_base::input;
 use nsh_core::prelude::*;
 use std::time::Duration;
 
@@ -9,7 +8,10 @@ use fefw_core::infra::history::version::{VersionRecord, VersionSourceKind, Versi
 use crate::state::AppState;
 use crate::state::history::HistorySubMode;
 use crate::theme::colors;
-use crate::ui::{BadgeVariant, ButtonSize, ButtonVariant, card_panel, ui_badge, ui_button};
+use crate::ui::{
+    BadgeVariant, ButtonSize, ButtonVariant, card_panel, search_input_box_with_change, ui_badge,
+    ui_button,
+};
 
 fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -40,23 +42,20 @@ pub fn history_list_pane(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     sub_mode: Signal<HistorySubMode>,
+    search_text: Signal<String>,
+    sort_desc: Signal<bool>,
 ) -> impl IntoElement {
-    let (initial_revision, initial_trash, return_focus, initial_search, initial_sort) =
-        state.with(|s| {
-            s.history_view.poll_note_save();
-            (
-                s.history_view.catalog_revision,
-                s.history_view.is_trash_view,
-                s.history_view.return_note_focus.take(),
-                s.history_view.search_query.clone(),
-                s.history_view.sort_descending,
-            )
-        });
+    let (initial_revision, initial_trash, return_focus) = state.with(|s| {
+        s.history_view.poll_note_save();
+        (
+            s.history_view.catalog_revision,
+            s.history_view.is_trash_view,
+            s.history_view.return_note_focus.take(),
+        )
+    });
     let revision = signal(initial_revision);
     let trash_view = signal(initial_trash);
     let focus_pending = signal(return_focus);
-    let search_text = signal(initial_search);
-    let sort_desc = signal(initial_sort);
     let scope_button = element_ref();
     if state.with(|s| {
         s.history_view
@@ -137,17 +136,11 @@ pub fn history_list_pane(
                 .items_center()
                 .gap(px(10.0))
                 .child(
-                    input()
-                        .flex_1()
-                        .text_sm()
-                        .placeholder(state.with(|s| s.t("history.filter_placeholder")))
-                        .value(move || search_text.get())
-                        .on_change(move |new_val: &str| {
-                            let s = new_val.to_string();
-                            state.with(|st| st.history_view.search_query = s.clone());
-                            search_text.set(s);
-                            revision.update(|v| *v = v.wrapping_add(1));
-                        }),
+                    view().flex_1().child(search_input_box_with_change(
+                        state.with(|s| s.t("history.filter_placeholder")),
+                        search_text,
+                        move |_| revision.update(|v| *v = v.wrapping_add(1)),
+                    )),
                 )
                 .child(ui_button(
                     move || {
@@ -160,8 +153,8 @@ pub fn history_list_pane(
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     move || {
-                        sort_desc.update(|v| *v = !*v);
-                        state.with(|st| st.history_view.sort_descending = sort_desc.get());
+                        let next = !sort_desc.get();
+                        sort_desc.set(next);
                         revision.update(|v| *v = v.wrapping_add(1));
                     },
                 )),

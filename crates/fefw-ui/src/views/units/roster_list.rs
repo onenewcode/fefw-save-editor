@@ -7,18 +7,26 @@
 //!   behind a confirmation
 //! - The add flow chooses a character that exists in the game catalog instead of inventing one
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
-use nsh_base::button;
+use nsh_core::keymap::When;
 use nsh_core::prelude::*;
+
+use fefw_core::app::workspace::{NumericField, OpaqueRecordId};
 
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    BadgeVariant, ButtonSize, ButtonVariant, ConfirmDialogProps, DialogVariant, confirm_dialog,
-    search_input_box, ui_badge, ui_button,
+    BadgeVariant, ButtonSize, ButtonVariant, ConfirmDialogProps, DialogVariant, NumberInputProps,
+    category_filter_bar, confirm_dialog, form_dialog, search_input_box, ui_badge, ui_button,
+    ui_number_input, ui_selectable_row,
 };
+use crate::views::number_input_labels;
 use crate::views::units::new_unit::new_unit_dialog;
+use crate::views::units::unit_draft_key;
 
 #[derive(Debug)]
 enum RosterMutationResult {
@@ -31,6 +39,198 @@ enum RosterMutationResult {
     },
 }
 
+/// The roster rows the filter searches: `(index, name, class, level, hp, max_hp)`.
+type RosterRow = (usize, String, String, u8, u32, u32);
+
+fn roster_rows(state: Stored<AppState>) -> Vec<RosterRow> {
+    state.with(|s| {
+        s.save_file
+            .as_ref()
+            .and_then(|f| f.units().ok())
+            .map(|units| {
+                units
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, u)| {
+                        let name = s.unit_name(u.person_id, Some(idx));
+                        let class_name = s.job_name(u.active_class);
+                        (idx, name, class_name, u.level, u.hp, u.max_hp)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn roster_row_matches(row: &RosterRow, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let (idx, name, class_name, _, _, _) = row;
+    name.to_lowercase().contains(query)
+        || class_name.to_lowercase().contains(query)
+        || format!("#{}", idx + 1).contains(query)
+}
+
+fn filtered_roster_rows(rows: Vec<RosterRow>, query: &str) -> Vec<RosterRow> {
+    rows.into_iter()
+        .filter(|row| roster_row_matches(row, query))
+        .collect()
+}
+
+/// Filtered rows in display order: roster order by default, localized name A–Z otherwise.
+/// Name sorting is stable and does not move rows when a level or HP is edited.
+fn ordered_roster_rows(rows: Vec<RosterRow>, query: &str, sort: usize) -> Vec<RosterRow> {
+    let mut rows = filtered_roster_rows(rows, query);
+    if sort == 1 {
+        rows.sort_by(|a, b| {
+            a.1.to_lowercase()
+                .cmp(&b.1.to_lowercase())
+                .then_with(|| a.0.cmp(&b.0))
+        });
+    }
+    rows
+}
+
+/// Visible row indexes in display order, used by the search field's arrow navigation.
+fn visible_roster_indices(state: Stored<AppState>, query: &str, sort: usize) -> Vec<usize> {
+    ordered_roster_rows(roster_rows(state), query, sort)
+        .into_iter()
+        .map(|(idx, _, _, _, _, _)| idx)
+        .collect()
+}
+
+/// Binds the roster search's arrow, Home and End navigation. Mounted only while the search
+/// has focus, so moving focus to a dialog, picker, or numeric field unmounts it and leaves
+/// those keys to that target.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bind_roster_search_keys(
+    state: Stored<AppState>,
+    selected_unit: Signal<usize>,
+    search_text: Signal<String>,
+    search_focused: Signal<bool>,
+    nav_active: Signal<bool>,
+    reveal_selected: Signal<Option<usize>>,
+    viewport_height: Signal<f32>,
+    row_height: Signal<f32>,
+    sort_mode: Signal<usize>,
+) {
+    for (key, forward) in [("down", true), ("up", false)] {
+        on_key_with(
+            key,
+            KeyOptions {
+                when: When::Always,
+                pass_through: true,
+                ..KeyOptions::default()
+            },
+            move |_| {
+                // A key event can arrive after the pane owner is disposed; stale handlers
+                // must not write signals they no longer own.
+                if search_focused.try_get() != Some(true) {
+                    return;
+                }
+                let visible = visible_roster_indices(
+                    state,
+                    &search_text.get().to_lowercase(),
+                    sort_mode.get(),
+                );
+                if visible.is_empty() {
+                    return;
+                }
+                nav_active.try_set(true);
+                let current = selected_unit.get();
+                let position = visible.iter().position(|&idx| idx == current);
+                let next = if forward {
+                    position.map_or(0, |pos| (pos + 1) % visible.len())
+                } else {
+                    position.map_or(visible.len() - 1, |pos| {
+                        (pos + visible.len() - 1) % visible.len()
+                    })
+                };
+                selected_unit.set(visible[next]);
+                state.with(|s| s.selected_unit_idx = visible[next]);
+                reveal_selected.try_set(Some(visible[next]));
+            },
+        );
+    }
+    for (key, forward) in [("pagedown", true), ("pageup", false)] {
+        on_key_with(
+            key,
+            KeyOptions {
+                when: When::Always,
+                pass_through: true,
+                ..KeyOptions::default()
+            },
+            move |_| {
+                // A key event can arrive after the pane owner is disposed; stale handlers
+                // must not write signals they no longer own.
+                if search_focused.try_get() != Some(true) {
+                    return;
+                }
+                let visible = visible_roster_indices(
+                    state,
+                    &search_text.get().to_lowercase(),
+                    sort_mode.get(),
+                );
+                if visible.is_empty() {
+                    return;
+                }
+                nav_active.try_set(true);
+                let current = selected_unit.get();
+                // Read the live measurements here rather than a derived step signal, so a
+                // key pressed right after a layout change never uses a one-frame-old step.
+                let (viewport, row) = (viewport_height.get(), row_height.get());
+                let page = if viewport > 0.0 && row > 0.0 {
+                    (((viewport + 6.0) / (row + 6.0)).floor().max(1.0) as usize).clamp(1, 20)
+                } else {
+                    1
+                };
+                let position = visible.iter().position(|&idx| idx == current);
+                let next = match position {
+                    Some(pos) if forward => (pos + page).min(visible.len() - 1),
+                    Some(pos) => pos.saturating_sub(page),
+                    None if forward => (page - 1).min(visible.len() - 1),
+                    None => visible.len().saturating_sub(page),
+                };
+                selected_unit.set(visible[next]);
+                state.with(|s| s.selected_unit_idx = visible[next]);
+                reveal_selected.try_set(Some(visible[next]));
+            },
+        );
+    }
+    for (key, last) in [("home", false), ("end", true)] {
+        on_key_with(
+            key,
+            KeyOptions {
+                when: When::Always,
+                pass_through: true,
+                ..KeyOptions::default()
+            },
+            move |_| {
+                if search_focused.try_get() != Some(true) || nav_active.try_get() != Some(true) {
+                    return;
+                }
+                let visible = visible_roster_indices(
+                    state,
+                    &search_text.get().to_lowercase(),
+                    sort_mode.get(),
+                );
+                let target = if last {
+                    visible.last()
+                } else {
+                    visible.first()
+                };
+                let Some(target) = target.copied() else {
+                    return;
+                };
+                selected_unit.set(target);
+                state.with(|s| s.selected_unit_idx = target);
+                reveal_selected.try_set(Some(target));
+            },
+        );
+    }
+}
+
 /// Renders the left Master roster list column (fixed width 280px).
 #[allow(clippy::too_many_arguments)]
 pub fn render_roster_list(
@@ -38,13 +238,80 @@ pub fn render_roster_list(
     status_text: Signal<Option<(String, bool)>>,
     selected_unit: Signal<usize>,
     search_text: Signal<String>,
+    sort_mode: Signal<usize>,
+    scroll_offsets: Signal<Rc<RefCell<HashMap<u64, f32>>>>,
     is_dirty: Signal<bool>,
     compact: bool,
     roster_rev: Signal<usize>,
     drafts_revision: Signal<u64>,
+    reveal_selected: Signal<Option<usize>>,
+    search_focused: Signal<bool>,
+    nav_active: Signal<bool>,
+    new_unit_open: Signal<bool>,
+    confirm_delete_open: Signal<bool>,
+    multi_select: Signal<bool>,
+    multi_selection: Signal<Vec<OpaqueRecordId>>,
+    modal_open: Signal<bool>,
+    restore_anchor: Signal<bool>,
 ) -> impl IntoElement {
-    let confirm_delete_open = signal(false);
-    let new_unit_open = signal(false);
+    // A dialog closes back to the button that opened it, so the same key can reopen it.
+    let add_ref = element_ref();
+    let delete_ref = element_ref();
+    let add_was_open = signal(false);
+    let delete_was_open = signal(false);
+    let batch_open = signal(false);
+    let batch_level = signal(1u8);
+    let batch_ref = element_ref();
+    let batch_level_ref = element_ref();
+    let batch_cancel_ref = element_ref();
+    let batch_apply_ref = element_ref();
+    let batch_focus_slot = signal(0u8);
+    let batch_was_open = signal(false);
+    effect(move || {
+        let open = batch_open.get();
+        if batch_was_open.get() && !open {
+            batch_ref.focus();
+        }
+        batch_was_open.set(open);
+    });
+    effect(move || {
+        let open = new_unit_open.get();
+        if add_was_open.get() && !open {
+            add_ref.focus();
+        }
+        add_was_open.set(open);
+    });
+    effect(move || {
+        let open = confirm_delete_open.get();
+        if delete_was_open.get() && !open {
+            delete_ref.focus();
+        }
+        delete_was_open.set(open);
+    });
+    let search_ref = element_ref();
+    // Page navigation follows the measured roster viewport and row height.
+    let scroll_ref = element_ref();
+    // Restore the stored offset once, after the remounted list has been laid out; applying it at
+    // construction time would be clamped to a zero-height viewport.
+    // Read the stored offset for the file being shown right now: a remounted pane lands where the
+    // user left off, and a different file starts at the top. The id is captured so a late scroll
+    // callback cannot file this pane's offset under a different document.
+    let mounted_file = state.with(|s| s.current_file_id.map(|id| id.0));
+    // `None` means this file has no stored position yet; `Some(0.0)` means the user left it at
+    // the top, which must not be mistaken for "no anchor" and re-revealed. Presence is kept in an
+    // immutable flag as well, so the reveal decision cannot depend on whether the scroll child has
+    // already consumed the pending value.
+    let stored_offset =
+        mounted_file.and_then(|file| scroll_offsets.get_untracked().borrow().get(&file).copied());
+    let has_stored_offset = stored_offset.is_some();
+    let restore_scroll: Signal<Option<f32>> = signal(stored_offset);
+    // Bumped by every real scroll: a pending restore that is overtaken by the user's own scrolling
+    // must not drag the viewport back to the stored offset.
+    let scroll_generation = signal(0u64);
+    let roster_viewport_height = signal(0.0f32);
+    let roster_row_height = signal(0.0f32);
+    search_ref.on_focus_in(move || search_focused.set(true));
+    search_ref.on_focus_out(move || search_focused.set(false));
     let (
         roster_title,
         filter_ph,
@@ -54,6 +321,20 @@ pub fn render_roster_list(
         del_dlg_desc,
         cancel_lbl,
         units_template,
+        select_multiple_lbl,
+        done_selecting_lbl,
+        selected_count_lbl,
+        batch_edit_lbl,
+        clear_selection_lbl,
+        batch_title,
+        batch_preview,
+        batch_apply,
+        batch_empty,
+        level_label,
+        delete_inspected,
+        filtered_out_lbl,
+        clear_filter_lbl,
+        sort_names,
     ) = state.with(|s| {
         (
             s.t("units.roster_title"),
@@ -64,6 +345,20 @@ pub fn render_roster_list(
             s.t("units.delete_dialog_desc"),
             s.t("action.cancel"),
             s.t("units.units_count"),
+            s.t("units.select_multiple"),
+            s.t("units.done_selecting"),
+            s.t("units.selected_count"),
+            s.t("units.batch_edit"),
+            s.t("units.clear_selection"),
+            s.t("units.batch_title"),
+            s.t("units.batch_preview"),
+            s.t("units.batch_apply"),
+            s.t("units.batch_empty"),
+            s.t("units.level"),
+            s.t("units.delete_inspected"),
+            s.t("units.filtered_out"),
+            s.t("units.clear_filter"),
+            vec![s.t("units.sort_roster"), s.t("units.sort_name")],
         )
     });
 
@@ -91,6 +386,7 @@ pub fn render_roster_list(
             confirm_delete_open.set(true);
         }
     });
+    let batch_empty_bar = batch_empty.clone();
     let mut panel = view()
         .flex_col()
         .bg(colors::BG_CARD)
@@ -104,6 +400,19 @@ pub fn render_roster_list(
     } else {
         panel.w(px(280.0)).h_full()
     };
+    // Returning to the tab remounts the pane; once this roster has its first layout, ask the
+    // inspected row to reveal itself so the list resumes at the same object.
+    panel = panel.on_layout(move |_: &Bounds<Points>| {
+        if restore_anchor.try_get() == Some(true) {
+            restore_anchor.try_set(false);
+            // A stored offset already says where the user was: revealing the inspected row would
+            // move the viewport and (through `on_scroll`) cancel the pending restore, so the
+            // stored position wins by construction instead of by racing the reveal.
+            if !has_stored_offset {
+                reveal_selected.try_set(Some(selected_unit.get()));
+            }
+        }
+    });
     panel
         // 1. Header & Unit Count
         .child(
@@ -117,16 +426,80 @@ pub fn render_roster_list(
                         .font_weight(FontWeight::BOLD)
                         .text_color(colors::TEXT_HEADING),
                 )
-                .child(ui_badge(
-                    move || {
-                        let _ = roster_rev.get();
-                        state.with(|s| {
-                            let count = s.save_file.as_ref().map_or(0, |f| f.unit_count());
-                            units_template.replace("{count}", &count.to_string())
-                        })
-                    },
-                    BadgeVariant::Default,
-                )),
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(dynamic({
+                            let count_label = selected_count_lbl.clone();
+                            move || {
+                                if multi_select.get() {
+                                    let count_label = count_label.clone();
+                                    text(move || {
+                                        count_label.replace(
+                                            "{count}",
+                                            &multi_selection.get().len().to_string(),
+                                        )
+                                    })
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(colors::TEXT_SECONDARY)
+                                    .into_element()
+                                } else {
+                                    let units_template = units_template.clone();
+                                    ui_badge(
+                                        move || {
+                                            let _ = roster_rev.get();
+                                            state.with(|s| {
+                                                let count = s
+                                                    .save_file
+                                                    .as_ref()
+                                                    .map_or(0, |f| f.unit_count());
+                                                units_template
+                                                    .replace("{count}", &count.to_string())
+                                            })
+                                        },
+                                        BadgeVariant::Default,
+                                    )
+                                    .into_element()
+                                }
+                            }
+                        }))
+                        .child(when(
+                            move || {
+                                let _ = roster_rev.get();
+                                state.with(|s| {
+                                    s.save_file.as_ref().is_some_and(|f| f.unit_count() > 0)
+                                })
+                            },
+                            move || {
+                                let select_lbl = select_multiple_lbl.clone();
+                                let done_lbl = done_selecting_lbl.clone();
+                                ui_button(
+                                    move || {
+                                        if multi_select.get() {
+                                            done_lbl.clone()
+                                        } else {
+                                            select_lbl.clone()
+                                        }
+                                    },
+                                    ButtonVariant::Ghost,
+                                    ButtonSize::Sm,
+                                    move || {
+                                        if multi_select.get() {
+                                            multi_select.set(false);
+                                            multi_selection.set(Vec::new());
+                                        } else {
+                                            multi_select.set(true);
+                                            multi_selection.set(Vec::new());
+                                        }
+                                    },
+                                )
+                                .disabled(modal_open)
+                            },
+                        )),
+                ),
         )
         // 2. Search Input Box; a zero-unit roster has nothing to filter. The dynamic region
         // re-checks the shared roster revision, so deleting the last unit removes it.
@@ -135,213 +508,456 @@ pub fn render_roster_list(
             let has_units =
                 state.with(|s| s.save_file.as_ref().is_some_and(|f| f.unit_count() > 0));
             if has_units {
-                search_input_box(filter_ph.clone(), search_text).into_element()
+                // The order control shares the search row so the roster keeps its vertical
+                // budget at 720pt windows; the selected pill is the current order.
+                let _ = sort_mode.get();
+                view()
+                    .flex_row()
+                    .items_center()
+                    .w_full()
+                    .gap(px(6.0))
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .element_ref(&search_ref)
+                            .child(search_input_box(filter_ph.clone(), search_text)),
+                    )
+                    .child(view().flex_none().child(category_filter_bar(
+                        &sort_names.clone(),
+                        sort_mode,
+                        None,
+                    )))
+                    .into_element()
             } else {
                 view().into_element()
             }
         }))
-        // 3. Lifecycle actions sit beside the list they affect, not below a long scroll area.
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .w_full()
-                .gap(px(6.0))
-                .child(
-                    ui_button(
-                        new_unit_lbl,
-                        ButtonVariant::Secondary,
+        // The selected record can be hidden by the current filter; say so and offer a one-click
+        // way back instead of silently showing a detail pane for a row that is not in the list.
+        .child(when(
+            move || {
+                let _ = roster_rev.get();
+                let query = search_text.get().to_lowercase();
+                if query.is_empty() {
+                    return false;
+                }
+                let selected = selected_unit.get();
+                !visible_roster_indices(state, &query, sort_mode.get()).contains(&selected)
+            },
+            move || {
+                let message = filtered_out_lbl.clone();
+                let clear_label = clear_filter_lbl.clone();
+                view()
+                    .flex_col()
+                    .items_start()
+                    .w_full()
+                    .gap(px(4.0))
+                    .child(text(message).text_xs().text_color(colors::TEXT_SECONDARY))
+                    .child(ui_button(
+                        clear_label,
+                        ButtonVariant::Ghost,
                         ButtonSize::Sm,
-                        move || new_unit_action(),
-                    )
-                    .flex_1(),
-                )
-                .child(ui_button(
-                    del_unit_lbl.clone(),
-                    ButtonVariant::DangerGhost,
-                    ButtonSize::Sm,
-                    move || delete_unit_action(),
-                )),
+                        move || {
+                            let selected = selected_unit.get();
+                            search_text.set(String::new());
+                            // Clearing restores the full list, but a long roster may still leave
+                            // the inspected row off-screen; the row's layout reveals it.
+                            reveal_selected.set(Some(selected));
+                        },
+                    ))
+            },
+        ))
+        // 3. One action row serves both modes: lifecycle actions normally, batch actions once
+        // select mode is on. Swapping in place keeps the roster from jumping down on entry.
+        .child(
+            when(move || multi_select.get(), {
+                let edit_label = batch_edit_lbl.clone();
+                let clear_label = clear_selection_lbl.clone();
+                let empty_label = batch_empty_bar.clone();
+                let delete_inspected = delete_inspected.clone();
+                let delete_action = delete_unit_action.clone();
+                move || {
+                    let delete_action = delete_action.clone();
+                    let delete_inspected = delete_inspected.clone();
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .w_full()
+                        .gap(px(6.0))
+                        .child(
+                            ui_button(
+                                edit_label.clone(),
+                                ButtonVariant::Secondary,
+                                ButtonSize::Sm,
+                                {
+                                    let empty_label = empty_label.clone();
+                                    move || {
+                                        if multi_selection.get().is_empty() {
+                                            status_text.set(Some((empty_label.clone(), true)));
+                                        } else {
+                                            batch_level.set(1);
+                                            batch_open.set(true);
+                                        }
+                                    }
+                                },
+                            )
+                            .element_ref(&batch_ref)
+                            .disabled(modal_open)
+                            .flex_1(),
+                        )
+                        .child(
+                            ui_button(
+                                clear_label.clone(),
+                                ButtonVariant::Ghost,
+                                ButtonSize::Sm,
+                                move || multi_selection.set(Vec::new()),
+                            )
+                            .disabled(modal_open),
+                        )
+                        .child(
+                            ui_button(
+                                move || {
+                                    delete_inspected.replace(
+                                        "{index}",
+                                        &format!("{:02}", selected_unit.get() + 1),
+                                    )
+                                },
+                                ButtonVariant::DangerGhost,
+                                ButtonSize::Sm,
+                                move || delete_action(),
+                            )
+                            .element_ref(&delete_ref)
+                            .disabled(modal_open),
+                        )
+                }
+            })
+            .otherwise({
+                let delete_label = del_unit_lbl.clone();
+                move || {
+                    let new_unit_action = new_unit_action.clone();
+                    let delete_unit_action = delete_unit_action.clone();
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .w_full()
+                        .gap(px(6.0))
+                        .child(
+                            ui_button(
+                                new_unit_lbl.clone(),
+                                ButtonVariant::Secondary,
+                                ButtonSize::Sm,
+                                move || new_unit_action(),
+                            )
+                            .element_ref(&add_ref)
+                            .flex_1(),
+                        )
+                        .child(
+                            ui_button(
+                                delete_label.clone(),
+                                ButtonVariant::DangerGhost,
+                                ButtonSize::Sm,
+                                move || delete_unit_action(),
+                            )
+                            .element_ref(&delete_ref),
+                        )
+                }
+            }),
         )
         // 4. Dynamic Scrollable Roster Items List
-        .child(scroll().flex_1().gap(px(6.0)).child(dynamic(move || {
-            let _ = roster_rev.get();
-            let query = search_text.get().to_lowercase();
-
-            let units_meta = state.with(|s| {
-                s.save_file
-                    .as_ref()
-                    .and_then(|f| f.units().ok())
-                    .map(|units| {
-                        units
-                            .into_iter()
-                            .enumerate()
-                            .map(|(idx, u)| {
-                                let name = s.unit_name(u.person_id, Some(idx));
-                                let class_name = s.job_name(u.active_class);
-                                (idx, name, class_name, u.level, u.hp, u.max_hp)
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
-            });
-
-            let filtered = units_meta
-                .into_iter()
-                .filter(|(idx, name, class_name, _, _, _)| {
-                    if query.is_empty() {
-                        return true;
+        .child(
+            scroll()
+                .flex_1()
+                .gap(px(6.0))
+                .element_ref(&scroll_ref)
+                .on_scroll(move |event: &ScrollEvent| {
+                    // Record where the user is so a return to this file can land here again. The
+                    // file is the one this pane was mounted for, so a callback that arrives after
+                    // a switch cannot overwrite the new document's entry.
+                    scroll_generation.update(|value| *value = value.wrapping_add(1));
+                    if let Some(file) = mounted_file {
+                        scroll_offsets
+                            .get_untracked()
+                            .borrow_mut()
+                            .insert(file, event.offset.y.0);
                     }
-                    name.to_lowercase().contains(&query)
-                        || class_name.to_lowercase().contains(&query)
-                        || format!("#{}", idx + 1).contains(&query)
                 })
-                .collect::<Vec<_>>();
+                .on_layout(move |bounds: &Bounds<Points>| {
+                    // A viewport change can reshape rows; measure them again instead of keeping
+                    // the previous (possibly larger) maximum.
+                    if (roster_viewport_height.get() - bounds.size.height.0).abs() > 0.5 {
+                        roster_row_height.set(0.0);
+                    }
+                    roster_viewport_height.set(bounds.size.height.0);
+                    // Apply the stored offset only once the viewport has a real height; at
+                    // construction time the scroll view has no content to scroll yet and the
+                    // request clamps to the top.
+                    let pending = restore_scroll.try_get().flatten();
+                    if let Some(offset) = pending
+                        && offset > 0.0
+                        && bounds.size.height.0 > 0.0
+                        && restore_scroll.try_set(None)
+                    {
+                        // Deferred by a frame: an offset set during the layout pass is overwritten
+                        // by that pass, so the scroll view would snap back to the top. If the user
+                        // scrolls in the meantime the request is dropped rather than fighting them.
+                        let scroll_ref = scroll_ref;
+                        let generation = scroll_generation.get_untracked();
+                        spawn(async move {
+                            timer(Duration::from_millis(0)).await;
+                            if scroll_generation.try_get() == Some(generation) {
+                                scroll_ref.scroll_to_offset(px(offset), false);
+                            }
+                        });
+                    }
+                })
+                .child(dynamic(move || {
+                    let _ = roster_rev.get();
+                    let query = search_text.get().to_lowercase();
 
-            let mut list = view().flex_col().gap(px(6.0));
-            for (idx, name, class_name, level, hp, max_hp) in filtered {
-                let is_fallen = hp == 0;
-                let row_label = format!("#{idx:02} {name} · Lv.{level} {class_name}");
-                list = list.child(
-                    button()
-                        .w_full()
-                        .p(px(8.0))
-                        .rounded_md()
-                        .border(px(1.0))
-                        .border_color(move || {
-                            if selected_unit.get() == idx {
-                                colors::BORDER_DEFAULT
-                            } else {
-                                colors::BORDER_SUBTLE
-                            }
-                        })
-                        .bg(move || {
-                            if selected_unit.get() == idx {
-                                colors::BG_CARD_SUBTLE
-                            } else {
-                                colors::BG_CARD
-                            }
-                        })
-                        .hover(move |style| {
-                            if selected_unit.get() == idx {
-                                style
-                            } else {
-                                style.bg(colors::BG_BTN_GHOST_HOVER)
-                            }
-                        })
-                        .active(move |s| s.bg(colors::BG_BTN_GHOST_HOVER))
-                        .focus_visible(|style| {
-                            style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS)
-                        })
-                        .accessibility_label(row_label)
-                        .on_press(move |_: &()| {
-                            selected_unit.set(idx);
-                            state.with(|s| s.selected_unit_idx = idx);
-                        })
-                        .child(
+                    let filtered = ordered_roster_rows(roster_rows(state), &query, sort_mode.get());
+
+                    let mut list = view().flex_col().gap(px(6.0));
+                    for (idx, name, class_name, level, hp, max_hp) in filtered {
+                        let is_fallen = hp == 0;
+                        let record_id = state.with(|s| s.unit_record_id(idx));
+                        let row_label = format!("#{idx:02} {name} · Lv.{level} {class_name}");
+                        let row_ref = element_ref();
+                        list = list.child(
                             view()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
                                 .w_full()
-                                .child(
+                                .test_id(&format!("roster-row-{idx}"))
+                                .accessibility_state(move || AccessibilityState {
+                                    selected: selected_unit.get() == idx
+                                        || record_id
+                                            .is_some_and(|id| multi_selection.get().contains(&id)),
+                                    ..AccessibilityState::default()
+                                })
+                                .element_ref(&row_ref)
+                                .on_layout(move |bounds: &Bounds<Points>| {
+                                    // Transient frames can report a slightly shorter row while the list
+                                    // settles; keep the tallest measurement so a first PageDown does not
+                                    // overshoot. A viewport change resets the maximum.
+                                    roster_row_height
+                                        .set(roster_row_height.get().max(bounds.size.height.0));
+                                    if selected_unit.get() == idx
+                                        && reveal_selected.get() == Some(idx)
+                                    {
+                                        reveal_selected.set(None);
+                                        row_ref.reveal(
+                                            RevealOptions::default()
+                                                .vertical(ScrollAlignment::Nearest)
+                                                .animated(false),
+                                        );
+                                    }
+                                })
+                                .child(ui_selectable_row(
+                                    move || {
+                                        selected_unit.get() == idx
+                                            || record_id.is_some_and(|id| {
+                                                multi_selection.get().contains(&id)
+                                            })
+                                    },
+                                    row_label.into(),
+                                    move || {
+                                        if multi_select.get() {
+                                            let Some(record_id) = record_id else {
+                                                return;
+                                            };
+                                            multi_selection.update(|selection| {
+                                                if let Some(position) = selection
+                                                    .iter()
+                                                    .position(|value| *value == record_id)
+                                                {
+                                                    selection.remove(position);
+                                                } else {
+                                                    selection.push(record_id);
+                                                }
+                                            });
+                                        } else {
+                                            selected_unit.set(idx);
+                                            state.with(|s| s.selected_unit_idx = idx);
+                                        }
+                                    },
                                     view()
-                                        .flex_col()
-                                        .gap(px(2.0))
-                                        .child(
-                                            view()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap(px(6.0))
-                                                .child(
-                                                    text(format!("#{:02}", idx + 1))
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .w_full()
+                                        .child(when(
+                                            move || multi_select.get(),
+                                            move || {
+                                                view()
+                                                    .w(px(14.0))
+                                                    .h(px(14.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .rounded_sm()
+                                                    .border(px(1.0))
+                                                    .border_color(move || {
+                                                        if record_id.is_some_and(|id| {
+                                                            multi_selection.get().contains(&id)
+                                                        }) {
+                                                            colors::BORDER_DEFAULT
+                                                        } else {
+                                                            colors::BORDER_SUBTLE
+                                                        }
+                                                    })
+                                                    .mr(px(6.0))
+                                                    .child(
+                                                        text(move || {
+                                                            if record_id.is_some_and(|id| {
+                                                                multi_selection.get().contains(&id)
+                                                            }) {
+                                                                "✓".to_owned()
+                                                            } else {
+                                                                String::new()
+                                                            }
+                                                        })
                                                         .text_xs()
                                                         .font_weight(FontWeight::BOLD)
-                                                        .text_color(move || {
-                                                            if selected_unit.get() == idx {
-                                                                colors::TEXT_ACCENT
-                                                            } else {
-                                                                colors::TEXT_MUTED
-                                                            }
-                                                        }),
+                                                        .text_color(colors::TEXT_HEADING),
+                                                    )
+                                            },
+                                        ))
+                                        .child(
+                                            // The identity column owns the leftover width and
+                                            // truncates, so the trailing HP lane never overlaps it.
+                                            view()
+                                                .flex_col()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .gap(px(2.0))
+                                                .child(
+                                                    view()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap(px(6.0))
+                                                        .child(
+                                                            text(format!("#{:02}", idx + 1))
+                                                                .text_xs()
+                                                                .font_weight(FontWeight::BOLD)
+                                                                .text_color(move || {
+                                                                    if selected_unit.get() == idx {
+                                                                        colors::TEXT_ACCENT
+                                                                    } else {
+                                                                        colors::TEXT_MUTED
+                                                                    }
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            text(name)
+                                                                .flex_1()
+                                                                .min_w(px(0.0))
+                                                                .truncate()
+                                                                .text_sm()
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(move || {
+                                                                    if selected_unit.get() == idx {
+                                                                        colors::TEXT_HEADING
+                                                                    } else {
+                                                                        colors::TEXT_PRIMARY
+                                                                    }
+                                                                }),
+                                                        )
+                                                        .child(when(
+                                                            move || selected_unit.get() == idx,
+                                                            move || {
+                                                                ui_badge(
+                                                                    move || {
+                                                                        state.with(|s| {
+                                                                            s.t("units.current")
+                                                                        })
+                                                                    },
+                                                                    BadgeVariant::Accent,
+                                                                )
+                                                            },
+                                                        )),
                                                 )
                                                 .child(
-                                                    text(name)
-                                                        .text_sm()
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(move || {
-                                                            if selected_unit.get() == idx {
-                                                                colors::TEXT_HEADING
-                                                            } else {
-                                                                colors::TEXT_PRIMARY
-                                                            }
-                                                        }),
-                                                )
-                                                .child(when(
-                                                    move || selected_unit.get() == idx,
-                                                    move || {
-                                                        ui_badge(
-                                                            move || {
-                                                                state.with(|s| s.t("units.current"))
-                                                            },
-                                                            BadgeVariant::Accent,
+                                                    view()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap(px(6.0))
+                                                        .child(
+                                                            text(
+                                                                state
+                                                                    .with(|s| {
+                                                                        s.t("units.level_class")
+                                                                    })
+                                                                    .replace(
+                                                                        "{level}",
+                                                                        &level.to_string(),
+                                                                    )
+                                                                    .replace(
+                                                                        "{class}",
+                                                                        &class_name,
+                                                                    ),
+                                                            )
+                                                            .text_xs()
+                                                            .text_color(colors::TEXT_MUTED),
                                                         )
-                                                    },
-                                                )),
+                                                        .child(when(
+                                                            move || is_fallen,
+                                                            move || {
+                                                                ui_badge(
+                                                                    move || {
+                                                                        state.with(|s| {
+                                                                            s.t("units.fallen")
+                                                                        })
+                                                                    },
+                                                                    BadgeVariant::Danger,
+                                                                )
+                                                            },
+                                                        )),
+                                                ),
                                         )
                                         .child(
-                                            view()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap(px(6.0))
-                                                .child(
-                                                    text(
-                                                        state
-                                                            .with(|s| s.t("units.level_class"))
-                                                            .replace("{level}", &level.to_string())
-                                                            .replace("{class}", &class_name),
-                                                    )
-                                                    .text_xs()
-                                                    .text_color(colors::TEXT_MUTED),
-                                                )
-                                                .child(when(
-                                                    move || is_fallen,
-                                                    move || {
-                                                        ui_badge(
-                                                            move || {
-                                                                state.with(|s| s.t("units.fallen"))
-                                                            },
-                                                            BadgeVariant::Danger,
-                                                        )
-                                                    },
-                                                )),
+                                            text(state.with(|s| {
+                                                if max_hp == 0 {
+                                                    s.t("units.hp_only")
+                                                        .replace("{hp}", &hp.to_string())
+                                                } else {
+                                                    s.t("units.hp_pair")
+                                                        .replace("{hp}", &hp.to_string())
+                                                        .replace("{max}", &max_hp.to_string())
+                                                }
+                                            }))
+                                            .flex_none()
+                                            .pl(px(6.0))
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if is_fallen {
+                                                colors::STATUS_ERROR
+                                            } else {
+                                                colors::TEXT_SECONDARY
+                                            }),
                                         ),
-                                )
-                                .child(
-                                    text(state.with(|s| {
-                                        if max_hp == 0 {
-                                            s.t("units.hp_only").replace("{hp}", &hp.to_string())
-                                        } else {
-                                            s.t("units.hp_pair")
-                                                .replace("{hp}", &hp.to_string())
-                                                .replace("{max}", &max_hp.to_string())
-                                        }
-                                    }))
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(
-                                        if is_fallen {
-                                            colors::STATUS_ERROR
-                                        } else {
-                                            colors::TEXT_SECONDARY
-                                        },
-                                    ),
-                                ),
-                        ),
+                                )),
+                        );
+                    }
+                    list
+                })),
+        )
+        // Bind navigation only while the search has focus; leaving it unmounts these bindings
+        // so dialogs, pickers, and numeric fields keep their own keys.
+        .child(dynamic(move || {
+            if search_focused.get() {
+                bind_roster_search_keys(
+                    state,
+                    selected_unit,
+                    search_text,
+                    search_focused,
+                    nav_active,
+                    reveal_selected,
+                    roster_viewport_height,
+                    roster_row_height,
+                    sort_mode,
                 );
             }
-            list
-        })))
+            view().into_element()
+        }))
         // Guarded Confirmation Dialog for Deletion, naming the source file and record.
         .child(confirm_dialog(
             confirm_delete_open,
@@ -414,7 +1030,254 @@ pub fn render_roster_list(
             new_unit_open,
             selected_unit,
             roster_rev,
+            reveal_selected,
         ))
+        .child(batch_level_dialog(
+            state,
+            status_text,
+            is_dirty,
+            roster_rev,
+            drafts_revision,
+            multi_selection,
+            batch_open,
+            batch_level,
+            batch_title,
+            batch_preview,
+            batch_apply,
+            cancel_lbl,
+            level_label,
+            batch_empty.clone(),
+            batch_level_ref,
+            batch_cancel_ref,
+            batch_apply_ref,
+            batch_focus_slot,
+        ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn batch_level_dialog(
+    state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    roster_rev: Signal<usize>,
+    drafts_revision: Signal<u64>,
+    selection: Signal<Vec<OpaqueRecordId>>,
+    batch_open: Signal<bool>,
+    batch_level: Signal<u8>,
+    title: String,
+    preview: String,
+    apply_label: String,
+    cancel_label: String,
+    level_label: String,
+    empty_label: String,
+    level_ref: ElementRef,
+    cancel_ref: ElementRef,
+    apply_ref: ElementRef,
+    focus_slot: Signal<u8>,
+) -> impl IntoElement {
+    let close = batch_open;
+    when(
+        move || batch_open.get(),
+        move || {
+            let title = title.clone();
+            let preview = preview.clone();
+            let apply_label = apply_label.clone();
+            let cancel_label = cancel_label.clone();
+            let level_label = level_label.clone();
+            let empty_label = empty_label.clone();
+            let close_cancel = close;
+            let state = state;
+            let status_text = status_text;
+            let is_dirty = is_dirty;
+            let roster_rev = roster_rev;
+            let drafts_revision = drafts_revision;
+            let selection = selection;
+            let batch_open = batch_open;
+            let batch_level = batch_level;
+            let escape_close = batch_open;
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: When::Always,
+                    pass_through: false,
+                    ..KeyOptions::default()
+                },
+                move |_| escape_close.set(false),
+            );
+            // Keep Tab inside the three explicit dialog stops. The field's two steppers stay
+            // pointer targets; keyboard users edit the value directly.
+            level_ref.on_focus_in(move || focus_slot.set(0));
+            cancel_ref.on_focus_in(move || focus_slot.set(1));
+            apply_ref.on_focus_in(move || focus_slot.set(2));
+            for (keys, forward) in [("tab", true), ("shift+tab", false)] {
+                on_key_with(
+                    keys,
+                    KeyOptions {
+                        when: When::Always,
+                        pass_through: false,
+                        ..KeyOptions::default()
+                    },
+                    move |_| {
+                        let slot = focus_slot.get();
+                        let next = if forward {
+                            (slot + 1) % 3
+                        } else {
+                            (slot + 2) % 3
+                        };
+                        focus_slot.set(next);
+                        match next {
+                            0 => level_ref.focus(),
+                            1 => cancel_ref.focus(),
+                            _ => apply_ref.focus(),
+                        }
+                    },
+                );
+            }
+            form_dialog(title.clone(), move || close_cancel.set(false))
+                .on_open(move |_: &()| {
+                    focus_slot.set(0);
+                    level_ref.focus();
+                })
+                .child(
+                    view()
+                        .flex_col()
+                        .w(relative(0.9))
+                        .max_w(px(420.0))
+                        .p(px(20.0))
+                        .bg(colors::BG_CARD)
+                        .rounded_lg()
+                        .border(px(1.0))
+                        .border_color(colors::BORDER_DEFAULT)
+                        .gap(px(12.0))
+                        .child(
+                            text(title.clone())
+                                .text_lg()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(colors::TEXT_HEADING),
+                        )
+                        .child(
+                            text(move || {
+                                preview
+                                    .replace("{count}", &selection.get().len().to_string())
+                                    .replace("{level}", &batch_level.get().to_string())
+                            })
+                            .text_xs()
+                            .text_color(colors::TEXT_MUTED),
+                        )
+                        .child(ui_number_input(
+                            NumberInputProps::new(
+                                batch_level,
+                                1u8,
+                                99u8,
+                                1u8,
+                                number_input_labels(state),
+                                move |value| {
+                                    batch_level.set(value);
+                                    true
+                                },
+                            )
+                            .display_label(level_label.clone())
+                            .element_ref(&level_ref)
+                            .replace_on_focus()
+                            .steppers_focusable(false),
+                        ))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(8.0))
+                                .child(
+                                    ui_button(
+                                        cancel_label.clone(),
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Sm,
+                                        move || close_cancel.set(false),
+                                    )
+                                    .element_ref(&cancel_ref),
+                                )
+                                .child(
+                                    ui_button(
+                                        apply_label.clone(),
+                                        ButtonVariant::Primary,
+                                        ButtonSize::Sm,
+                                        move || {
+                                            if selection.get().is_empty() {
+                                                status_text.set(Some((empty_label.clone(), true)));
+                                                return;
+                                            }
+                                            let level = batch_level.get();
+                                            let selected = selection.get();
+                                            let (applied, failed_ids) =
+                                                apply_level_to_selection(state, &selected, level);
+                                            let failed = failed_ids.len();
+                                            let dirty = state.with(|s| s.is_dirty());
+                                            is_dirty.set(dirty);
+                                            if applied > 0 {
+                                                roster_rev.update(|revision| {
+                                                    *revision = revision.wrapping_add(1)
+                                                });
+                                                drafts_revision.update(|revision| {
+                                                    *revision = revision.wrapping_add(1)
+                                                });
+                                            }
+                                            let message = if failed == 0 {
+                                                state.with(|s| {
+                                                    s.t("units.batch_applied")
+                                                        .replace("{count}", &applied.to_string())
+                                                })
+                                            } else {
+                                                state.with(|s| {
+                                                    s.t("units.batch_partial")
+                                                        .replace("{applied}", &applied.to_string())
+                                                        .replace("{failed}", &failed.to_string())
+                                                })
+                                            };
+                                            status_text.set(Some((message, failed > 0)));
+                                            // A partial failure keeps exactly the records that were
+                                            // not edited selected, so the user can retry without
+                                            // re-selecting everything.
+                                            if failed == 0 {
+                                                selection.set(Vec::new());
+                                            } else {
+                                                selection.set(failed_ids);
+                                            }
+                                            batch_open.set(false);
+                                        },
+                                    )
+                                    .element_ref(&apply_ref),
+                                ),
+                        ),
+                )
+        },
+    )
+}
+
+fn apply_level_to_selection(
+    state: Stored<AppState>,
+    selection: &[OpaqueRecordId],
+    level: u8,
+) -> (usize, Vec<OpaqueRecordId>) {
+    let mut applied = 0;
+    let mut failed_ids = Vec::new();
+    for &record_id in selection {
+        let result = state.with(|s| {
+            s.apply_record_numeric_edits(record_id, &[(NumericField::UnitLevel, i64::from(level))])
+        });
+        if result.is_ok() {
+            // The domain edit supersedes any draft text for this field; leaving it would
+            // restore the old text in the inspector and keep the field dirty.
+            if let Some(key) = unit_draft_key(state, Some(record_id), "level") {
+                state.with(|s| {
+                    s.drafts.remove(&key);
+                });
+            }
+            applied += 1;
+        } else {
+            failed_ids.push(record_id);
+        }
+    }
+    (applied, failed_ids)
 }
 
 fn publish_roster_mutation(

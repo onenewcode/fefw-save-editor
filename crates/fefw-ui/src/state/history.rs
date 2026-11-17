@@ -38,8 +38,6 @@ pub struct HistoryViewState {
     pub export_target_dir: Option<PathBuf>,
     pub catalog_revision: u64,
     pub return_note_focus: Option<VersionId>,
-    pub search_query: String,
-    pub sort_descending: bool,
     pub batch_selected: std::collections::HashSet<VersionId>,
     note_job: Option<NoteSaveJob>,
 }
@@ -58,8 +56,6 @@ impl Default for HistoryViewState {
             export_target_dir: None,
             catalog_revision: 0,
             return_note_focus: None,
-            search_query: String::new(),
-            sort_descending: true,
             batch_selected: std::collections::HashSet::new(),
             note_job: None,
         }

@@ -61,5 +61,39 @@ flowchart LR
 | `crates/fefw-assets/src/catalog/mod.rs` | catalog module exports |
 | `crates/fefw-assets/src/lib.rs` | crate-level catalog, enum, error, and locator exports |
 | `crates/fefw-assets/src/error.rs` | `AssetError` (`Io`, `CatalogNotFound`, `Corrupted`) |
-| `crates/fefw-assets/data/common/` | `support_topology.yml` (tracked language-free source) and `common.rkyv` (compiled zero-copy topology archive) |
-| `crates/fefw-assets/data/<lang>/` | `catalog.rkyv` (runtime zero-copy archive) and optional `*.yml` (inspection files) |
+| `crates/fefw-assets/catalog-source/support_topology.yml` | Tracked language-free support topology source; `fefw-extractor common` compiles it into `data/common/common.rkyv` |
+| `crates/fefw-assets/build.rs` | Build-time guard that fails compilation when the fetched catalog data is missing |
+| `crates/fefw-assets/data/common/` | `common.rkyv` (compiled zero-copy topology archive), fetched from the release asset |
+| `crates/fefw-assets/data/<lang>/` | `catalog.rkyv` (runtime zero-copy archive) and optional `*.yml` (inspection files), fetched from the release asset |
+
+## Data distribution
+
+The generated catalog is **not tracked by Git**. It is published as the
+`fefw-assets-data.tar.zst` GitHub Release asset (with a detached `.sha256`) and fetched into
+`crates/fefw-assets/data/` before a build can succeed:
+
+- `crates/fefw-assets/build.rs` fails the build when `data/common/common.rkyv` or every
+  `data/<lang>/catalog.rkyv` is absent. The error names the fetch commands. `FEFW_DATA_DIR`
+  points the check (and the runtime locator) at an existing catalog; `FEFW_DATA_BOOTSTRAP`
+  is the narrow escape hatch used by `tools/fetch_data.sh`, because the fetch command itself
+  lives in `fefw-extractor`, which depends on this crate.
+- `fefw-extractor data pack` writes `fefw-assets-data.tar.zst` plus its `.sha256`; the archive
+  holds `manifest.json` (archive layout version, generator, `COMMON_CATALOG_FORMAT_VERSION`,
+  sorted language list, and a SHA-256 and byte length per file) followed by the `data/` tree.
+- `fefw-extractor data verify` re-reads an archive, or the installed catalog, and rejects a
+  checksum, length, or manifest mismatch, an unexpected file, or a path outside `data/`.
+- `fefw-extractor data fetch` resolves a release (explicit `--tag`, `FEFW_DATA_RELEASE_TAG`,
+  or the newest release carrying the asset), downloads through the GitHub API asset endpoint
+  with the `GITHUB_TOKEN`/`GH_TOKEN`/`gh auth token` credential, verifies the detached
+  checksum, and installs the catalog into a sibling staging directory that is renamed into
+  place, so an interrupted install never leaves a half-written catalog.
+- `fefw-extractor data upload --tag <tag>` creates the release when needed and publishes the
+  archive and checksum, replacing an existing asset of the same name.
+- `fefw-extractor data export-topology` regenerates the tracked
+  `crates/fefw-assets/catalog-source/support_topology.yml` from a fetched
+  `data/common/common.rkyv`. `fefw-extractor common` compiles that tracked source back into
+  `data/common/common.rkyv`; `tests/catalog_source_roundtrip.rs` proves the shipped archive is
+  byte-identical to the archive rebuilt from the tracked source.
+
+`tools/fetch_data.sh` wraps the bootstrap path (`FEFW_DATA_BOOTSTRAP=1 cargo run -p
+fefw-extractor -- data fetch`) for a fresh checkout and for CI.

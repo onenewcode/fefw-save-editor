@@ -8,6 +8,20 @@ application. Their scope differs:
 | `verify_ui.py` | Selected Linux/X11 scene observations with an explicit fixture, checked native commands, fresh captures, OCR assertions, and per-image heuristics |
 | `run_agent.py` | Coordinate probe, mock/platform scaffolding, and screenshot heuristics; phase labels are not semantic assertions |
 
+## Catalog data bootstrap
+
+`crates/fefw-assets/data/` is generated catalog data and is not tracked by Git. It ships as the
+`fefw-assets-data.tar.zst` GitHub Release asset, and `crates/fefw-assets/build.rs` fails every
+build while it is missing. On a fresh checkout run:
+
+```bash
+tools/fetch_data.sh
+```
+
+The script sets `FEFW_DATA_BOOTSTRAP=1` for that one build so the fetch tool itself can compile,
+then installs the verified catalog. Afterwards `cargo run -p fefw-extractor -- data fetch`
+reinstalls it, `data pack` rebuilds the archive, and `data upload --tag <tag>` publishes it.
+
 ## Setup
 
 Install the Python dependencies (Python 3.12 or later):
@@ -80,10 +94,18 @@ this cleanup does not exercise the application's window-close or LeaveIntent flo
 | `--timeout` | `8.0` | Window-discovery deadline in seconds, greater than 0 and at most 60 |
 | `--settle` | `0.4` | Delay after each input and before capture, from 0 through 10 seconds |
 | `--ocr-language` | `eng` | Installed Tesseract language identifier |
+| `--language` | `en-US` | Isolated UI and catalog locale (`en-US`, `ja-JP`, `zh-CN`) |
+| `--theme` | `Dark` | Isolated appearance mode (`System`, `Light`, `Dark`) |
+| `--xdotool-path` | `None` | Explicit `xdotool` executable path; defaults to PATH lookup |
+| `--import-path` | `None` | Explicit ImageMagick `import` executable path; defaults to PATH lookup |
+| `--tesseract-path` | `None` | Explicit `tesseract` executable path; defaults to PATH lookup |
+| `--tesseract-data` | `None` | Explicit `TESSDATA_PREFIX` directory |
+| `--native-library-path` | `None` | Explicit native library directory, prepended to `LD_LIBRARY_PATH` |
 
-The default plan attempts welcome, studio, files, pending changes, history, recovery,
-convoy, economy, supports, flags, and settings. Its actions are navigation stimuli at
-positions normalized from 1280 × 840. Layout changes can make coordinates miss their
+The default plan attempts eleven canonical scenarios (`welcome`, `units_studio`,
+`files_registry`, `pending_changes`, `history_catalog`, `recovery`, `convoy`,
+`economy`, `supports`, `flags`, and `settings`). Its actions are navigation stimuli at
+positions normalized from 1280 × 840 or matched via `click_text`. Layout changes can make coordinates miss their
 intended controls. OCR expectations, actual capture results, and visual checks determine
 success; the scene name and injection return alone do not.
 
@@ -112,9 +134,12 @@ welcome markers and a subsequent Escape input on the same session:
 Scene IDs must be unique lowercase letters, digits, underscores, or hyphens. Sessions
 are `welcome` or `loaded`; changing session stops the owned process and relaunches it
 with that session's configuration. Subsequent scenes in the same session continue its
-state. Supported actions are `click` with finite `x`/`y` ratios from 0 to 1, `key` with
-one xdotool key combination such as `ctrl+Return`, and `type` with a text `value`.
-Actions use subprocess argument lists, not shell commands. A scenario can change the
+state. Supported actions include `click` with finite `x`/`y` ratios from 0 to 1,
+`click_text` with OCR-located text targeting (`match`, `occurrence`, `offset_x`, `offset_y`),
+`hover_text`, `focus_key`, `expect_text`, `forbid_text`, `wait_text`,
+`key` with an xdotool key combination such as `ctrl+Return` or `Escape`,
+`type` with a text `value`, `scroll`, and `write_workspace_file`.
+Actions use subprocess argument lists or checked file operations, not shell commands. A scenario can change the
 copied workspace if its supplied actions edit or save data.
 
 All text fragments in `expect_text` must occur in the capture's OCR result after case

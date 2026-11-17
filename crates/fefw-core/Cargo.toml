@@ -12,7 +12,7 @@ tracing = { workspace = true }
 zstd = { workspace = true }
 uuid = { workspace = true }
 sha2 = { workspace = true }
-rusqlite = { workspace = true }
+redb = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
