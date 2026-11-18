@@ -30,10 +30,11 @@ FEFW Save Editor 用于读取、分析和编辑 Switch 平台及 Eden、Ryujinx�
 
 | Crate | 用途 |
 | :--- | :--- |
-| `crates/fefw-core` | 领域聚合、应用命令、二进制引擎与内嵌字典 |
+| `crates/fefw-core` | 领域聚合、应用命令与二进制存档引擎 |
+| `crates/fefw-assets` | 语言无关的拓扑数据与按需加载的游戏字典 |
 | `crates/fefw-ui` | Longbridge NSH 桌面应用 |
 | `crates/fefw-cli` | `fefw-editor` 命令行检查与修复工具 |
-| `crates/fefw-extractor` | RomFS/MSBT 资产提取器与目录数据发布工具（`pack`/`fetch`/`upload`） |
+| `crates/fefw-extractor` | RomFS/MSBT 资产提取器与 `data` 发布工具（`pack`、`verify`、`fetch`、`upload`） |
 
 ## 运行
 
@@ -52,8 +53,11 @@ cargo run -p fefw-ui
 cargo run -p fefw-cli -- detect
 cargo run -p fefw-cli -- verify /path/to/save/Auto
 cargo run -p fefw-extractor -- extract --rom /path/to/romfs --out crates/fefw-assets/data
-cargo test --workspace
+FEFW_APP_DIR="$(mktemp -d)" cargo test --workspace
 ```
+
+本地测试时将 `FEFW_APP_DIR` 指向临时目录，UI 配置测试会在那里写入 `config.json`。
+Windows 上可先将同名环境变量设为临时目录，再运行 Cargo。
 
 桌面应用面向 macOS、Windows 与 Linux（Linux 下编译 `fefw-ui` 需安装 GTK 4 与 GStreamer：`sudo apt install libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`）。工作区测试覆盖现有引擎和适配器；桌面面板读取已加载的存档数据并提供编辑控件。平台构建目标和单元测试通过不代表完整 UI 流程已验收。
 

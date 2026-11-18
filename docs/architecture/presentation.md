@@ -6,33 +6,48 @@ the separate `crates/fefw-cli` crate; both consume `fefw-core` for save manipula
 localization (`crates/fefw-ui/locales/` and `src/i18n/`) and static presentation assets
 (`assets/icons/`).
 
-`fefw-ui` is a pure-Rust NSH application. State management is modularized under `src/state/`:
-- `AppState` (`state/workspace.rs`) holds the active `SaveFile`, the underlying `WorkspaceSession`, `HistoryRepository`, UI preferences, i18n, and domain command dispatchers.
-- `WorkspaceCoordinator` (`state/operations.rs`) sequences workspace operations: opening folders (including pending-save recovery), applying typed edit intents, executing save plans, restoring history versions, and exporting packages.
-- `DraftTable` (`state/drafts.rs`) manages uncommitted in-flight field drafts, input generations, and validation error tracking. Unit numeric drafts use keys composed from the current file, stable record identity, and field name, so lookalike records and other files do not share drafts. Drafts are surfaced as discardable rows in the Pending Changes view, labelled with the owning record and raw text, cleared when their unit record is deleted or a stat preset replaces the affected fields and remounts the stat rows; per-row discard and `Discard All` remove only the active file's visible drafts (including legacy unscoped drafts) so other files keep theirs, while a per-document discard stays file-scoped and leaves legacy drafts untouched; preset clearing and roster/save mutations publish revised dirty and count signals, and Pending Changes re-scopes on the file revision. A current-file draft blocks saving with a directional status message, while any draft keeps `AppState::is_dirty` true: close and folder switch pass through the leave decision, refresh and restore are refused without unloading the workspace, and Pending Changes scopes its empty copy to the active file and shows the other-file draft notice in both empty and non-empty states.
-- `NavigationState` (`state/navigation.rs`) tracks active view routes (`ActiveView`), tabs (`Tab`), and per-document scroll and tab anchors (`DocumentViewState`).
-- `HistoryViewState` (`state/history.rs`) manages version catalog navigation, diff comparisons, restore previews, and export targets.
+`fefw-ui` is a pure-Rust NSH application. The root owns `Stored<AppState>` and the
+signals that drive shell and pane updates. `AppState` holds the `WorkspaceSession`, its
+active `SaveFile` projection, `HistoryRepository`, UI preferences, i18n, and edit dispatchers.
+Callbacks publish changes to the signals their views subscribe to.
 
-Filter, sort order, and the selected version are page state; the history pane re-reads
-the catalog revision after a save, restore, or delete without per-row entry motion.
-Reduced motion leaves these state changes immediately understandable. Native
-light/dark, keyboard, IME, and motion verification remain separate from state tests.
-
-Application-level Undo/Redo is replaced in the interaction redesign by typed Scoped Discard and bulk Version History Restore.
+- `WorkspaceCoordinator` (`state/operations.rs`) runs workspace open, typed edit intent dispatch,
+  transactional save, version restore and export synchronously. Opening a folder captures managed
+  files, opens history and calls pending-save recovery before constructing the session from that
+  capture. Save and restore use core persistence plans. The editor exposes Scoped Discard and
+  Version History Restore as its UI recovery actions.
+- `DraftTable` (`state/drafts.rs`) tracks in-flight field text, input generations and validation errors.
+  Unit numeric draft keys include the file, stable record identity and field. Pending Changes shows
+  the active file's drafts, including legacy unscoped drafts, and notes any drafts in other files.
+  Deleting a unit or applying a preset clears affected drafts. `Discard All` clears visible drafts,
+  and per-document discard clears drafts owned by that document. Save All checks visible drafts in
+  the active file, and restore checks workspace dirtiness, which includes drafts from all files.
+  The toolbar confirms a folder change when its dirty signal is set. The desktop window uses the
+  NSH backend's default close behavior.
+- `state/navigation.rs` defines the `ActiveView` routes and `Tab` choices. The live route and tab are
+  root signals. Per-file maps at the root retain roster query and scroll offset, convoy and flag
+  query, filter, order and page settings, and the support query, rank filter and order. The
+  `NavigationState` and `DocumentViewState` structs are defined alongside the enums.
+- `HistoryViewState` (`state/history.rs`) holds the selected restore/export target, comparison target
+  and catalog revision. The History pane owns its sub-mode signal. Its filter and order are root
+  signals that survive view and file switches and reset on a successful folder selection. The list
+  reads the catalog on mount and when its filter, order or local revision changes. Delete advances
+  the catalog revision and triggers a list read. Restore remounts the list, and a saved version appears
+  on the next list read. Rows update without entry motion. Native appearance, keyboard, IME and motion
+  verification remain separate from state tests.
 
 ```mermaid
 flowchart TD
     Root["app.rs root"] --> Toolbar["toolbar (open folder / save / pending changes / history / files / settings)"]
-    Root --> Welcome["welcome (empty state when no save open)"]
-    Root --> Workspace["workspace (when save loaded)"]
-    Workspace --> DomainNav["domain_nav (tab buttons / view switcher)"]
-    Workspace --> Center["scrollable content viewport"]
-    Center --> Router["active view & tab router"]
-    Router --> Units["views/units"]
-    Router --> Convoy["views/convoy"]
-    Router --> Economy["views/economy"]
-    Router --> Supports["views/supports"]
-    Router --> Flags["views/flags"]
+    Root --> Welcome["welcome (before a workspace opens)"]
+    Root --> Workspace["workspace (active session)"]
+    Workspace --> Router["active view router"]
+    Router --> Studio["Studio (domain navigation + active tab)"]
+    Studio --> Units["views/units"]
+    Studio --> Convoy["views/convoy"]
+    Studio --> Economy["views/economy"]
+    Studio --> Supports["views/supports"]
+    Studio --> Flags["views/flags"]
     Router --> Files["views/files (file registry & metadata viewer)"]
     Router --> Pending["views/pending_changes (scoped discard & diffs)"]
     Router --> History["views/history (catalog, diff compare, restore, export, delete)"]
@@ -44,11 +59,12 @@ Platform rendering is provided by the NSH backend crates: AppKit/Metal on macOS,
 Win32/Direct2D on Windows, and GTK4/Cairo/Pango/GStreamer on Linux. The GUI contains no WebView,
 Electron, or C-FFI bridge; it calls `fefw-core` in process.
 
-The shell provides folder loading, slot navigation, Save All with per-file replacement and crash rollback, view switching (Studio/Files/Changes/History),
-settings, and an informative welcome state. The five editor panes read the active save and use a
-mixture of application commands and direct aggregate operations as described above.
-Reactive updates depend on each pane's subscribed signals; the presence of a domain
-mutation does not by itself notify every pane or shell signal.
+The shell provides folder loading, slot navigation, Save All with per-file replacement,
+view switching (Studio/Files/Changes/History), settings and a welcome state. The editor
+panes read the active save projection. Numeric batches and edits such as roster creation
+and deletion, skills and carried items publish through `WorkspaceSession`. Legacy convoy
+repair and clearing execute application commands against the active projection and then
+sync it back into the session.
 
 ## Source files (`crates/fefw-ui/`)
 
@@ -59,15 +75,15 @@ mutation does not by itself notify every pane or shell signal.
 | `src/main.rs` | platform entry point (`run_app`) with dual logging (console + file) and backup path init |
 | `src/lib.rs` | presentation library root declaring modules and public re-exports |
 | `src/paths.rs` | `AppPaths` dedicated directory resolution (`app_dir`, `logs_dir`, `log_file`, `backups_dir`, `config_file`) |
-| `src/config.rs` | `AppConfig` fields and selected-path persistence (`last_game_folder`, `last_save_file`); runtime locale/theme changes are not wired to persistence |
-| `src/app.rs` | root layout, shell-owned signals (including per-file roster query and name sort plus convoy/flag/support table view state restored by `restore_table_view`), active view and tab routing, and overlays |
+| `src/config.rs` | JSON configuration for `last_game_folder`, `current_language` and `theme_mode`, written through a temporary file and rename when the folder or preferences change |
+| `src/app.rs` | root layout, shell signals, route and tab selection, per-file roster and table state, history query and order, and overlays |
 | `src/state/mod.rs` | state module definitions and unified re-exports |
 | `src/state/workspace.rs` | `AppState`, document and stable-record numeric batch submission, unit-index-to-record resolution, flag display name resolution and mutation intents, legacy domain commands, language & theme preferences, and slot navigation |
 | `src/state/operations.rs` | `WorkspaceCoordinator` sequential orchestrator for workspace open, intent dispatch, transactional save, version restore, and export; successful save paths reconcile the legacy dirty flag |
 | `src/state/drafts.rs` | `DraftTable`, `FieldDraft`, in-flight input tracking and validation |
-| `src/state/navigation.rs` | `NavigationState`, `ActiveView`, `Tab`, and `DocumentViewState` per-file anchor tracking |
-| `src/state/history.rs` | history navigation state: version list, comparison selection, restore preview, export target, and catalog revision |
-| `src/theme.rs` | `ThemeMode` (System/Light/Dark), semantic design tokens & dual-appearance palette ([`AdaptiveColor`]) |
+| `src/state/navigation.rs` | `ActiveView` and `Tab` enums, plus `NavigationState` and `DocumentViewState` definitions |
+| `src/state/history.rs` | History sub-mode enum, selected restore/export and comparison version IDs, and catalog revision |
+| `src/theme.rs` | System, Light and Dark appearance modes, semantic `AdaptiveColor` and motion tokens, and contrast tests for data surfaces and selected button variants |
 | `src/i18n/mod.rs` | UI i18n module exports (`UiI18n`, `LocaleMeta`, `LocaleBundle`) |
 | `src/i18n/engine.rs` | `UiI18n` runtime locale discovery, lazy per-language loading, strict No-Fallback |
 | `src/i18n/bundle.rs` | `LocaleMeta` / `LocaleBundle`, `_meta.catalog` mapping |
@@ -86,7 +102,7 @@ mutation does not by itself notify every pane or shell signal.
 | `src/ui/language_switcher.rs` | supported UI localization definitions (`AVAILABLE_LOCALES`) |
 | `src/ui/number_input.rs` | bounded two-way numeric input (`ui_number_input`) as an explicit horizontal decrease/value/increase combination with a `min–max` hint, field-specific stepper accessible names, a compact dense-grid variant that reveals the range only for invalid drafts, an outline focus ring that leaves the warning border visible, boundary- and invalid-draft-disabled steppers, an Enter-only non-destructive draft lifecycle, out-of-range draft retention, optional draft callbacks, a seedable initial draft so a record can restore uncommitted text from the shared `DraftTable`, a preset reset token that re-reads the committed value without rebuilding the surrounding table, and a boolean commit contract that rewrites rejected text back into the draft table and restores the last committed value signal instead of dropping the edit, a focus-scoped, owner-cleaned registration (with an app generation guard) consumed by the app's single Escape hook to cancel the focused field's draft, an optional external ref to the inner text input plus an opt-in select-on-focus mode so a dialog can focus and select the field when it opens, and an opt-in pointer-only mode that keeps the steppers clickable but out of the keyboard focus order |
 | `src/ui/format.rs` | locale-independent digit grouping (`format_integer`) shared by range hints and preset labels, with its own unit test |
-| `src/ui/segmented.rs` | segmented control (`segmented_container`, `segmented_item`) eliminating `BORDER_FOCUS` misuse |
+| `src/ui/segmented.rs` | segmented controls, navigation pills (`nav_pill`), and campaign choice chips (`choice_chip`) |
 | `src/ui/settings_dialog.rs` | modal settings dialog with segmented theme & language pickers, static `GITHUB_REPO_URL`, and native `open_url`; binds its own consuming Escape (native default off) and the toolbar restores focus to the Settings trigger |
 | `src/ui/theme_switcher.rs` | supported appearance theme options (`AVAILABLE_THEMES`) |
 | `src/components/toolbar.rs` | application bar: brand and compact file context (folder / slot / index) with icon-only previous/next slot buttons and a dirty badge, a segmented workspace switcher (Studio/Files/Changes/History) whose Changes count reads a shared pending-change projection (workspace domain diffs + active-file drafts), short open-folder and save actions, and the settings launcher; wide windows keep one centered bar, narrow windows wrap the actions below without overlap, and focus returns to the Settings and Open Folder triggers after their overlays close |
@@ -96,8 +112,14 @@ mutation does not by itself notify every pane or shell signal.
 | `src/components/domain_nav.rs` | dynamic i18n tab buttons and active selection styling |
 | `src/components/status_bar.rs` | bottom-anchored latest-operation status and file path strip |
 | `src/views/mod.rs` | view exports and active pane rendering |
-| `src/views/units/` | Master-Detail units studio: `mod` composes a dense two-column inspector (identity strip, stats, masteries, arts & skills, carried items) that shows every area at 1280×840 without page scrolling; `roster_list` puts add/delete above the scrolling roster, marks the current row with a badge and selected accessibility state, explains when the inspected record is hidden by the current filter and offers a one-click Clear filter that also reveals the inspected row, moves the selection with Up/Down/Home/End while its search is focused, pages it with Page Up/Down by a step measured from the roster viewport and row height (clamped at the first/last visible row), and reveals the moved row (the binding mounts only for that focus, so dialogs opened later keep their own keys), reveals a newly created row inside the roster scroll view, offers an explicit multi-select mode keyed by stable record identity (row checkboxes, the header count swapped in place for a live selected count, the lifecycle action row swapped in place for batch-edit/clear/delete-the-inspected-row (its label names that row) so the roster does not shift, keeps that chrome mounted but disabled while a roster modal is open (focus returns to the batch delete trigger after its confirmation), and a Level-only batch dialog that focuses and requests selection of its Level input on open (native first-keystroke replacement unverified) and previews the target value, and traps Tab/Shift+Tab among Level, Cancel, and Apply so focus cannot escape to the background roster (the batch dialog's steppers are explicitly non-focusable pointer accelerators), publishes one stable-record numeric edit per selected record, clears each applied record's stale Level draft, refreshes the rendered row levels, keeps the mode after a successful batch, clears the selection on search or record-count-changing roster mutations (same-count batch revisions retain a failed subset), keeps the multi-select chrome out of the Tab order while a roster modal or the advanced layer is open, and relies on the `file_revision`-keyed pane rebuild to reset selection when the active save file changes), and returns focus to the add/delete trigger after its dialog closes, with dialogs binding Escape explicitly (and native close_on_escape off, so one path dismisses) because the app-level numeric-draft Escape hook consumes the key; the roster query and name sort are app-root-owned and stored per file id so tab switches preserve them and file switches restore each file's own query and order (folder open clears the maps), the roster is always listed in record order (the order toggle was removed), and row order is stable so editing a level or HP never moves the row under the pointer, the checked row is revealed once after the remounted roster's first layout, and the roster's exact scroll offset is stored per file id so a return lands where the user left (applied once from the scroll view's layout, one frame later because an offset set during layout is overwritten by that pass, and dropped if the user scrolled in between), and stale roster search key handlers use `try_get`/`try_set` so they cannot write disposed signals; `unit_overview` also opens a read-only “Advanced Info” layer with raw PID/class IDs, record byte range/flags, progress bytes, and list counts/ranges, keeping that background trigger out of roster dialogs’ Tab loops; `new_unit` is the modal new-record flow that lists only playable cast members not already present in the file (derived from the language-free support topology), offers only native class identifiers (derived Latin aliases have no save-format meaning), states the blank baseline before publishing one `EditIntent::CreateUnit`, supports Up/Down highlight with Return selection and scroll-follow in both choice lists, and keeps rows out of the Tab order so keyboard focus moves search -> Cancel -> Add; stable-record Level/EXP/HP controls in `unit_overview` and stable-record nine-stat batches in `unit_stats`, both of which persist uncommitted numeric draft text in `DraftTable` keyed by file, stable record identity, and field so switching records restores it, with draft rows and explicit discard in `views/pending_changes.rs`; stable-record existing-entry mastery batches in `unit_masteries`, which also persists per-entry mastery drafts and resets their live inputs after `MAX`/`Max All`, and stable-pair support point drafts in `supports`, reset through the number input's `reset_token`; `unit_skills` lists combat arts and passive skill lists; `Change…` and the learned-list `Add…` open a modal search dialog (`form_dialog`) that closes back to the row through `AppState::set_unit_skill` / `add_unit_skill`; learned lists (record sections 3 and 5) are always shown, even when empty, and offer Add and Delete actions through `AppState::add_unit_skill`/`remove_unit_skill` (whole-list resize through `SetUnitSkillListCommand`), while equipped lists only replace entries because the game fixes their slot counts: it focuses its search field on open, filters on each keystroke without rebuilding the search field, lists short named rows by default, matches names and hex ids, cleans raw `SID_`/`MJID_` catalog tags (prefix and full-width ASCII) into readable names, flattens/truncates description-like catalog strings, keeps the result list in a bounded scroll with unfocusable pointer/highlight rows (no per-row Tab stops; the highlighted row is the accessibility-selected item), and restores focus to that entry's Change button after applying or cancelling; `unit_inventory` renders the six carried-item slots, opens an inline item search from an empty slot (Add) or an occupied slot (Replace), and removes an occupied one, all resizing the record's items section through `SetUnitItemsCommand` / `ReplaceUnitItem` and re-reading the record; the legacy aggregate path in inventory |
-| `src/views/convoy.rs` | storage warehouse with dynamic reactive updates, Nucleo search, category filters, occupied-slot quantity batches, per-file quantity drafts keyed by stable slot, pending rows labelled by slot/item, live Max All reset tokens, clear/repair draft cleanup with row-map resynchronization, and separate legacy structural repair/clear paths; item names drop the `IID_` namespace prefix for display, and the shipped catalog carries every item as `Item`, so the category falls back to a localized name classifier (weapons, staves, shields, accessories) before display and filtering; equipment rows show a static count instead of quantity steppers and the Max All batch skips them, while consumables and unknown items keep editable quantities; query, category index, page, rows-per-page, and the table's own slot/name order are app-root per-file state so tab and file switches restore each file's table position; the warehouse's name order lists occupied slots first so empty slots never fill the first page, query edits and category changes reset to page 1 |
+| `src/views/units/mod.rs` | master–detail composition with a two-column inspector for identity, stats, mastery, skills and carried items. The 1280×840 headless layout test checks that all sections are visible together |
+| `src/views/units/roster_list.rs` | record-order roster with filter, selected-row semantics, and a Clear filter action that reveals the inspected row. Search focus enables Up/Down, Home/End and viewport-sized Page Up/Down navigation. The roster restores a per-file scroll offset after layout and skips it when overtaken by user scrolling. Add and Delete sit above the roster and return focus after dismissal |
+| `src/views/units/roster_list.rs` (batch mode) | stable-record multi-select with count and actions swapped in place. The Level dialog previews the batch, focuses and requests selection of Level on open, and cycles Tab through Level, Cancel and Apply. Steppers are pointer accelerators. Each successful record edit clears that record's Level draft and refreshes the row. Search, file changes and record-count changes reset selection. A partially applied batch retains the failed subset |
+| `src/views/units/new_unit.rs` | new-record dialog with available playable characters and native class IDs. Arrow keys move the highlight, Return chooses a result, and Tab moves through search, Cancel and Add. Submission publishes `EditIntent::CreateUnit` |
+| `src/views/units/unit_overview.rs`, `unit_stats.rs`, `unit_masteries.rs` | stable-record numeric editors for Level/EXP/HP, nine gained stats and existing mastery entries, with field drafts and preset resets. Advanced Info presents raw IDs, record ranges and flags, progress bytes and list metadata as read-only data |
+| `src/views/units/unit_skills.rs` | equipped lists replace fixed slots, and learned lists (`list_3` and `list_5`) support Add and Delete, including an empty learned list. The modal search matches names and hex IDs, renders cleaned names, and supports keyboard highlighting and selection. Skills publish stable-record intents and the picker returns focus to its row |
+| `src/views/units/unit_inventory.rs` | six carried-item slots with Add, Swap and Remove. Add and Swap open a centered `form_dialog` with a focused search input and pointer-selectable results. Item edits use stable-record `EditIntent` variants through `AppState`, and the inventory rereads the record after an edit |
+| `src/views/convoy.rs` | warehouse with Nucleo search, category filters, stable-slot quantity batches and per-file drafts, live preset resets, and separate legacy clear and repair paths. Display names strip `IID_`. Classification uses the catalog `ItemKind` and infers a kind from the localized name for `Other`. Equipment shows a static count and is skipped by Max All. Query, category, page, rows per page and slot/name order are retained per file. Name order lists occupied slots first, and query or category changes reset to the first page |
 | `src/views/flags.rs` | dynamic event flag explorer decoupled from hardcoded strings, with catalog-driven `FlagCategory` filters, reactive state toggles routing through `WorkspaceSession` edit intents, and Nucleo search; query, category, page, rows-per-page, and order are app-root per-file table state (shared `restore_table_view` helper); the flag registry orders by hash ascending or by value (set flags first, then descending, ties by hash), so tab/file switches restore the table and query edits reset to page 1 |
 | `src/views/economy.rs` | treasury & game settings with draft-aware numeric inputs, an atomic max-all currency submission that clears mounted drafts and re-evaluates dirty state, validated difficulty/mode/playthrough edits through `WorkspaceSession`, and shared dirty-state feedback; each currency row is only its labelled numeric field (no per-row preset or set-max buttons) |
 | `src/views/supports.rs` | character-centric support browser over the active save's catalog-known support hashes: a left character list (search by character name, selection by index) and a right partner table for the selected character; the app-root per-file table state is the query, rank filter, and order, and the order is the default pair order or points descending (stable, ties keep the default order) while the pair hash stays the row identity; each partner row shows the localized partner name, points input, derived rank, inline C/B/A/S conversation chips (locked supported chips unlock one flag in place), and per-pair Max/Reset actions; there is no separate conversation dialog; point edits persist per-file drafts keyed by the stable pair hash, pending rows show the localized bond title, and presets clear the affected drafts while per-row reset tokens refresh only the target input |
@@ -108,12 +130,11 @@ mutation does not by itself notify every pane or shell signal.
 | `tests/headless_history_workflows.rs` | headless version history catalog, compare, restore, export, and delete workflows |
 | `tests/headless_layout_and_locale.rs` | headless 800pt compact layout constraints and locale switching verification |
 | `tests/headless_pending_changes_workflows.rs` | headless pending changes diff and scoped discard interaction tests |
-| `tests/headless_ui_workflows.rs` | headless toolbar, slot navigation, and view switching tests |
-| `tests/headless_workspace_workflows.rs` | headless workspace session, dirty tracking, and folder open/close |
+| `tests/headless_ui_workflows.rs` | headless welcome, view switching and settings access |
+| `tests/headless_workspace_workflows.rs` | headless folder selection and validation, previous/next file navigation, and save-to-history workflow |
 | `tests/locale_contract.rs` | strict locale translation parity and format parameter contract verification |
 | `tests/support/mod.rs` | shared headless test harness and app scaffolding |
-| `tests/ui_redesign_tests.rs` | redesign layout stability, WCAG AAA token contrast, and component styling |
+| `tests/ui_redesign_tests.rs` | workspace open and root `Global` exclusion, scoped discard, dirty tracking, draft guards, save, restore, and clean export |
 | `tests/ui_fixture_export.rs` | opt-in export of the synthetic workspace fixture (`FEFW_EXPORT_UI_FIXTURE`) for screen-by-screen manual review |
-| `src/ui/segmented.rs` | segmented control, navigation pills (`nav_pill`), and campaign choice chips (`choice_chip`) |
 | `src/ui/list_item.rs` | selectable master-list rows (`ui_selectable_row`) with selection, hover, focus, and accessible name |
 | `tests/workspace_numeric_edits.rs` | synthetic-save adapter regression for atomic economy/settings, convoy-quantity and stable-record unit publication, precise pending keys, dirty-state reconciliation, save, and persisted read-back |

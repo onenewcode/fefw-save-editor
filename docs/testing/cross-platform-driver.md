@@ -1,14 +1,14 @@
 # Cross-Platform Desktop Verification Driver
 
-`tools/verify_ui.py` runs on Linux/X11, macOS, and Windows through one driver and three small
-platform adapters. The driver owns everything that does not differ between clients; an adapter
-supplies only window discovery, input, capture, and tool preflight.
+`tools/verify_ui.py` shares one driver across Linux/X11, macOS, and Windows adapters. Linux/X11
+and macOS have a complete execution path. Standard Windows Python stops during fixture
+preparation. The adapters supply window discovery, input, capture, and tool preflight.
 
 ## 1. Architecture
 
 ```text
 verify_ui.py
-  └── ui_verification.driver.NativeDriver        process lifecycle, actions, OCR, reporting
+  └── ui_verification.driver.NativeDriver        process lifecycle, actions, OCR
         └── adapter (one of three)                platform primitives only
               adapter_x11.py      xdotool + ImageMagick import
               adapter_macos.py    compiled Swift probe + screencapture
@@ -16,48 +16,62 @@ verify_ui.py
 ```
 
 - `driver.py` — `NativeDriver`, `create_driver()`, `platform_backend()`, and the
-  `NativeX11Driver` alias used by regression tests. It launches exactly one child process,
-  resolves a window by PID and title, maps normalized coordinates, runs actions, captures
-  frames, reads text with Tesseract, and cleans up only that child.
+  `NativeX11Driver` alias used by regression tests. It owns one app child at a time. The runner
+  can restart the child for a different session, language, theme, or explicit `fresh_launch`.
+  The driver resolves windows by PID and title, runs actions, captures frames, and reads text
+  with Tesseract.
 - `adapter_base.py` — `PlatformAdapter`: the primitive contract (find/inspect/resize/activate,
   pointer/keyboard/text/scroll, capture, preflight) plus shared action semantics and verified
   pointer movement.
 - `adapter_x11.py` — xdotool for windows and input, `import -window` for capture.
 - `adapter_macos.py` — a compiled Swift probe (`macos_probe.swift`) for CoreGraphics window
   discovery, accessibility resizing, activation, and CGEvent input; `screencapture -l` for
-  pixels; Retina captures are normalized to the window's point size.
+  pixels. It resizes any capture that differs from the reported window point size, including
+  Retina captures.
 - `adapter_windows.py` — user32 window enumeration/geometry/activation, `SendInput` for pointer,
   keys, text, and wheel, PowerShell `CopyFromScreen` for capture.
 - `native_ocr.py` — Tesseract reading, TSV target location, line grouping, and grayscale
   contrast normalization so white-on-primary button labels are readable.
 - `visual_oracle.py` — per-frame render/geometry/contrast/density heuristics.
 
-Adding or fixing a client means touching one adapter. No driver stack is duplicated per OS.
-
 ## 2. Requirements per client
 
 | Client | Window control | Capture | Input | Required tools |
 | --- | --- | --- | --- | --- |
 | Linux/X11 | `xdotool search/getwindowgeometry` | ImageMagick `import -window` | `xdotool` mouse/key/type | `xdotool`, `import`, `tesseract`, `DISPLAY` |
-| macOS | compiled Swift probe (CoreGraphics + Accessibility) | `screencapture -l` | CGEvent through the probe | `swiftc` (Xcode CLT), `screencapture`, `tesseract`, Accessibility permission |
-| Windows | user32 (`EnumWindows`, `SetWindowPos`, `SetForegroundWindow`) | PowerShell `System.Drawing.CopyFromScreen` | `SendInput` / `SetCursorPos` | `powershell`, `tesseract` |
+| macOS | compiled Swift probe (CoreGraphics + Accessibility) | `screencapture -l` | CGEvent through the probe | `swiftc` (Xcode CLT), `screencapture`, `tesseract`, Accessibility trust and access to screen capture |
+| Windows adapter | user32 (`EnumWindows`, `SetWindowPos`, `SetForegroundWindow`) | PowerShell `System.Drawing.CopyFromScreen` | `SendInput` / `SetCursorPos` | `powershell` and `tesseract` if preflight is reached |
 
-The backend is chosen from `sys.platform`; an unknown platform reports `not_verified` before
-launch. Preflight records each tool's path, SHA-256, version, and OCR language packs. Missing
-tools or permissions produce exit 2 with the concrete requirement.
+The backend is chosen from `sys.platform`. An unknown platform reports `not_verified` before
+launch. Successful preflight records tool paths, SHA-256 digests, version information, and
+available OCR language packs. Missing tools and language packs detected by preflight return 2.
+A command that starts and fails can return 1.
+
+- Linux/X11 checks that `DISPLAY` is set. The X11 connection and activation are exercised later.
+- On macOS, the probe calls `AXIsProcessTrusted()` to check Accessibility for input. A false
+  result returns `not_verified` (2) before the app launches. Screen Recording is a separate TCC
+  permission that preflight leaves unchecked. If macOS withholds window title metadata or the
+  screenshot fails, window discovery or capture can return `failed` (1).
+- On standard Windows Python, the fixture copy requires descriptor-relative `O_NOFOLLOW`, which
+  is unavailable. The runner returns `not_verified` (2) before the app launches and before
+  adapter preflight runs. The listed Windows tools describe the adapter's implementation.
 
 ## 3. What a checked observation proves
 
 Window discovery must return exactly one visible window owned by the launched PID whose title
-contains the requested title. Each action re-reads that window, activates it, and confirms
-activation before input. Pointer moves are verified through the platform's own pointer readback.
-Captures must be new regular images matching the observed window dimensions; the window must keep
-the same identity and dimensions after the observation.
+contains the requested title. Before native input, the driver re-reads and activates the window.
+X11 and Windows confirm the active window ID. macOS checks the frontmost PID. Pointer moves are
+verified through the platform's own pointer readback.
 
-These checks establish a bounded visible-state observation. They do not prove domain mutation,
-save-file persistence, full keyboard access, IME behavior, screen-reader behavior, or the
-complete design acceptance matrix. Reports keep every command, capture, OCR text, and heuristic
-result so a claim can be audited against what actually ran.
+The runner checks that the final capture is a new regular image with the observed dimensions.
+It rechecks window identity and dimensions after the observation. X11 and macOS request a capture
+by window ID, and macOS normalizes image dimensions before the runner checks them. The Windows
+adapter captures a screen rectangle, so an overlapping window can appear in the pixels even when
+the intended window keeps the expected dimensions and identity.
+
+These checks establish a bounded visible-state observation. Domain mutations, save persistence,
+full keyboard access, IME behavior, and screen-reader behavior require separate assertions.
+Reports link recorded commands, captures, OCR text, and heuristic results to each run.
 
 ## 4. Cleanup
 

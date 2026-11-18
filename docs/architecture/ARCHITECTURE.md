@@ -24,11 +24,10 @@ link back to it.
 
 ## 1. Layering
 
-FEFW Save Editor uses a hexagonal (ports & adapters) layout with clear outward-facing
-boundaries: `fefw-core` owns the domain, application, and infrastructure modules, while
-`fefw-ui` and `fefw-cli` are adapters. The domain currently calls infrastructure helpers
-(endianness, pointers, AST, splice) directly from the same crate, so dependency flow is
-not yet strictly inward-only; adapters remain outside `fefw-core`.
+FEFW Save Editor keeps its engine in `fefw-core` and its desktop and CLI adapters in separate
+crates. Within core, domain aggregates call infrastructure helpers for endianness, pointers,
+the AST and splice. Workspace application code consumes the infrastructure capture model,
+and the capture and persistence modules use application-owned coverage and path identities.
 
 ```mermaid
 flowchart TD
@@ -80,11 +79,16 @@ flowchart TD
     end
 
     Presentation --> Application
+    Presentation --> Domain
+    Presentation --> Infrastructure
     Presentation --> Assets
-    Cli --> Application
+    Cli --> Domain
+    Cli --> Infrastructure
     Cli --> Assets
     Application --> Domain
+    Application --> Infrastructure
     Domain --> Infrastructure
+    Infrastructure -->|workspace identity and coverage| Application
     Extractor -.->|"generates data/<lang>/ catalog.rkyv"| Assets
 ```
 
@@ -99,10 +103,18 @@ flowchart TD
   carries the language-free topology archive (`data/common/common.rkyv`).
 - `fefw-ui` owns UI localization (`crates/fefw-ui/locales/` and `src/i18n/`) and static presentation
   assets (`assets/icons/`), and consumes `fefw-core` and `fefw-assets`. Edits go through domain aggregates
-  and application commands, while display names are resolved via `fefw-assets`'s `CatalogResolver`.
-- `fefw-cli` depends on `fefw-core`, `fefw-assets`, and `clap`; it exposes `detect`, `inspect`,
-  `verify`, `repair-convoy`, and `locales` (catalog language archive discovery).
-- `fefw-extractor` depends on `fefw-core` and `fefw-assets`; its `extract` subcommand produces zero-copy `catalog.rkyv` archives under `crates/fefw-assets/data/<lang>/`, groups entities by canonical identifier prefixes, and scans `GameData/Item.bin` identifiers for native item kinds. It writes only `data/<lang>/` and never touches `data/common/`. Its `data` subcommand packs, verifies, fetches, and uploads the catalog release archive, so `crates/fefw-assets/data/` stays a fetched artifact rather than tracked content. Every skipped, failed, or fallback field is recorded through `diagnostics::ExtractionReport`; the CLI emits bounded per-field examples and a final severity/count summary. Fatal conditions produce one `ExtractionReport` error diagnostic and yield a nonzero exit status.
+  and application commands. The workspace coordinator also uses core's capture, persistence, and
+  history APIs. `CatalogResolver` supplies game entity display names.
+- `fefw-cli` depends on `fefw-core`, `fefw-assets`, `clap`, `tracing`, and `tracing-subscriber`.
+  It exposes `detect`, `inspect`, `verify`, `repair-convoy`, and `locales`. It uses the save
+  aggregate for inspection and repair and calls infrastructure APIs for discovery and verification.
+- `fefw-extractor` uses `fefw-core` for entity hashes and `fefw-assets` for the archive schema.
+  Its `extract` subcommand groups identifiers by canonical prefix and scans `GameData/Item.bin`
+  for identifiers and adjacent item kind bytes. It applies a lexical language-code guard and
+  writes one `data/<lang>/catalog.rkyv` at a time. The published asset supplies `data/common/`.
+  The `data` subcommand packs, verifies, fetches, and uploads the catalog archive.
+  `ExtractionReport` emits bounded examples for recorded pipeline diagnostics and summarizes
+  counts by severity. Fatal extraction errors yield a nonzero exit status.
 
 ## 2. Workspace decomposition
 
@@ -134,7 +146,7 @@ fefw-save-editor/
 │   │   ├── locales/                # runtime UI locale packs (en-US, ja-JP, zh-CN, ...)
 │   │   ├── src/                    # app, state/, theme, i18n/, components/, views/, main
 │   │   └── tests/                  # headless workflow, interaction, and layout regressions
-│   └── fefw-extractor/             # RomFS unpacker + zero-copy rkyv catalog generator
+│   └── fefw-extractor/             # extracted RomFS reader + rkyv catalog generator
 │       ├── src/                    # main, data, diagnostics, romfs, msbt, item_table, export
 │       └── tests/                  # CLI extraction logging and native item-kind regressions
 ├── tools/                          # UI verification and test tools (verify_ui, probe)
@@ -151,9 +163,10 @@ per-OS `nsh-platform-{macos,windows,linux}` backend selected with `cfg(target_os
 features stay off: the editor composes base widgets only, so the platform crates and `nsh-base`
 are declared with `default-features = false` and the JS engine, syntax highlighter, rich-text
 editor, terminal, math, plot, emoji-picker, and shader stacks are not compiled in. `clap` is
-used by `fefw-cli` and `fefw-extractor`, not by `fefw-core`. `sha2` belongs to `fefw-core`:
-adapters hash file bytes through `infra::hash::content_sha256` instead of depending on it
-directly. Identities are plain `u64` values (`infra::id::next_id` for minted ids,
+used by `fefw-cli` and `fefw-extractor`, not by `fefw-core`. The UI uses
+`fefw_core::infra::hash::content_sha256` to hash file bytes. `fefw-extractor` depends directly
+on `sha2` for hex digests in catalog release manifests. Identities are plain `u64` values
+(`infra::id::next_id` for minted ids,
 `WorkspaceId::from_folder_path` for the deterministic folder id), so the workspace has no
 UUID dependency.
 

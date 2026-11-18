@@ -50,7 +50,10 @@ The save container uses two distinct variants of Fowler–Noll–Vo hashing (FNV
 
 ### Hash Computation Rules
 
-- **Header Checksum Window**: Starts at byte `0x01F`. The window length is stored as a 32-bit little-endian integer at offset `0x004` (default length is `0xE0` / 224 bytes, covering bytes `0x01F` through `0x0FF`).
+- **Header checksum window.** The 32-bit little-endian length at `0x004` gives the
+  number of bytes starting at `0x01F`. A zero length value selects the default `0xE0`
+  (224 bytes), covering `0x01F..0x0FF` with `0x0FE` as the last included byte. The
+  exclusive end must be at most `0x100` and within the file.
 - **Decompressed Payload Hash**: Computed over the entire decompressed payload byte buffer.
 - **Entity ID Hashes**: Computed over canonical UTF-8 identifier strings (for example `"PID_CAI"`, `"JID_SWORDMASTER"`). The 64-bit FNV-1 hash is truncated to its lower 32 bits.
 
@@ -58,7 +61,8 @@ The save container uses two distinct variants of Fowler–Noll–Vo hashing (FNV
 
 ## 3. Zstandard Compression Specification
 
-- **Stream Offset**: Begins at container offset `0x124` (byte 292).
+- **Stream offset.** The usual offset is `0x124` (byte 292). The decoder scans for frame
+  magic at or after this offset.
 - **Magic Number**: Starts with the standard Zstandard frame header `0xFD2FB528` (`\x28\xB5\x2F\xFD` in byte sequence).
 - **Structure**: Standalone single-frame stream with no external dictionary.
 - **Decompressed Size**: Typically between 1.2 MB and 3.8 MB depending on play progress and save type.
@@ -100,54 +104,64 @@ The Block Table sits at the end of the decompressed payload and contains an arra
 +-----------------------------------+-----------------------------------+
 ```
 
-Each block starts at $\text{start} = (\text{block\_start\_ptr} \ \& \ \text{0x00FF\_FFFF}) - 32$. The first 32-bit word at the start of each block points to the block's end offset: $\text{end} = (\text{u32}(\text{start}) \ \& \ \text{0x00FF\_FFFF}) - 32$.
+Each block starts at $\text{start} = (\text{block\_start\_ptr} \ \& \ \text{0x00FF\_FFFF}) - 32$.
+For block lookup, `BlockTable::parse` uses the decoded first word at `start` as the block end.
+For struct traversal, the AST uses that word to locate and count members.
 
 #### Known Engine Blocks
 
 | Block Name | FNV-1 32 Hash | Description |
 | :--- | :--- | :--- |
-| `Header` | `0x644FEBD6` | Save slot metadata, playthrough counters, difficulty, play mode |
-| `GameSound` | `0x2FD35BE4` | Audio settings, volume sliders |
-| `GameSchedule` | `0x45E5CE16` | In-game calendar and scheduled events |
-| `GameUserData` | `0xBFB3DF30` | Currencies (gold, renown, karma), route state, flags, reliquary |
-| `HubData` | `0xE142E94A` | Base camp state, hub facilities |
-| `GmapSpotMgr` | `0x3841FE67` | World map nodes and location states |
-| `GmapTroopMgr` | `0x0A97E986` | World map troop positions |
-| `GameGmapData` | `0x4296FE0D` | World map progression data |
-| `GameRestartData`| `0xAC66FE39` | Battle restart and fallback state |
-| `SubquestData` | `0x3E5AE78B` | Subquest completion and milestone tracking |
-| `SideStoryData` | `0xCE79FC1F` | Paralogues and side story states |
-| `Calendar` | `0x2CD11369` | Date and turn counters |
-| `RecommendData` | `0xD26BFE7C` | In-game recommended actions |
-| `Random` | `0xD94F5E68` | RNG seed states |
-| `UnitPool` | `0x8C1BFE58` | All party member, guest, and recruit unit records |
-| `RidePool` | `0xB937FE83` | Mount storage (horses, pegasi, wyverns) |
-| `LegionPool` | `0x376BFE45` | Battalion storage |
-| `Transporter` | `0x51E2FE71` | Convoy inventory storage |
-| `HubSeq` | `0x44D93E58` | Hub sequence and cutscene states |
-| `Data` | `0xD0175E2E` | Miscellaneous runtime state |
+| `Header` | `0x624F70B2` | Save slot metadata, playthrough counters, difficulty, play mode |
+| `GameSound` | `0xA83FDECC` | Audio settings, volume sliders |
+| `GameSchedule` | `0x78B1DA94` | In-game calendar and scheduled events |
+| `GameUserData` | `0x887CA386` | Currencies (gold, renown, karma), route state, flags, reliquary |
+| `HubData` | `0xFC7F1B42` | Base camp state, hub facilities |
+| `GmapSpotMgr` | `0x73F72B18` | World map nodes and location states |
+| `GmapTroopMgr` | `0x784CE518` | World map troop positions |
+| `GameGmapData` | `0xFBA11788` | World map progression data |
+| `GameRestartData` | `0xD723A28C` | Battle restart and fallback state |
+| `SubquestData` | `0x77B3CC39` | Subquest completion and milestone tracking |
+| `SideStoryData` | `0xEBD9EFBB` | Paralogues and side story states |
+| `Calendar` | `0x5283171F` | Date and turn counters |
+| `RecommendData` | `0xD1521821` | In-game recommended actions |
+| `Random` | `0x5B6AB250` | RNG seed states |
+| `UnitPool` | `0x69C819E9` | All party member, guest, and recruit unit records |
+| `RidePool` | `0x92C570B9` | Mount storage (horses, pegasi, wyverns) |
+| `LegionPool` | `0xEB3036B5` | Battalion storage |
+| `Transporter` | `0xF07FF6D9` | Convoy inventory storage |
+| `HubSeq` | `0x78AE2B2F` | Hub sequence and cutscene states |
+| `Data` | `0xD755BB1D` | Miscellaneous runtime state |
 
 ### 4.3 Node Graph Structure
 
-The decompressed payload forms a directed tree:
-- **Struct Nodes**: The high byte ($v \gg 24$) of the leading 32-bit word specifies member count $1 \le cnt < 64$. The body contains member pointers addressing child nodes.
-- **Leaf Nodes**: Self-contained subtrees containing domain-specific binary records:
-  - `Header`, `SubquestData`
-  - `SaveUnit` records (`UnitPool`)
-  - `Convoy` array (`Transporter`)
-  - `FlagMap` buckets (`GameUserData`)
-  - Embedded sub-save frames
+The AST distinguishes three forms relevant to traversal.
 
-All pointer addresses must be 4-byte aligned (`offset & 3 == 0`).
+- **Struct nodes.** The leading word points to a trailing member table. Its nonzero high
+  byte gives the member count. Heuristic discovery uses counts from 1 through 63.
+- **Leaf nodes.** The AST treats top-level `Header` and `SubquestData`, recognized Convoy
+  arrays, flag maps, and embedded sub-saves as leaves.
+- **Unit records.** The AST records the section pointer at `start + 72` and walks the
+  section end pointers within each recognized record.
+
+The AST walker requires each visited node start to be 4-byte aligned (`offset & 3 == 0`).
 
 ### 4.4 Embedded Sub-Saves
 
-Certain slots (e.g., `Auto`) embed an entire chapter-start sub-save file inside the payload:
-- **Inner Magic**: `0xCDEFBCDD` at offset `at + 4` or `at + 8`.
-- **Payload Size**: 32-bit integer at `at + 4`.
-- **Payload Checksum**: 32-bit integer at `at + 8` (computed as FNV-1 32 over `payload[at + 32 .. at + 32 + size]`).
-- **Type Marker**: 32-bit integer at `at + 12 == 1`.
-- **Sub-Save Body**: Located at `at + 32 .. at + 32 + size`.
+Certain slots such as `Auto` contain embedded chapter-start saves. The AST recognizes
+an embedded node when its word at `node_start + 4` or `node_start + 8` equals `0xCDEFBCDD`.
+For checksum repair, offsets are relative to the magic itself (`magic_at`).
+
+| Offset | Field |
+| :--- | :--- |
+| `magic_at` | Magic `0xCDEFBCDD` |
+| `magic_at + 4` | `u32 LE` body length (`size`) |
+| `magic_at + 8` | `u32 LE` FNV-1 32 checksum of the body |
+| `magic_at + 12` | `u32 LE` type marker, `1` for checksum repair |
+| `magic_at + 32 .. magic_at + 32 + size` | Body, with an exclusive end |
+
+The serializer visits candidates in descending magic-offset order and repairs the checksum
+when the type marker is `1` and the body is within the payload.
 
 ---
 
@@ -171,7 +185,7 @@ Each character record in `UnitPool` has the following binary layout:
 | +0x12..+0x19 | 8 bytes | Instance asset IDs, salt, and entity linkages            |
 | +0x1A (26)   | 9 bytes | Character route progression / battle progress flags      |
 | +0x23 (35)   | 2 bytes | Padding / alignment bytes                                |
-| +0x25 (37)   | 9 x s16 | Gained Stat Points from Level-Ups (Str, Mag, Dex, ...)   |
+| +0x25 (37)   | 9 x s16 | Gained Level-Up Stats (HP, Str, Mag, Dex, ...)             |
 | +0x37 (55)   | 4 bytes | Trailing stat run alignment padding                      |
 | +0x3B (59)   | u8      | Current Level (1..99)                                    |
 | +0x3C (60)   | u16 LE  | Running Total EXP: (level - 1) * 100 + exp_in_level      |
@@ -183,11 +197,13 @@ Each character record in `UnitPool` has the following binary layout:
 | +0x4D..      | nm x 3B | Mastery tuples: [u8 mastery_index, u16 cumulative_exp]   |
 | ...          | u8      | Number of Class History entries (nc)                     |
 | ...          | nc x 6B | Class tuples: [u32 class_id, u8 value, u8 flags]         |
-| ...          | Sect. 0 | Carried Items & Spells [u8 0, u8 n_items, u8 n_spells]    |
-| ...          | Sect. 1 | Equipped Arts [u8 0, u16 count, count x (0x43, u32 sid)]  |
-| ...          | Sect. 2 | Equipped Skills [u8 0, u16 count, count x (0x43, u32 sid)]|
-| ...          | Sect. 3 | Arts Known                                               |
-| ...          | Sect. 4 | All Learned Skills                                       |
+| ...          | Sect. 0 | Carried Items (tagged records)                           |
+| ...          | Sect. 1 | Equipped Arts (tagged skill records)                     |
+| ...          | Sect. 2 | Equipped Skills (tagged skill records)                   |
+| ...          | Sect. 3 | Supplementary Skill List (`list_2`)                      |
+| ...          | Sect. 4 | Arts Known (`list_3`)                                    |
+| ...          | Sect. 5 | Supplementary Skill List (`list_4`)                      |
+| ...          | Sect. 6 | All Learned Skills (`list_5`)                            |
 | ...          | Tail    | Mount (Ride), Battalion (Legion), Name, Face, Counters   |
 +===================================================================================+
 ```
@@ -195,7 +211,7 @@ Each character record in `UnitPool` has the following binary layout:
 #### Stats Model
 
 - **Gained Stat Points** (`start + 37`): 9 signed 16-bit integers (`s16`):
-  `[0: Str, 1: Mag, 2: Dex, 3: Spd, 4: Lck, 5: Def, 6: Res, 7: Cha, 8: Movement/Bld]`.
+  HP gained, Str, Mag, Dex, Spd, Lck, Def, Res, Cha, in that order.
   Values represent stat points accumulated through level-ups, distinct from base job and character growth values.
 - **Effective Stat Formula**:
   $$\text{EffectiveStat} = \text{BaseJobStat} + \text{CharacterGrowthBase} + \text{GainedStat} + \text{Buffs}$$
@@ -228,21 +244,27 @@ Cumulative EXP thresholds for mastery grades:
 
 #### Item & Skill Array Encoding
 
-- **Carried Items (Section 0)**:
-  - Standard Item (5 bytes): `[u8 tag: 0x41, u32 item_id_hash]`
-  - Forged/Modified Item (13 bytes): `[u8 tag: 0x61, u32 item_id_hash, 8 bytes forge_data]`
-- **Equipped Arts & Skills (Sections 1..4)**:
-  - Header: `[u8 0x00, u16 count]`
-  - Entries (5 bytes each): `[u8 tag: 0x43, u32 skill_id_hash]`
+- **Carried items (section 0).** The reader scans for `[0x41, u32 LE item_id_hash]`
+  (5 bytes) and `[0x61, u32 LE item_id_hash, 8 bytes forge_data]` (13 bytes). A section
+  rewrite concatenates those entries and pads the body to a multiple of 4 bytes.
+- **Arts and skills (sections after section 0).** A list rewrite emits a 4-byte prefix
+  `[0x00, u16 LE count, 0x00]`, then 5-byte `[tag, u32 LE skill_id_hash]` entries and
+  zero padding to a multiple of 4 bytes. It uses tag `0x43` by default and can retain a
+  known `0x41` tag for an existing ID. The reader scans the section for `0x43` and `0x41`
+  5-byte entries and `0x61` 13-byte entries, reading the ID after each tag.
+  Skill list indices start at zero after the carried-items section, so `list_0` corresponds
+  to record section 1.
 
 ---
 
 ### 5.2 Convoy Schema (`Transporter`)
 
-The convoy storage grid resides within the `Transporter` block, beginning with signature `0xD3AD4476`:
+The ordinary convoy reader looks inside the `Transporter` block in the AST. Repair and
+replacement first search that block, then scan the full AST for a recognized convoy leaf or a
+damaged candidate when the local search finds none. The node begins with a biased end pointer
+followed by its body.
 
 ```text
-[Anchor 0xD3AD4476] -> +20 bytes:
 [u8 marker: 0x01] [u16 total_slots: 1329]
 Repeat for exactly 1,329 slots:
   - Empty Slot:  [u16 qty = 0] (2 bytes)
@@ -250,7 +272,7 @@ Repeat for exactly 1,329 slots:
   - Forged Item: [u16 qty > 0] [u8 tag: 0x61] [u32 item_id] [8 bytes extra] (15 bytes)
 ```
 
-The total count of occupied plus empty slots is fixed at 1,329.
+Serialization and repair normalize the total occupied and empty slot count to 1,329.
 
 ---
 
@@ -309,6 +331,8 @@ Followed by `count` entries:
 
 #### `GameUserData` Fixed Offsets
 
+`base` is the `GameUserData` body start, four bytes after the start of the block.
+
 | Offset | Type | Description |
 | :--- | :--- | :--- |
 | `base + 0x03` | `u8` | Route Lord Code (1=Cai, 2=Dietrich, 3=Theodora, 4=Leda, 9=Eshmel) |
@@ -320,8 +344,15 @@ Followed by `count` entries:
 
 #### `Header` Fixed Offsets
 
-| Offset | Type | Description |
-| :--- | :--- | :--- |
-| `base + 0x0D` (13) | `u8` | Playthrough Count |
-| `base + 0x0E` (14) | `u8` | Difficulty: 0 = Normal, 1 = Hard, 2 = Maddening |
-| `base + 0x0F` (15) | `u8` | Game Mode: 0 = Casual, 1 = Classic |
+The settings reader tries the marker `0x0F` at offset `0x0C` first, then at `0x08`.
+Offsets are relative to the start of the `Header` block, and each layout requires all
+four bytes through the mode field. The writer uses the primary layout when its marker
+and length match. Otherwise, it writes the fallback marker and fields when the block
+slice has at least 12 bytes.
+
+| Primary Offset | Fallback Offset | Type | Description |
+| :--- | :--- | :--- | :--- |
+| `0x0C` (12) | `0x08` (8) | `u8` | Settings marker `0x0F` |
+| `0x0D` (13) | `0x09` (9) | `u8` | Playthrough count |
+| `0x0E` (14) | `0x0A` (10) | `u8` | Difficulty (`0` Normal, `1` Hard, `2` Maddening) |
+| `0x0F` (15) | `0x0B` (11) | `u8` | Game mode (`0` Casual, `1` Classic) |

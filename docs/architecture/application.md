@@ -2,14 +2,11 @@
 
 The application layer (`fefw-core::app`) orchestrates domain mutations and queries.
 
-- **Commands + Memento.** Reversible application edits are `Command` objects (`SetGoldCommand`,
-  `SetUnitLevelExpCommand`, `SetUnitStatsCommand`, `SetUnitMasteryCommand`, `SetUnitSkillCommand`, `SetUnitClassCommand`,
-  `SetUnitHpCommand`, `SetConvoySlotQtyCommand`, `ReplaceConvoySlotCommand`, `RepairConvoyCommand`,
-  `MaxAllConvoyCommand`, `SetFlagCommand`, `SetGameSettingsCommand`, …) executed
-  through `UndoRedoManager`, which keeps a bounded undo/redo stack of reversible
-  snapshots with human-readable labels. This describes command-dispatched edits;
-  Legacy UI roster lifecycle actions still call the domain aggregate directly;
-  their migration into the workspace's typed edit boundary is not complete.
+- **Commands + Memento.** Callers can execute reversible `Command` objects directly or use
+  `UndoRedoManager`, which keeps a bounded undo/redo history of command objects with inverse
+  state and human-readable descriptions. Typed workspace edits can execute commands on their
+  private candidates. Desktop roster creation and deletion enter the session through
+  `EditIntent::CreateUnit` and `EditIntent::DeleteUnit`.
 - **Shared in-place writes.** Commands and `BatchPropagator` delegate fixed-width edits to
   the `SaveFile` aggregate; a missing `GameUserData` or `Header` block returns an error
   instead of silently skipping that slot. Support-point commands validate targets and
@@ -27,8 +24,10 @@ The application layer (`fefw-core::app`) orchestrates domain mutations and queri
   individual units across multiple `SaveFile` targets.
 - **Workspace.** Workspace session identity (`WorkspaceId`, `SessionId`, `FolderGeneration`,
   `DocumentGeneration`, `PathKey`, `FileId`, `OpaqueRecordId`, `FieldId`) and coverage policies
-  (`CoveragePolicy`, `ExcludedObservation`, `VersionCoverage`). Exact root `Global` items are
-  excluded from content reading, while all other regular files are dynamically managed.
+  (`CoveragePolicy`, `ExcludedObservation`, `VersionCoverage`). The `managed-files-v2` policy
+  excludes exact root `Global` and final path components with a `.bak` suffix at any depth,
+  using an ASCII case-insensitive suffix match. The reader records metadata for these entries,
+  skips their subtrees when they are directories, and manages the remaining regular files.
   Provides `DocumentBuffer`, `RecordIndex` for stable entity position mapping, typed `EditIntent`
   with candidate publication and no-op suppression. `PendingChangeSet` compares baseline
   and working values using stable record IDs, including duplicate PIDs. Scoped discard
@@ -36,22 +35,22 @@ The application layer (`fefw-core::app`) orchestrates domain mutations and queri
   it does not replay a command log. Previews carry a session revision and stale previews
   are rejected, including mismatched session identities or document generations.
   Net-zero content changes reconcile record identities without reusing retired IDs.
-  Actual payload/header changes also keep a file dirty when semantic
-  comparison is unavailable; these appear as a whole-file content change.
+  The dirty predicate compares actual content. A dirty file gets the whole-file
+  `document.content` difference when semantic comparison fails or returns no differences.
 
 ## Source files (`crates/fefw-core/src/app/`)
 
 | File | Contents |
 | :--- | :--- |
 | `mod.rs` | Application module declarations and re-exports |
-| `commands.rs` | `Command` trait; `SetGoldCommand`, `SetRenownCommand`, `SetKarmaCommand`, `SetUnitLevelExpCommand`, `SetUnitStatsCommand`, `SetUnitMasteryCommand`, `SetUnitSkillCommand`, `SetUnitClassCommand`, `SetUnitHpCommand`, `SetConvoySlotQtyCommand`, `ReplaceConvoySlotCommand`, `RepairConvoyCommand`, `MaxAllConvoyCommand`, `SetFlagCommand`, `SetSupportPairPointsCommand`, `BatchSetSupportPointsCommand`, `BatchUnlockSupportConversationsCommand`, `SetGameSettingsCommand` |
+| `commands.rs` | `Command` trait and implementations: `SetGoldCommand`, `SetRenownCommand`, `SetKarmaCommand`, `SetUnitLevelExpCommand`, `SetUnitStatsCommand`, `SetUnitMasteryCommand`, `SetUnitItemsCommand`, `SetUnitSkillListCommand`, `SetUnitSkillCommand`, `SetUnitClassCommand`, `SetUnitHpCommand`, `SetConvoySlotQtyCommand`, `ReplaceConvoySlotCommand`, `RepairConvoyCommand`, `MaxAllConvoyCommand`, `SetFlagCommand`, `SetSupportPairPointsCommand`, `BatchSetSupportPointsCommand`, `BatchUnlockSupportConversationsCommand`, `SetGameSettingsCommand` |
 | `memento.rs` | `UndoRedoManager` (bounded undo/redo stack) |
 | `diff.rs` | `SaveDiff::compute` |
 | `search.rs` | `SearchEngine` (nucleo-matcher) |
 | `batch.rs` | `BatchPropagator` (multi-slot sync) |
 | `workspace/mod.rs` | Workspace module declarations and re-exports |
-| `workspace/identity.rs` | Workspace identity types (`WorkspaceId` derived from the canonical folder path with FNV-1 64, `SessionId`, `FolderGeneration`, `DocumentGeneration`, `ScanGeneration`, `FileId`, `OpaqueRecordId`, `FieldId`, lossless `PathKey`) |
-| `workspace/coverage.rs` | Coverage policy `managed-files-v2`, exact root `Global` exclusion rule, `ExcludedObservation`, `VersionCoverage` |
+| `workspace/identity.rs` | Workspace identity types (`WorkspaceId`, `SessionId`, `FolderGeneration`, `DocumentGeneration`, `ScanGeneration`, `FileId`, `OpaqueRecordId`, `FieldId`, `PathKey` with lossless Unix components). `WorkspaceId::from_folder_path` uses FNV-1 64 on the canonical path when available. |
+| `workspace/coverage.rs` | Coverage policy `managed-files-v2`, exact root `Global` and case-insensitive `.bak` exclusions, `ExcludedObservation`, `VersionCoverage` |
 | `workspace/document.rs` | `DocumentBuffer`, `DocumentEntry`, `DocumentRevision`, baseline/current `RecordIndex`, allocation watermark, support hash context, unchanged-container preservation and saved-baseline acceptance |
 | `workspace/editing.rs` | Strongly-typed `EditIntent`, atomic execution, and `EditResult` |
 | `workspace/fields.rs` | Stable document and unit-record numeric targets, range limits, packed level/EXP, HP and convoy-quantity merging, validated candidate preparation and atomic publication |

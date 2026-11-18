@@ -1,8 +1,12 @@
 # Architecture — Asset Extraction Tool (`crates/fefw-extractor`)
 
-`fefw-extractor` is an offline extraction and packaging CLI tool. It inspects dumped Nintendo Switch RomFS assets, parses message catalogs, extracts GameData identifiers, and compiles localized catalog data into zero-copy binary archives (`catalog.rkyv`) consumed by `fefw-assets`. It has two subcommand groups: `extract` groups entities by canonical identifier prefixes and writes `data/<lang>/` only, and `data` packs, verifies, fetches, and uploads the released catalog archive. `extract` also decodes native `GameData/Item.bin` records to supply item kinds; when that table is missing or unreadable, the binary exporter falls back to `ItemKind::Other`.
+`fefw-extractor` handles local extraction and catalog release management. The `extract`
+command reads an unpacked Nintendo Switch RomFS, groups entities by identifier prefix, and
+joins them with localized messages and item kinds. It writes zero-copy `catalog.rkyv` archives
+for `fefw-assets`. The `data` subcommands pack, verify, fetch, and upload the catalog bundle.
 
-The tool emits no textual catalog format: every extracted artifact is an `rkyv` archive. The language-free topology archive (`data/common/common.rkyv`) is not generated here; it is published as part of the same fetched catalog release asset.
+`catalog.rkyv` is the sole extraction format. The fetched catalog bundle also supplies the
+language-free topology archive (`data/common/common.rkyv`).
 
 ---
 
@@ -11,9 +15,9 @@ The tool emits no textual catalog format: every extracted artifact is an `rkyv` 
 ```mermaid
 flowchart TD
     RomFS["Dumped Switch RomFS<br/>(Msg/ & GameData/)"] --> Traversal["romfs::RomFsExtractor<br/>Language and identifier discovery"]
-    Traversal --> MSBT["MSBT message parsing<br/>(Msg/<lang>/*.msbt)"]
+    Traversal --> MSBT["MSBT message parsing<br/>(.msbt and .msbt.zst)"]
     Traversal --> Identifiers["GameData strings and canonical identifiers"]
-    Traversal --> ItemTable["Native GameData/Item.bin<br/>item kinds"]
+    Traversal --> ItemTable["GameData/Item.bin<br/>item kind scan"]
     MSBT --> Bundler["export::CatalogExporter"]
     Identifiers --> Grouping["Group entities by canonical identifier prefix"]
     Grouping --> Bundler
@@ -28,79 +32,90 @@ flowchart TD
 
 ### RomFS Layout & Discovery (`romfs.rs`)
 
-The RomFS extractor discovers language packs and identifiers in dumped filesystem trees:
-- `Msg/<lang>/`: Localized text strings encoded in Nintendo MSBT binary files (`Person.msbt`, `Job.msbt`, `Item.msbt`, `Skill.msbt`, `Support.msbt`).
-- `GameData/`: Embedded strings and identifiers used to build localized catalog entries. Top-level `GameData/*.bin` files supply identifiers, and `GameData/Item.bin` supplies native item parameter records (item kinds).
+The RomFS extractor discovers language packs and identifiers in unpacked directory trees.
+
+- `Msg/<lang>/` holds localized messages in `.msbt` and `.msbt.zst` files. Discovery accepts
+  basenames containing `.msbt` with extension `msbt` or `zst`. Message paths are sorted before
+  merging, and the first value for a label wins across files.
+- Top-level `GameData/*.bin` files supply identifier candidates from NUL-separated UTF-8
+  chunks that pass length and character filters. The extraction command also derives
+  `PID_`, `JID_`, `IID_`, and `SID_` aliases from their `M`-prefixed forms.
 
 ### Binary Message Catalog Parser (`msbt.rs`)
 
-Decodes Nintendo Switch MSBT message containers:
-- Reads section headers: `LBL1` (label hash table and string identifiers), `TXT2` (UTF-16 LE encoded string values), and optional `ATR1` attributes.
-- Maps internal game label keys (e.g., `MPID_Cai`, `MJID_Lord`, `MIID_IronSword`, `MSID_Vantage`) to clean, localized string values with control sequences stripped.
+Source files and Zstandard decompression output have independent 64 MiB limits. The parser
+accepts `MsgStdBn` and `MsgStrt2` magic and uses header bytes at `0x0C` and `0x0A` to choose
+UTF-16LE or UTF-8 text. It reads numeric fields as little-endian.
 
-### Native Item Table Codec (`item_table.rs`)
+- Finds the first `LBL1` and `TXT2` markers by scanning the file. Label buckets, members,
+  and text offsets use file-length bounds. The parser ignores `ATR1` attributes.
+- Pairs label indices in `LBL1` with text in `TXT2`. The decoder finds the first NUL and
+  strips `0x0E` control records that fit in the resulting span. A NUL within a control
+  header or payload can end the span early and leave a diagnosed text prefix.
 
-Bounded identifier/kind scan for `GameData/Item.bin`; `romfs::RomFsExtractor::load_item_table`
-reads the file and records a diagnostic instead of failing extraction when the table is missing,
-unreadable, or empty:
-- Scans for `IID_`/`MIID_` identifiers and reads the native type byte that follows each
-  null-terminated identifier.
-- Maps raw weapon type bytes into strongly-typed `ItemKind` enum discriminants via
-  `ItemKind::from_raw_type` (`Sword`, `Lance`, `Axe`, `Bow`, `Fist`, `Magic`, `Staff`, `Item`, etc.).
-- A truncated identifier/type pair is recorded as a `truncated_item_kind` diagnostic and skipped.
-- Identifiers without a native record keep `kind: None`, so the binary exporter falls back to
-  `ItemKind::Other`.
+### Native Item Kind Scan (`item_table.rs`)
+
+`RomFsExtractor::load_item_table` reads `GameData/Item.bin` and continues with a diagnostic if
+the input is missing, unreadable, or yields an empty table.
+
+- Scans for `IID_` and `MIID_` candidates. The scan stops the identifier at the first byte
+  outside ASCII graphic characters and treats the next byte as its native type. An absent
+  type byte yields `truncated_item_kind` and the candidate is skipped.
+- Classifies native type bytes via `ItemKind::from_raw_type` and keeps the first result for
+  each exact identifier. An unknown type byte or an item with no exact match exports as
+  `ItemKind::Other`, stored as `Item`.
 
 ### Zero-Copy Catalog Exporter (`export.rs`)
 
-`export::CatalogExporter::export_language_bundle` serializes one language bundle into
-`data/<lang>/catalog.rkyv` with `rkyv`:
-- Builds `LanguageCatalogArchive` tables (`units`, `jobs`, `items`, `skills`, `flags`, and
-  `support_chars`) from the parsed entity maps, then sorts their indices so binary-search queries
-  work without runtime deserialization. `fefw-assets::CatalogResolver` loads these archives
-  directly and with minimal startup cost.
-- Rejects an unsafe language code before creating any directory, so an extracted catalog can never
-  escape the output root or collide with the reserved `common/` topology directory.
-- Records a diagnostic for every entity whose hash or identifier cannot be turned into a valid
-  archive entry instead of aborting the whole language: an invalid hash is skipped, while a missing
-  identifier or kind falls back to an empty identifier or the table's default kind.
-- Writes only the archive; the command has no textual inspection output.
+`export::CatalogExporter::export_language_bundle` serializes a `LanguageCatalogArchive` to
+`<out>/<lang>/catalog.rkyv` with `rkyv`.
+
+- Converts the intermediate hexadecimal entity keys to `u32` hashes and sorts the `units`,
+  `jobs`, `items`, `skills`, and `flags` tables by hash for binary search. The archive schema
+  also has a `support_chars` table, which `extract` leaves empty.
+- Checks that the language code is one normal path component and excludes `common`
+  case-insensitively. This is a lexical check. Existing output entries resolve through the
+  filesystem.
+- Skips invalid hashes with a diagnostic and applies table-specific defaults for absent
+  metadata. It serializes and writes each language archive directly to its final path.
+  An error stops later exports, with earlier archives already written.
 
 ### Catalog Data Release Tooling (`data.rs`)
 
-`fefw-extractor data` owns the published catalog archive lifecycle. The generated catalog is
-not tracked by Git, so the tool is the only supported way to publish and install it:
+`fefw-extractor data` manages the catalog bundle distributed through GitHub Releases.
 
-- `pack` scans `crates/fefw-assets/data`, hashes every file, and writes
-  `fefw-assets-data.tar.zst` (`manifest.json` plus the `data/` tree, Zstandard-compressed tar)
-  and its detached `.sha256`.
-- `verify` re-reads an archive or the installed catalog and rejects checksum, length,
-  manifest, unexpected-file, and path-escape problems.
-- `fetch` resolves a release, downloads the asset through the GitHub API asset endpoint,
-  verifies the detached checksum, and installs the catalog through a sibling staging
-  directory that is renamed into place.
-- `upload` creates the release when needed and publishes both assets, replacing a previous
-  asset of the same name.
+- `pack` requires `common/common.rkyv` and at least one language archive by file name. It
+  hashes the visible regular files and writes `fefw-assets-data.tar.zst` (`manifest.json`
+  plus the `data/` tree in a Zstandard-compressed tar) before writing its detached `.sha256`.
+- `verify --archive` checks entry paths and compares file lengths and digests with the
+  embedded manifest. For an installed directory, `verify` builds a manifest from the
+  current files and checks a second read against that scan.
+- `fetch` uses `--tag` or `FEFW_DATA_RELEASE_TAG` when supplied. Otherwise it checks the latest
+  release and queries the first 30 list results only when that request succeeds without the
+  asset. Authenticated downloads use the GitHub API asset endpoint. Anonymous downloads use
+  the asset's browser URL. `fetch` checks the detached checksum when present. On its absence,
+  it warns and proceeds with manifest verification. The installer verifies files in a sibling
+  staging directory, renames any existing install to a retired path, then renames staging into
+  place. If the last rename fails, it attempts to restore the retired directory.
+- `upload` creates the release when needed. It publishes the archive and checksum in order,
+  using each local file's basename as the release asset name and deleting any existing asset
+  of that name before replacing it. The application release workflow runs `data pack` and
+  uploads both files through its release action.
 
 HTTP is delegated to the system `curl` binary and credentials come from `GITHUB_TOKEN`,
 `GH_TOKEN`, or `gh auth token`, so the tool adds no TLS or HTTP crate to the workspace.
 
 ### Structured Extraction Diagnostics (`diagnostics.rs`)
 
-Every skipped, fallback, or corrupted field is captured in a structured `ExtractionReport`:
-- Records pipeline stage, error/warning reason, recommended action, entity identifier / path context, and a sample preview value.
-- Provides per-field logging through `tracing` during extraction.
-- Emits a final summary of error and warning counts before the tool terminates, ensuring extraction issues are surfaced clearly.
-- Keeps examples bounded per `(severity, stage, reason)` key while counting every occurrence, and
-  deduplicates fatal entries so one aborted export reports one `error` diagnostic.
-- Restricts language codes to a single non-reserved path component before writing
-  `data/<lang>/`, so `data/common/` stays language-free catalog data.
+`ExtractionReport` records selected ignored, failed, and fallback events from discovery,
+parsing, and export. It records a stage, reason, action, and contextual detail for each
+reported event. MSBT parser events are transferred to the report after each file is processed.
 
-`fefw-extractor` records each ignored, failed, and fallback field with a stage, reason, action,
-path/identifier context, and example value. MSBT source and decompression output are capped at
-64 MiB, and label bucket, member, and text offset counts are bounded by the MSBT file length.
-Fatal export errors produce one `ExtractionReport` error diagnostic before the CLI exits with a
-nonzero status.
+Individual events go through `tracing`. The final summary includes totals, counts by
+`(severity, stage, reason)`, and up to 12 examples per key. Counts reflect recorded events,
+including batched occurrences. If an extraction error reaches `run_extract` without a fatal
+entry, it records a generic fatal diagnostic before logging the summary and returning the
+error to the CLI.
 
 ---
 
@@ -118,27 +133,31 @@ fefw-extractor extract --rom <ROMFS_DIR> [--out <OUTPUT_DIR>] [--lang <LANG>]
 | :--- | :--- | :--- |
 | `-r, --rom <PATH>` | Path to dumped RomFS folder containing `Msg/` and `GameData/` | *(Required)* |
 | `-o, --out <PATH>` | Destination output root directory | `crates/fefw-assets/data` |
-| `-l, --lang <LANG>` | Target language code (`en`, `ja`, `zh`, etc.). Extracts all if omitted | All languages |
+| `-l, --lang <LANG>` | Filter by normalized language code (`en`, `ja`, `zh`, etc.), ignoring ASCII case | All discovered language codes |
 
-Each run writes one `catalog.rkyv` archive per selected language. It never writes `data/common/`
-and has no output-format switch: the zero-copy archive is the only catalog artifact.
+The language code `common` is reserved. Fetched data supplies the language-free topology
+archive in that directory.
 
 ### `data`
 
-`data` has the `pack`, `verify`, `fetch`, and `upload` subcommands described above. Relative
-defaults resolve against the current directory, so run it from the workspace root.
+The default data directory for the `data` subcommands is `FEFW_DATA_DIR` when set, otherwise
+`crates/fefw-assets/data` relative to the current directory. `data verify` checks that directory
+when called without arguments and accepts either `--data` or `--archive` for an explicit target.
+`data pack` defaults to writing the bundle next to the data directory. `data upload` looks
+there by default.
 
 ---
 
 ## 4. Dependency Boundaries
 
 ```text
-fefw-extractor → fefw-core (Result, errors, hashing)
+fefw-extractor → fefw-core (Result, errors, little-endian reads, identifier hashing)
                → fefw-assets (ItemKind, catalog model, rkyv schemas)
+               → sha2 (catalog release manifest and archive digests)
                ↘ no UI, no CLI adapter dependencies
 ```
 
-- `fefw-extractor` operates strictly as an offline asset generator.
+- `extract`, `data pack`, and `data verify` operate on local files. `data fetch` and `data upload` contact GitHub.
 - `fefw-core`, `fefw-ui`, and `fefw-cli` do not depend on `fefw-extractor`.
 
 ---
@@ -148,9 +167,9 @@ fefw-extractor → fefw-core (Result, errors, hashing)
 | Path (`crates/fefw-extractor/`) | Responsibility |
 | :--- | :--- |
 | `src/main.rs` | CLI entry point, argument parsing via `clap`, extraction pipeline orchestration |
-| `src/romfs.rs` | RomFS directory layout validation and path resolution |
-| `src/msbt.rs` | Nintendo MSBT binary message catalog parser (UTF-16 LE, label tables) |
-| `src/item_table.rs` | Bounded `GameData/Item.bin` identifier/kind scan used by the extraction command |
+| `src/romfs.rs` | RomFS path resolution, language discovery, message merging, and GameData scans |
+| `src/msbt.rs` | Nintendo MSBT marker scan, UTF-8 and UTF-16LE decoding, and parser diagnostics |
+| `src/item_table.rs` | `GameData/Item.bin` identifier and adjacent type-byte scan |
 | `src/export.rs` | Zero-copy `catalog.rkyv` archive generator for one language bundle |
 | `src/data.rs` | Catalog release archive: manifest, pack/verify/install, and GitHub Release fetch/upload via `curl` |
 | `src/diagnostics.rs` | `ExtractionReport` structured field diagnostics and final count summary |

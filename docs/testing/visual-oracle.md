@@ -1,10 +1,8 @@
 # Visual Oracle: Implemented Screenshot Heuristics
 
-`tools/ui_verification/visual_oracle.py` evaluates each fresh native capture. Its checks help flag
-blank-looking frames, unusual geometry, and repeated images. They do not establish
-semantic correctness, successful interaction, NSH design compliance, or WCAG conformance.
-The following describes implemented calculations rather than the broader claims in the
-script's comments and report labels.
+`tools/ui_verification/visual_oracle.py` evaluates the final native capture for each scene.
+Its per-frame checks help flag blank-looking frames and unusual geometry. Assess semantic
+correctness, interaction, NSH design compliance, and WCAG conformance with separate checks.
 
 ## 1. Per-frame checks
 
@@ -57,25 +55,23 @@ screen-reader names and states, text scaling, and reduced motion require separat
 A high-variance table can satisfy the oracle while containing inaccessible text or broken
 controls.
 
-Native frame provenance must also be checked. `tools/verify_ui.py` has no mock or synthetic
-capture path: a capture must be a new regular image whose dimensions match the observed native
-window, taken from the window owned by the launched PID. A nonempty image or passing score is not
-evidence the production window was captured.
+The verifier captures through its native adapter. It verifies that the final image is a new
+regular file with the expected dimensions and checks the launched PID's window before and after
+the observation. Those checks verify the target and image geometry. The macOS adapter rescales
+the capture before the size check. The Windows adapter's screen rectangle can include occluding
+windows if the capture path is reached. A score reflects the pixels it receives.
 
 ## 4. Runner behavior
 
-`tools/verify_ui.py` calls `audit_image` on each fresh native capture. A passed
-scene requires `rational: true` and true values for all five named per-frame checks;
-missing checks, false checks, non-boolean truthy values, or oracle errors cannot pass.
-The runner separately checks native window identity and dimensions and requires
-nonempty OCR expectations whose text is actually found in that same image. Scene
-assertions are text-fragment observations, not assertions over application model or
-saved-file contents.
+`tools/verify_ui.py` calls `audit_image` on the final frame of each scene. A passed scene requires
+`rational` and all five named checks to be the boolean `true`. The runner also verifies window
+identity and dimensions and requires nonempty OCR expectations verified against that same image.
+OCR assertions establish visible text fragments. A custom plan may separately declare region,
+script, and filesystem assertions.
 
-The runner does not call `audit_all_snapshots` or apply its duplicate-MD5 failure rule.
-It records decoded-pixel SHA-256 groups as diagnostics only. Neither identical nor
-different pixels establish a page transition or mutation; the named assertions must
-be evaluated. A visual heuristic failure returns exit 1, and missing observable
-assertions leave the scene unverified with exit 2 unless another attempted check has
-already failed. Even a fully passed selected plan does not certify WCAG or the complete
-design acceptance matrix.
+The native runner records decoded-pixel SHA-256 groups as diagnostics. The duplicate-MD5 rule
+belongs to the standalone `audit_all_snapshots` method. The runner records failed visual booleans
+before it checks for `expect_text`. If that list is empty, the scene stops as `not_verified` and
+the run returns 2 unless an independent failure yields 1. When the scene reaches assertion
+aggregation, a failed visual boolean yields 1. An exception raised by the oracle itself fails
+the scene immediately.

@@ -1,14 +1,14 @@
 # Architecture — Domain Model
 
-`SaveFile` is the aggregate root. It owns the `SaveContainer` and the parsed `SaveTree`,
+`SaveFile` is the aggregate root. It owns the `SaveContainer`, `BlockTable`, and `SaveTree`,
 and exposes typed accessors that locate and parse child aggregates on demand:
 
 | Aggregate | Responsibility | Key invariants |
 | :--- | :--- | :--- |
-| `UnitAggregate` | One unit record: 9 gained stats (s16: HP, Str, Mag, Dex, Spd, Lck, Def, Res, Cha), level/exp (u16 cumulative EXP), HP, person/class ids, weapon masteries, class list, carried items, skill lists | level 1..99; items tagged `0x41` (5B) / `0x61` (13B); skills tagged `0x43`; a skill-list section body is `[0x00, count: u16, 0x00, (tag, id) * count]` padded to 4 bytes and can be resized through the splice engine (`SaveFile::write_skill_list`), which relocates the record end and following sections and re-parses the list before reporting success; the carried-items section body is a concatenation of tagged records padded to 4 bytes and can likewise be resized (`SaveFile::write_carried_items`) |
-| `ConvoyAggregate` | Transporter warehouse | fixed 1,329 slots; empty = 2B, occupied = 7B/15B; salvage/repair locates damaged nodes and restores alignment |
+| `UnitAggregate` | One unit record with 9 gained stats (s16 in the order HP, Str, Mag, Dex, Spd, Lck, Def, Res, Cha), level/EXP, HP, person/class IDs, masteries, class list, carried items, and skill lists | Carried items use `0x41` (5 bytes) or `0x61` (13 bytes). `SaveFile::write_skill_list` writes a `0x00`, `u16` count, `0x00` prefix and defaults to tag `0x43` for new IDs. That writer and `SaveFile::write_carried_items` pad to 4 bytes, splice the section, then reparse it before reporting success. |
+| `ConvoyAggregate` | Transporter warehouse | Serialization and repair normalize to 1,329 slots. Empty slots take 2 bytes and occupied slots take 7 or 15 bytes. |
 | `SupportMatrixAggregate` | Support point pairs + conversation flags | 12-byte entries; points 0..3200; `extra` word preserved |
-| `FlagRegistryAggregate` | `GameUserData` flag maps | narrow 5B (`hash,u8`) vs wide 9B (`hash,0xFF,i32`); width transitions, additions, and removals are spliced through `SaveFile` and re-parsed |
+| `FlagRegistryAggregate` | `GameUserData` flag maps | Narrow entries take 5 bytes (`hash,u8`) and wide entries take 9 bytes (`hash,0xFF,i32`). Width transitions, additions, and removals use aligned splice and AST read-back through `SaveFile`. |
 | `EconomyAggregate` | Gold, renown, karma shards | tag 23 at `node.start + 4`; gold @ body + 6, renown @ body + 10, karma @ body + 15 within `GameUserData` body |
 | `RidePool` / `LegionPool` | Mount / battalion storage | 200 rides, 300 legions; unused slots padded with 0x00 single-byte markers |
 | `UnitPreset` | Serializable unit build templates | JSON import/export; god-mode / base-reset templates |
@@ -19,30 +19,24 @@ route through `splice`. Field-level binary semantics belong to the save-format
 specification.
 
 `SaveFile::set_gold`, `set_currencies`, and `set_settings` are the shared fixed-width
-mutation entry points. Application commands and batch synchronization reuse them, so
-block lookup, bounds, and missing-block errors stay in one place. Preset and snapshot
-metadata failures are reported as `SaveError::Corrupted` with JSON context, leaving the
-public error enum unchanged. `SaveFile::set_flag` rewrites the containing map when the value
-changes width, and `SaveFile::remove_flag` removes an entry from its containing map; both
-operations route through `splice`.
+mutation entry points for commands and batch synchronization. They return an error when
+the corresponding block is missing. The economy parser checks field offsets against the
+payload length. The settings setter passes the `Header` block slice to its writer.
+Preset JSON failures carry contextual `SaveError::Corrupted` messages.
 
-`SaveFile::copy_unit_from` is crate-internal and only used by discard's replace path; `new_unit` synthesizes a fresh unit record from the documented layout (zeroed
-inventory, arts, skills, masteries, and class history; level 1, 0 EXP, 20/20 HP) and rejects a
-Person ID that already exists in the file, because a save holds one record per character
-identity. There is no clone/copy entry point that duplicates a character: `CloneUnit`,
-`copy_unit_within`, and the roster clone action were removed. Creation and restore paths splice
-into the target pool without deep-cloning the `SaveFile`. `SaveFile::unit_count` and `find_unit_index_by_pid` inspect header
-offsets and Person IDs without deserializing unit bodies.
-Workspace record restoration uses internal `SaveFile::insert_unit_from`: it copies
-one source record into a single aligned insertion while the splice engine relocates
-existing references to surviving records.
-`UnitPreset` covers identity, class, level/EXP, HP, gained stats, and mastery EXP;
-inventory replacement is not part of the preset contract.
+`SaveFile::new_unit` synthesizes a fresh record at level 1 with 0 EXP, 20/20 HP, and empty
+inventory, arts, skills, masteries, and class history. Creation rejects an existing Person ID.
+Loaded saves can contain duplicate PIDs, which the workspace tracks with distinct record IDs.
+`SaveFile::unit_count` and `find_unit_index_by_pid` inspect header offsets and Person IDs
+without deserializing unit bodies. Scoped discard uses the crate-internal `copy_unit_from`
+to replace a current record and `insert_unit_from` to reinsert a deleted one. Reinsertion
+uses a single aligned splice that relocates references to surviving records.
+`UnitPreset` covers identity, class, level/EXP, HP, gained stats, and mastery EXP.
 
-`SaveFile::set_flag` widens an existing narrow entry in its original map instead of
-appending a duplicate hash. The internal `rewrite_flag_map` helper serializes one
-map through aligned splice and AST read-back; workspace discard uses the same helper
-to restore an entry's original width or remove a newly added entry.
+`SaveFile::set_flag` rewrites an existing entry in its original map when its width changes.
+`SaveFile::remove_flag` splices the entry out of its map. The internal `rewrite_flag_map`
+helper serializes one map through aligned splice and AST read-back. Workspace discard uses
+the same helper to restore an entry's original width or remove a newly added entry.
 
 ## Source files (`crates/fefw-core/src/domain/`)
 

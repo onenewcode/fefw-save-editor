@@ -2,9 +2,9 @@
 
 The workspace application model owns accepted baselines, working domain documents,
 stable record identities and pending differences. It has no NSH or catalog dependency.
-The desktop adapter's migration to this boundary is still in progress: domain panes
-retain an `AppState.save_file` projection and some legacy mutation paths. Economy and
-campaign-setting controls now resolve their active document through
+The desktop adapter keeps an `AppState.save_file` projection. Roster creation and deletion
+submit `EditIntent::CreateUnit` and `EditIntent::DeleteUnit` through the session. Economy and
+campaign-setting controls resolve their active document through
 `WorkspaceSession::numeric_target`, submit one validated candidate batch, and refresh
 the projection only after publication. The unit overview resolves the selected row to
 an `OpaqueRecordId`, then submits Level, EXP, current HP and maximum HP through
@@ -28,14 +28,18 @@ still use their separate legacy command paths.
 | File under `crates/fefw-core/src/app/workspace/` | Implemented responsibility |
 | --- | --- |
 | `identity.rs` | Workspace/session/file/generation and field/record identifiers; lossless Unix path components |
-| `coverage.rs` | Managed-file coverage policy and exact root `Global` exclusion metadata |
+| `coverage.rs` | Managed-file coverage policy and metadata for exact root `Global` and case-insensitive `.bak` exclusions |
 | `document.rs` | Raw baseline/working bytes, parsed baseline/working saves, baseline/current record indices, support hash context and document revision |
 | `editing.rs` | Typed forward intents, batched convoy quantity replacement, candidate domain changes, no-op detection and structural identity updates |
 | `fields.rs` | Stable document and unit-record numeric targets, range limits, packed level/EXP, HP and convoy-quantity merging, validated candidate preparation and atomic publication |
-| `changes.rs` | Current semantic differences with stable field keys; whole-file fallback for otherwise unexplained content changes |
+| `changes.rs` | Current semantic differences with stable field keys and a whole-file fallback when a dirty file has no semantic differences to display |
 | `discard.rs` | Restore selected baseline values on private candidates and validate codec read-back |
 | `session.rs` | Intent dispatch, session revision, discard preview validation and publication of all successful candidates |
 | `mod.rs` | Module declarations and public exports |
+
+The reader observes exact root `Global` and entries whose final component ends in `.bak`
+as metadata only. The `.bak` suffix match uses ASCII case-insensitive comparison at any
+depth. Excluded directories are skipped before traversal.
 
 ## Identity and pending differences
 
@@ -53,8 +57,8 @@ The pending comparison matches baseline/current units by these IDs and uses fixe
 field keys for level, EXP, HP, class and gained stats, plus
 `unit.mastery.{index}` for each mastery entry. Economy and settings are compared per
 field; convoy replacements keep the object and quantity in one dependency, while a
-quantity change to the same object stays independent. Flags include the map and
-repeated-hash occurrence. Support comparisons use hashes retained from typed support
+quantity change to the same object stays independent. Flag values are keyed by map, hash,
+and repeated-hash occurrence. Support comparisons use hashes retained from typed support
 intents rather than acquiring a dependency on the game catalog.
 
 Unit numeric targets carry the stable record identity alongside the leaf field. A batch
@@ -67,10 +71,11 @@ Convoy quantities use `convoy.slot.{index}.qty` field keys. Multiple occupied sl
 into one `SetConvoySlotQuantities` intent, and one candidate convoy replacement preserves
 the per-slot pending differences without repeating the splice engine for every quantity.
 
-The dirty predicate compares real payload/header state or raw bytes. A missing or failed
-semantic comparison cannot make changed bytes appear clean. An unexplained change is
-shown as `document.content`, explicitly scoped to the whole file. This fallback does
-not constitute complete semantic interpretation of unknown formats or arbitrary edits.
+The dirty predicate compares the parsed saves' payload and raw container bytes when both
+are available, and otherwise compares the raw document buffers. For a dirty file, the
+pending list shows `document.content` when semantic comparison fails or yields an empty
+list. That entry applies to the whole file. If the comparison finds field differences,
+the pending list shows those entries alone.
 
 ## Scoped discard and publication
 
@@ -102,18 +107,21 @@ duplicate; discard can restore its original width or remove an added entry.
 
 ## Encoding and accepted saves
 
-`encode_working` returns the original accepted bytes when payload/header content has
-not changed, including when edits return a value to baseline. A change in compression
-settings alone therefore does not create an edit. `accept_saved` updates raw bytes,
-hash/length, parsed baseline and baseline record identities together. The desktop save
-adapter advances the session revision after this handoff, invalidating older previews.
+When the dirty predicate is false, `encode_working` returns the original accepted bytes,
+including when edits return the document to baseline. Changed parsed saves use compression
+level 19. `accept_saved` installs the supplied raw bytes, hash, and length and copies the
+working save and record index into the parsed baseline and baseline index. It advances the
+document revision. The desktop save adapter also advances the session revision after this
+handoff, invalidating older previews.
 
 The desktop adapter returns `SaveOutcome::NoChange` without creating a new version,
 reconciling byte-equivalent record identities and advancing the session revision if needed.
-Successful save paths clear the adapter's legacy dirty flag after the session owns no
-pending changes. The adapter rejects unsettled entries in `DraftTable` and never clears
-that table on completion. The field-input settlement protocol is not implemented by this
-guard; many current controls still keep their input locally.
+Successful save paths clear the adapter's legacy dirty flag after the session has no
+pending changes. The save guard rejects unsettled `DraftTable` entries visible for the
+active file, including legacy unscoped entries. Save completion preserves the table.
+
+On open, the desktop coordinator captures the folder, opens its history repository, and
+invokes marker recovery. It builds the session from the capture taken before recovery.
 
 ## Verification scope
 

@@ -1,16 +1,18 @@
 # Tools
 
-Python helpers for catalog bootstrap and native UI verification. Everything here is optional
-for building the app; the required repository checks are Rust-only.
+The catalog bootstrap script prepares game data required for Rust builds. The Python tools
+provide optional desktop UI verification and offline regression tests.
 
 | Path | Purpose |
 | --- | --- |
-| `verify_ui.py` | Native navigation verification on Linux/X11, macOS, and Windows |
+| `verify_ui.py` | Native navigation verification on Linux/X11 and macOS. The Windows adapter is blocked by fixture preparation on standard Windows Python. |
 | `ui_verification/` | Driver, platform adapters, OCR, visual oracle, fixture isolation, reporting |
 | `tests/` | Regression tests for the verification package (never launch the app) |
-| `fetch_data.sh` | Bootstrap `crates/fefw-assets/data/` from the `data-v1` release asset |
+| `fetch_data.sh` | Bootstrap `crates/fefw-assets/data/` from a GitHub Release asset |
 
 ## Setup
+
+The verifier requires Python 3.12 or later. Install its Python dependencies with `uv`.
 
 ```bash
 cd tools && uv sync
@@ -20,59 +22,65 @@ Native verification needs Tesseract plus the client-specific tools listed in
 [Cross-Platform Driver](../docs/testing/cross-platform-driver.md):
 
 - Linux/X11: `xdotool`, ImageMagick `import`, `tesseract`, and `DISPLAY`.
-- macOS: `swiftc` (Xcode Command Line Tools), `screencapture`, `tesseract`, and Accessibility
-  permission for the process that runs `verify_ui.py`.
-- Windows: `powershell` and `tesseract`.
+- macOS: `swiftc` (Xcode Command Line Tools), `screencapture`, and `tesseract`. The Swift probe
+  checks Accessibility trust before launch. Screen Recording access is separate and can affect
+  window discovery or capture later in the run.
+- Windows: the adapter uses `powershell` and `tesseract`. Standard Windows Python lacks the
+  descriptor-relative `O_NOFOLLOW` support needed for fixture preparation. The run returns
+  `not_verified` before launching the app or checking the adapter's tools.
 
-Missing prerequisites produce exit 2 with the concrete requirement; there is no mock mode and
-no synthetic screenshot fallback.
+When preflight identifies an unavailable capability, it reports the requirement and exits 2.
+Failures while executing a tool or capturing the window can exit 1. The CLI uses native capture;
+the Python regressions supply their own test doubles.
 
 ## Catalog data bootstrap
 
-`crates/fefw-assets/data/` is never committed. Fetch the pinned `data-v1` release asset and
-verify its checksum:
+`crates/fefw-assets/data/` comes from a release asset. The default command selects a release
+carrying the catalog. Use `--tag data-v1` to pin that tag, or set `FEFW_DATA_RELEASE_TAG` when
+running without `--tag`.
 
 ```bash
 tools/fetch_data.sh
 ```
 
-The script needs `curl`, `tar`, `zstd`, and either `gh` authentication or `GITHUB_TOKEN`.
-`cargo` builds fail with an explicit error while the data directory is missing.
+The script invokes the Rust extractor, which uses `curl` for downloads and Rust libraries for
+tar and Zstandard. It reads `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`. Fetch verifies
+the archive manifest and checks the detached SHA-256 when the release provides one. Rust builds
+require the common archive and a language archive.
 
 ## Native navigation verification
 
-From the repository root, pass an explicit fixture and the binary to launch:
+From the repository root, export a synthetic save to a fresh directory. Then pass that directory
+and an existing UI binary to the verifier.
 
 ```bash
+fixture_dir="$(mktemp -d)"
+FEFW_EXPORT_UI_FIXTURE="$fixture_dir" \
+  cargo test -p fefw-ui --test ui_fixture_export
 tools/.venv/bin/python tools/verify_ui.py \
-  --fixture-dir "$HOME/Downloads/000" \
+  --fixture-dir "$fixture_dir" \
   --app-bin target/debug/fefw-ui
 ```
 
-Any real save folder works as a fixture. The runner copies it into a private run directory and
-never writes to the source. The synthetic review fixture is also accepted:
-
-```bash
-FEFW_EXPORT_UI_FIXTURE=/tmp/fefw-ui-fixture \
-  cargo test -p fefw-ui --test ui_fixture_export
-tools/.venv/bin/python tools/verify_ui.py --fixture-dir /tmp/fefw-ui-fixture
-```
+An explicitly chosen real save folder can also serve as the fixture if it meets the copy
+requirements below. The runner launches the app against the private copy.
 
 ### Fixture and application isolation
 
 Each invocation allocates a new retained `native-verify-*` directory under the output root and
 copies regular files and directories into its private `workspace`. The exact root entry `Global`
-is skipped by name before any stat, open, or recursion. The caller-supplied root is resolved once
-so platform prefixes such as macOS `/var` and `/tmp` work; every descendant is opened with
-descriptor-relative `O_NOFOLLOW`, and other symbolic links or special entries fail preparation.
-Reads are bounded by the initially observed length and identity changes fail preparation. The
-copy is not a filesystem snapshot or a lock on another process.
+is skipped by name before any stat, open, or recursion. The copy resolves the root, so ancestor
+aliases such as macOS `/var` and `/tmp` work. Pass a real directory as the final path component.
+A symbolic link in that position can pass the copy and then fail the final integrity check,
+which uses the original path spelling. Descendant links and special entries fail preparation.
+The copy uses descriptor-relative `O_NOFOLLOW`, bounds file reads to their initial length, and
+fails on detected identity changes. Keep the source quiescent during the run.
 
-Welcome and loaded sessions each get a private `FEFW_APP_DIR`, `FEFW_BACKUP_DIR`, and
-`config.json`. The loaded configuration points to the copied workspace; welcome points to an
-explicitly absent path inside the run. Inherited application and backup paths are overridden.
-The runner terminates only its own child process; this cleanup does not exercise the
-application's window-close or LeaveIntent flow.
+Each session, language, and theme combination gets a private `FEFW_APP_DIR`, `FEFW_BACKUP_DIR`,
+and `config.json`. The loaded configuration points to the copied workspace. Welcome points to an
+absent path inside the run. A `fresh_launch` restarts the app with the same configuration and
+workspace for that combination. The runner overrides inherited application and backup paths and
+terminates only its own child. Testing window close or LeaveIntent requires a separate workflow.
 
 ### Options
 
@@ -81,13 +89,13 @@ application's window-close or LeaveIntent flow.
 | `--fixture-dir` | Required | Fixture directory to copy; the source is never modified |
 | `--app-bin` | `target/debug/fefw-ui` | Existing executable to launch |
 | `--output-dir` | `target/test-reports` | Parent for a new retained run directory |
-| `--scenario-plan` | Built-in eleven-scene plan | JSON plan selecting scenes, actions, and OCR markers |
+| `--scenario-plan` | Built-in ten-scene plan | JSON plan with scenes, actions, OCR markers, and a `required_functions` mapping |
 | `--window-title` | `FEFW Save Editor` | Title fragment matched together with the launched PID |
-| `--timeout` | `8.0` | Window-discovery deadline in seconds (0–60) |
-| `--settle` | `0.4` | Delay after each input and before capture (0–10) |
-| `--ocr-language` | `eng` | Installed Tesseract language identifier |
-| `--language` | `en-US` | Isolated UI and catalog locale (`en-US`, `ja-JP`, `zh-CN`) |
-| `--theme` | `Dark` | Isolated appearance mode (`System`, `Light`, `Dark`) |
+| `--timeout` | `8.0` | Window-discovery timeout in seconds, greater than 0 and at most 60 |
+| `--settle` | `0.4` | Delay after actions and before final capture (0–10 seconds) |
+| `--ocr-language` | `eng` | Custom-plan default Tesseract language expression |
+| `--language` | `en-US` | Custom-plan default UI and catalog locale (`en-US`, `ja-JP`, `zh-CN`) |
+| `--theme` | `Dark` | Custom-plan default appearance (`System`, `Light`, `Dark`) |
 | `--xdotool-path` | PATH lookup | Explicit `xdotool` executable |
 | `--import-path` | PATH lookup | Explicit ImageMagick `import` executable |
 | `--screencapture-path` | PATH lookup | Explicit macOS `screencapture` executable |
@@ -95,17 +103,31 @@ application's window-close or LeaveIntent flow.
 | `--powershell-path` | PATH lookup | Explicit Windows PowerShell executable |
 | `--tesseract-path` | PATH lookup | Explicit Tesseract executable |
 | `--tesseract-data` | None | Explicit Tesseract `TESSDATA_PREFIX` directory |
-| `--native-library-path` | None | Extra native library directory for the launched app |
+| `--native-library-path` | None | Directory prepended to `LD_LIBRARY_PATH` for native tool commands |
+
+Default app and output paths are relative to the repository root. Explicit relative paths are
+interpreted from the calling directory. The built-in plan always uses `en-US`, `Dark`, and `eng`
+even when the corresponding CLI options are passed. A custom scenario can set its own `language`,
+`theme`, and `ocr_language`. If its locale differs from `--language`, the default OCR expression
+comes from the scenario locale (`eng`, `jpn+eng`, or `chi_sim+eng`).
+
+A custom plan requires a nonempty `scenarios` array and a nonempty `required_functions` mapping
+from identifiers to descriptions. The union of scene `covers` IDs must match the mapping keys.
+To verify a scene, supply nonempty `expect_text` markers. A plan can also declare `forbidden_functions`
+with localized labels and refer to them using scene `forbids` IDs.
 
 ### Results
 
-`report.json` records the backend, absolute artifact paths, binary and fixture hashes, planned
-and attempted actions, OCR text, heuristic results, process output, native command results, and
-unverified scope. Captures and OCR text are kept in `snapshots/`; process logs in `logs/`.
+`report.json` records the backend, artifact paths, binary and fixture hashes, planned and attempted
+actions, OCR and heuristic results, native command results, and unverified scope. Captures and OCR
+text are kept in `snapshots/`. App stdout and stderr go to `<configuration-key>-<scene>.process.log`
+in the run directory. `fixture.json` describes the copy and the skipped root entries.
 
-Exit 0 means every selected observation passed; exit 1 means an attempted check or preparation
-failed; exit 2 means evidence is unavailable or incomplete. Unselected scenes and unavailable
-capabilities stay explicit in the report.
+Exit 0 means every selected observation passed. Exit 1 means an attempted preparation, check, or
+cleanup failed. Exit 2 means required evidence was unavailable or incomplete. Unselected scenes
+and unavailable capabilities stay explicit in the report. CLI usage errors also exit 2. Usage
+errors and rejections before run allocation, such as an output path inside the fixture, have
+only command-line output.
 
 Successful markers prove only that those fragments were observed in a real capture. They do not
 prove domain edits, persistence, recovery outcomes, IME or screen-reader behavior, window
