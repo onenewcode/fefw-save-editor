@@ -1,0 +1,22 @@
+[package]
+name = "fefw-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+
+[[bin]]
+name = "fefw-editor"
+path = "src/main.rs"
+
+[lib]
+name = "fefw_cli"
+path = "src/lib.rs"
+
+[dependencies]
+fefw-core = { workspace = true }
+fefw-assets = { workspace = true }
+fefw-catalog-bridge = { workspace = true }
+clap = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
