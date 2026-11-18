@@ -170,7 +170,8 @@ pub struct JobChoice {
     pub kind: String,
 }
 
-/// Support relationship pair entry (from common/supports.yml).
+/// Support relationship pair entry compiled into the language-free topology archive
+/// (`data/common/common.rkyv`).
 #[derive(Debug, Clone, PartialEq, Eq, SerdeSerialize, SerdeDeserialize)]
 pub struct SupportPairInfo {
     pub a: String,

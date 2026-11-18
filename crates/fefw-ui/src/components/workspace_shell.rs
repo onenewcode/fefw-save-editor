@@ -17,7 +17,7 @@ use crate::state::{ActiveView, AppState, Tab};
 use crate::theme::colors;
 use crate::views::{
     convoy_pane, economy_pane, file_content_pane, files_list_pane, flags_pane, history_pane,
-    pending_changes_pane, recovery_pane, supports_pane, units_pane,
+    pending_changes_pane, supports_pane, units_pane,
 };
 
 #[derive(Clone, Copy)]
@@ -132,12 +132,6 @@ pub fn render_workspace_shell(
                     history_search,
                     history_sort_descending,
                 ))
-                .into_element(),
-            ActiveView::Recovery => scroll()
-                .flex_1()
-                .p(px(20.0))
-                .bg(colors::BG_APP)
-                .child(recovery_pane(state, status_text, active_view))
                 .into_element(),
             ActiveView::Editor(_) => render_editor_workspace(
                 state,

@@ -26,7 +26,6 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fefw_assets::catalog::{ArchivedCommonCatalogArchive, CommonCatalogArchive};
 use fefw_core::{Result, SaveError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -907,123 +906,6 @@ fn upload_asset(repo: &str, release_id: u64, name: &str, path: &Path, token: &st
     Ok(())
 }
 
-/// Default location of the tracked, language-free support topology source.
-#[must_use]
-pub fn default_topology_source() -> PathBuf {
-    PathBuf::from("crates")
-        .join("fefw-assets")
-        .join("catalog-source")
-        .join("support_topology.yml")
-}
-
-/// Regenerate the tracked topology source from a compiled `data/common/common.rkyv`.
-///
-/// The source only carries canonical identifiers and hashes, so it stays language-free and
-/// can be reviewed in a diff. `fefw-extractor common` compiles it back into the binary
-/// archive.
-///
-/// # Errors
-///
-/// Returns an error when `common.rkyv` is missing, unreadable, or fails `rkyv` validation,
-/// or when the YAML cannot be written.
-pub fn export_topology(data_dir: &Path, out: &Path) -> Result<()> {
-    let archive_path = data_dir.join("common").join("common.rkyv");
-    let bytes = fs::read(&archive_path).map_err(|error| {
-        data_error(format!(
-            "cannot read {}: {error}; run `fefw-extractor data fetch` first",
-            archive_path.display()
-        ))
-    })?;
-    let archived = rkyv::access::<ArchivedCommonCatalogArchive, rkyv::rancor::Error>(&bytes)
-        .map_err(|error| {
-            data_error(format!(
-                "{} is not a valid common catalog archive: {error}",
-                archive_path.display()
-            ))
-        })?;
-    let archive: CommonCatalogArchive =
-        rkyv::deserialize::<CommonCatalogArchive, rkyv::rancor::Error>(archived)
-            .map_err(|error| data_error(format!("cannot deserialize common catalog: {error}")))?;
-
-    let document = TopologySourceDocument {
-        support_pairs: archive
-            .support_pairs
-            .iter()
-            .map(|pair| TopologyPair {
-                a: pair.a.clone(),
-                b: pair.b.clone(),
-                max: pair.max.clone(),
-                flags: pair.flags.iter().cloned().collect(),
-            })
-            .collect(),
-        support_point_characters: archive
-            .support_point_characters
-            .iter()
-            .map(|(hash, a, b)| TopologyPoint {
-                hash: *hash,
-                a: a.clone(),
-                b: b.clone(),
-            })
-            .collect(),
-        support_characters: archive
-            .support_char_pids
-            .iter()
-            .map(|(id, pid_hash)| TopologyCharacter {
-                id: id.clone(),
-                pid_hash: *pid_hash,
-            })
-            .collect(),
-    };
-
-    let yaml = serde_yaml::to_string(&document)
-        .map_err(|error| data_error(format!("cannot serialize support topology: {error}")))?;
-    if let Some(parent) = out.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let header = "# Language-free support topology source for the game catalog.\n\
-                  # Regenerate from a fetched catalog with:\n\
-                  #   fefw-extractor data export-topology\n\
-                  # Compile into data/common/common.rkyv with:\n\
-                  #   fefw-extractor common\n";
-    fs::write(out, format!("{header}{yaml}"))?;
-    tracing::info!(
-        path = %out.display(),
-        pairs = document.support_pairs.len(),
-        points = document.support_point_characters.len(),
-        characters = document.support_characters.len(),
-        "exported support topology source"
-    );
-    Ok(())
-}
-
-#[derive(Debug, Serialize)]
-struct TopologySourceDocument {
-    support_pairs: Vec<TopologyPair>,
-    support_point_characters: Vec<TopologyPoint>,
-    support_characters: Vec<TopologyCharacter>,
-}
-
-#[derive(Debug, Serialize)]
-struct TopologyPair {
-    a: String,
-    b: String,
-    max: String,
-    flags: std::collections::BTreeMap<String, u32>,
-}
-
-#[derive(Debug, Serialize)]
-struct TopologyPoint {
-    hash: u32,
-    a: String,
-    b: String,
-}
-
-#[derive(Debug, Serialize)]
-struct TopologyCharacter {
-    id: String,
-    pid_hash: u32,
-}
-
 /// Resolve the default catalog data directory used by the maintenance commands.
 #[must_use]
 pub fn default_data_dir() -> PathBuf {
@@ -1067,7 +949,7 @@ mod tests {
         fs::create_dir_all(root.join("en")).expect("create en");
         fs::write(root.join("common").join("common.rkyv"), b"COMMON").expect("write common");
         fs::write(root.join("en").join("catalog.rkyv"), b"ENGLISH").expect("write en");
-        fs::write(root.join("en").join("flags.yml"), b"flags: []\n").expect("write yml");
+        fs::write(root.join("en").join("notes.txt"), b"inspection notes\n").expect("write note");
     }
 
     #[test]

@@ -6,26 +6,27 @@ edition = "2024"
 [dependencies]
 fefw-core = { workspace = true }
 fefw-assets = { workspace = true }
+# `svg` is the only NSH feature this editor needs: icons render from inline SVG markup.
 nsh-core = { workspace = true, features = ["svg"] }
-nsh-base = { workspace = true }
-nsh-macros = { workspace = true }
+# Default features pull the code editor, syntax highlighter, terminal, rich-text, plot,
+# math, emoji-picker, JS-engine, and shader stacks (syntect/onig, ropey, vte, ratex,
+# quickjs, wgpu, ...). The editor composes base widgets only.
+nsh-base = { workspace = true, default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-uuid = { workspace = true }
-sha2 = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { workspace = true }
+nsh-platform-windows = { workspace = true, default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { workspace = true }
+nsh-platform-linux = { workspace = true, default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { workspace = true }
+nsh-platform-macos = { workspace = true, default-features = false }
 
 [dev-dependencies]
 nsh-engine = { workspace = true, default-features = false }

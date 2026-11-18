@@ -35,6 +35,7 @@ fn mastery_rank(exp: u16) -> (&'static str, BadgeVariant) {
 }
 
 /// Renders the weapon and movement masteries panel for `unit_idx`.
+/// Renders the weapon and movement masteries panel for `unit_idx`.
 pub fn render_unit_masteries(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
@@ -74,6 +75,25 @@ pub fn render_unit_masteries(
             s.t("masteries.tactics"),
         ]
     });
+    // The row shares its line with the rank badge, stepper, and MAX, so the visible name is the
+    // short form; the full name stays the control's accessibility label.
+    let mastery_short_names = state.with(|s| {
+        [
+            s.t("masteries.swords_short"),
+            s.t("masteries.lances_short"),
+            s.t("masteries.axes_short"),
+            s.t("masteries.bows_short"),
+            s.t("masteries.brawling_short"),
+            s.t("masteries.reason_short"),
+            s.t("masteries.faith_short"),
+            s.t("masteries.authority_short"),
+            s.t("masteries.armor_short"),
+            s.t("masteries.riding_short"),
+            s.t("masteries.flying_short"),
+            s.t("masteries.infantry_short"),
+            s.t("masteries.tactics_short"),
+        ]
+    });
 
     // The row already names the value as experience EXP, so a per-field suffix only repeats it.
     let (title_text, masteries_desc, max_all_text, max_label) = state.with(|s| {
@@ -108,6 +128,7 @@ pub fn render_unit_masteries(
                         .enumerate()
                         .map(|(entry_idx, exp_sig)| {
                             let name = mastery_names[entry_idx].clone();
+                            let short_name = mastery_short_names[entry_idx].clone();
                             let draft_key =
                                 unit_draft_key(state, record_id, &format!("mastery.{entry_idx}"));
                             let draft = draft_key.as_ref().and_then(|key| {
@@ -119,11 +140,11 @@ pub fn render_unit_masteries(
                             });
                             let draft_field = format!("unit.mastery.{entry_idx}");
 
-                            // Two lines: the category name keeps its own line so it never
-                            // competes with the rank badge, stepper, and MAX action for width.
+                            // One line: short name, rank badge, stepper, and MAX. The name keeps
+                            // the leftover width and truncates only if a translation overflows.
                             view()
-                                .flex_col()
-                                .items_stretch()
+                                .flex_row()
+                                .items_center()
                                 .min_w(px(0.0))
                                 .gap(px(4.0))
                                 .px(px(5.0))
@@ -133,114 +154,98 @@ pub fn render_unit_masteries(
                                 .border(px(1.0))
                                 .border_color(colors::BORDER_SUBTLE)
                                 .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(6.0))
-                                        .child(
-                                            text(name.clone())
-                                                .flex_1()
-                                                .min_w(px(0.0))
-                                                .truncate()
-                                                .text_xs()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(colors::TEXT_PRIMARY),
-                                        )
-                                        .child(ui_badge(
-                                            move || mastery_rank(exp_sig.get()).0,
-                                            move || mastery_rank(exp_sig.get()).1,
-                                        )),
+                                    text(short_name)
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors::TEXT_PRIMARY),
                                 )
+                                .child(ui_badge(
+                                    move || mastery_rank(exp_sig.get()).0,
+                                    move || mastery_rank(exp_sig.get()).1,
+                                ))
                                 .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_end()
-                                        .gap(px(4.0))
-                                        .child(ui_number_input(
-                                            NumberInputProps::new(
-                                                exp_sig,
-                                                0u16,
-                                                2560u16,
-                                                50u16,
-                                                number_labels.clone(),
-                                                move |new_exp: u16| {
-                                                    let success_message = state
-                                                        .with(|s| s.t("units.mastery_updated"));
-                                                    let succeeded = publish_unit_mastery_batch(
-                                                        state,
-                                                        status_text,
-                                                        is_dirty,
-                                                        record_id,
-                                                        &[(entry_idx, i64::from(new_exp))],
-                                                        &success_message,
-                                                    );
-                                                    if succeeded {
-                                                        exp_sig.set(new_exp);
-                                                    } else {
-                                                        let confirmed = state.with(|s| {
-                                                            s.save_file
-                                                                .as_ref()
-                                                                .and_then(|save| {
-                                                                    save.unit_at(unit_idx).ok()
-                                                                })
-                                                                .and_then(|unit| {
-                                                                    unit.masteries
-                                                                        .get(entry_idx)
-                                                                        .map(|mastery| mastery.exp)
-                                                                })
-                                                                .unwrap_or_default()
-                                                        });
-                                                        exp_sig.set(confirmed);
-                                                    }
-                                                    succeeded
-                                                },
-                                            )
-                                            .accessibility_label(name.clone())
-                                            .initial_draft(draft)
-                                            .on_draft(unit_draft_callback(
-                                                state,
-                                                is_dirty,
-                                                drafts_revision,
-                                                draft_key,
-                                                record_id,
-                                                &draft_field,
-                                            ))
-                                            .compact(),
-                                        ))
-                                        .child(ui_button(
-                                            max_label.clone(),
-                                            ButtonVariant::Secondary,
-                                            ButtonSize::Sm,
-                                            move || {
+                                    view().flex_none().child(ui_number_input(
+                                        NumberInputProps::new(
+                                            exp_sig,
+                                            0u16,
+                                            2560u16,
+                                            50u16,
+                                            number_labels.clone(),
+                                            move |new_exp: u16| {
                                                 let success_message =
-                                                    state.with(|s| s.t("units.mastery_max"));
-                                                if publish_unit_mastery_batch(
+                                                    state.with(|s| s.t("units.mastery_updated"));
+                                                let succeeded = publish_unit_mastery_batch(
                                                     state,
                                                     status_text,
                                                     is_dirty,
                                                     record_id,
-                                                    &[(entry_idx, 2560)],
+                                                    &[(entry_idx, i64::from(new_exp))],
                                                     &success_message,
-                                                ) {
-                                                    clear_mastery_drafts(
-                                                        state,
-                                                        record_id,
-                                                        &[entry_idx],
-                                                    );
-                                                    is_dirty.set(state.with(|s| s.is_dirty()));
-                                                    drafts_revision.update(|revision| {
-                                                        *revision = revision.wrapping_add(1);
+                                                );
+                                                if succeeded {
+                                                    exp_sig.set(new_exp);
+                                                } else {
+                                                    let confirmed = state.with(|s| {
+                                                        s.save_file
+                                                            .as_ref()
+                                                            .and_then(|save| {
+                                                                save.unit_at(unit_idx).ok()
+                                                            })
+                                                            .and_then(|unit| {
+                                                                unit.masteries
+                                                                    .get(entry_idx)
+                                                                    .map(|mastery| mastery.exp)
+                                                            })
+                                                            .unwrap_or_default()
                                                     });
-                                                    exp_sig.set(2560);
-                                                    inspector_rev.update(|revision| {
-                                                        *revision = revision.wrapping_add(1);
-                                                    });
+                                                    exp_sig.set(confirmed);
                                                 }
+                                                succeeded
                                             },
-                                        )),
+                                        )
+                                        .accessibility_label(name.clone())
+                                        .initial_draft(draft)
+                                        .on_draft(unit_draft_callback(
+                                            state,
+                                            is_dirty,
+                                            drafts_revision,
+                                            draft_key,
+                                            record_id,
+                                            &draft_field,
+                                        ))
+                                        .compact(),
+                                    )),
                                 )
+                                .child(ui_button(
+                                    max_label.clone(),
+                                    ButtonVariant::Secondary,
+                                    ButtonSize::Sm,
+                                    move || {
+                                        let success_message =
+                                            state.with(|s| s.t("units.mastery_max"));
+                                        if publish_unit_mastery_batch(
+                                            state,
+                                            status_text,
+                                            is_dirty,
+                                            record_id,
+                                            &[(entry_idx, 2560)],
+                                            &success_message,
+                                        ) {
+                                            clear_mastery_drafts(state, record_id, &[entry_idx]);
+                                            is_dirty.set(state.with(|s| s.is_dirty()));
+                                            drafts_revision.update(|revision| {
+                                                *revision = revision.wrapping_add(1);
+                                            });
+                                            exp_sig.set(2560);
+                                            inspector_rev.update(|revision| {
+                                                *revision = revision.wrapping_add(1);
+                                            });
+                                        }
+                                    },
+                                ))
                         }),
                 ),
             )

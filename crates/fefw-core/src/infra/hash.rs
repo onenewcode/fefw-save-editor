@@ -1,9 +1,14 @@
-//! FNV Hashing implementations (FNV-1 32, FNV-1a 32, FNV-1 64).
+//! Hashing primitives: FNV for the save format, SHA-256 for content addressing.
 //!
-//! FEFW save formats use both variants:
+//! FEFW save formats use both FNV variants:
 //! - Container header checksum uses FNV-1a 32 (xor-then-multiply)
 //! - Decompressed payload checksum and block table name hashes use FNV-1 32 (multiply-then-xor)
 //! - Unit Person ID (PID) hashing uses low 32 bits of FNV-1 64
+//!
+//! [`content_sha256`] is separate from the save format: the history object store and the
+//! workspace capture pipeline name immutable blobs by it.
+
+use sha2::{Digest, Sha256};
 
 pub const FNV1_32_BASIS: u32 = 0x811C_9DC5;
 pub const FNV1_32_PRIME: u32 = 0x0100_0193;
@@ -73,6 +78,16 @@ pub const fn fnv1_64_with_basis(data: &[u8], basis: u64) -> u64 {
 #[inline]
 pub fn id_hash(key: &str) -> u32 {
     (fnv1_64(key.as_bytes()) & 0xFFFF_FFFF) as u32
+}
+
+/// SHA-256 of raw bytes, the content-addressing hash for captured files and history objects.
+///
+/// Not part of the save format: it names immutable blobs (`objects/sha256/xx/...`) and backs
+/// the pre/post hashes that a save plan verifies before replacing a file.
+pub fn content_sha256(bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher.finalize().into()
 }
 
 #[cfg(test)]

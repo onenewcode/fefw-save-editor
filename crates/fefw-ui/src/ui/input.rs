@@ -89,6 +89,27 @@ pub fn search_input_box(
     search_input_box_with_focus(placeholder_text, val_signal, false, |_| {})
 }
 
+/// A search box that fills its parent and separates the visible placeholder from the
+/// accessible name: narrow side panels show a short hint while assistive technology still
+/// hears the full field name. `compact` uses the small control height and type step so the
+/// field matches `ButtonSize::Sm` controls in the same column.
+pub fn search_input_box_fluid(
+    placeholder_text: impl Into<String>,
+    accessible_label: impl Into<String>,
+    val_signal: Signal<String>,
+    compact: bool,
+) -> impl IntoElement {
+    search_input_box_impl(
+        placeholder_text.into(),
+        Some(accessible_label.into()),
+        val_signal,
+        false,
+        true,
+        compact,
+        |_| {},
+    )
+}
+
 /// A search box that also reports each edit, for callers that must reset a companion
 /// pagination signal when the query changes.
 pub fn search_input_box_with_change(
@@ -101,6 +122,15 @@ pub fn search_input_box_with_change(
 
 /// A search box that takes keyboard focus when it appears: inline pickers use it so the arrow
 /// keys and Return work without a pointer click first.
+/// An autofocus search box that fills a narrow inline editor instead of a fixed lane.
+pub fn search_input_box_auto_focus_fluid(
+    placeholder_text: impl Into<String>,
+    val_signal: Signal<String>,
+) -> impl IntoElement {
+    let label = placeholder_text.into();
+    search_input_box_impl(label.clone(), None, val_signal, true, true, false, |_| {})
+}
+
 pub fn search_input_box_auto_focus(
     placeholder_text: impl Into<String>,
     val_signal: Signal<String>,
@@ -114,14 +144,33 @@ fn search_input_box_with_focus(
     focus_on_appear: bool,
     on_change: impl Fn(&str) + 'static,
 ) -> impl IntoElement {
-    let ph: String = placeholder_text.into();
+    search_input_box_impl(
+        placeholder_text.into(),
+        None,
+        val_signal,
+        focus_on_appear,
+        false,
+        false,
+        on_change,
+    )
+}
+
+fn search_input_box_impl(
+    ph: String,
+    accessible_label: Option<String>,
+    val_signal: Signal<String>,
+    focus_on_appear: bool,
+    fluid: bool,
+    compact: bool,
+    on_change: impl Fn(&str) + 'static,
+) -> impl IntoElement {
+    let label = accessible_label.unwrap_or_else(|| ph.clone());
     let field_ref = element_ref();
     let focused_once = signal(false);
     let field = input()
         .flex_1()
-        .label(ph.clone())
+        .label(label)
         .placeholder(ph)
-        .text_sm()
         .text_color(colors::TEXT_PRIMARY)
         .value(move || val_signal.get())
         .on_change(move |new_val: &str| {
@@ -129,6 +178,11 @@ fn search_input_box_with_focus(
             on_change(new_val);
         })
         .element_ref(&field_ref);
+    let field = if compact {
+        field.text_xs()
+    } else {
+        field.text_sm()
+    };
     // `auto_focus` is a native-window hint the headless surface ignores; the layout callback
     // focuses the field once after it appears so the inline picker's keyboard path starts live
     // on every platform.
@@ -142,22 +196,33 @@ fn search_input_box_with_focus(
     } else {
         field
     };
-    view()
-        .flex_row()
-        .items_center()
-        .w(px(260.0))
-        .px(px(10.0))
-        .py(px(5.0))
+    let container = view().flex_row().items_center();
+    let container = if fluid {
+        container.w_full()
+    } else {
+        container.w(px(260.0))
+    };
+    let (px_val, py_val) = if compact {
+        (px(8.0), px(3.0))
+    } else {
+        (px(10.0), px(5.0))
+    };
+    let icon = text("⌕")
+        .font_weight(FontWeight::BOLD)
+        .text_color(colors::TEXT_MUTED);
+    let icon = if compact {
+        icon.text_xs()
+    } else {
+        icon.text_sm()
+    };
+    container
+        .px(px_val)
+        .py(py_val)
         .bg(colors::BG_INPUT)
         .rounded_md()
         .border(px(1.0))
         .border_color(colors::BORDER_DEFAULT)
         .gap(px(6.0))
-        .child(
-            text("⌕")
-                .text_sm()
-                .font_weight(FontWeight::BOLD)
-                .text_color(colors::TEXT_MUTED),
-        )
+        .child(icon)
         .child(field)
 }

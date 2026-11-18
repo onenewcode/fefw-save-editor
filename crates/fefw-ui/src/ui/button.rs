@@ -65,11 +65,13 @@ pub fn ui_button(
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
             .text_color(text_col)
+            .text_center()
     } else {
         text(label)
             .text_sm()
             .font_weight(FontWeight::MEDIUM)
             .text_color(text_col)
+            .text_center()
     };
 
     button()

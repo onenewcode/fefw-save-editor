@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use fefw_core::app::commands::BatchUnlockSupportConversationsCommand;
-use fefw_core::app::search::{SearchEngine, SearchResultType};
 use fefw_core::domain::MAX_SUPPORT_POINTS;
 use nsh_core::prelude::*;
 
@@ -14,15 +13,16 @@ use fefw_core::app::workspace::FieldId;
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    BadgeVariant, ButtonSize, ButtonVariant, DataTableLabels, DataTableProps, NumberInputProps,
-    TableColumnDef, card_panel, category_filter_bar, search_input_box_with_change, ui_badge,
-    ui_button, ui_data_table, ui_number_input,
+    BadgeVariant, ButtonSize, ButtonVariant, NumberInputProps, card_panel, category_filter_bar,
+    search_input_box_with_change, ui_badge, ui_button, ui_number_input, ui_selectable_row,
 };
 use crate::views::number_input_labels;
 
 #[derive(Debug, Clone, PartialEq)]
 struct SupportPairDisplay {
     pair_hash: u32,
+    left: String,
+    right: String,
     title: String,
     points: u32,
     rank_label: String,
@@ -43,7 +43,7 @@ struct SupportLabels {
     search_placeholder: String,
     max_all_points: String,
     unlock_all: String,
-    col_pair: String,
+    col_partner: String,
     col_points: String,
     points_suffix: String,
     col_rank: String,
@@ -51,23 +51,12 @@ struct SupportLabels {
     col_action: String,
     max_points: String,
     reset_points: String,
-    view_status: String,
-    conversation_title: String,
-    conversation_description: String,
-    available: String,
-    locked: String,
-    unavailable: String,
-    close: String,
+    unlock_rank: String,
+    characters: String,
+    partners: String,
     points_updated: String,
     points_failed: String,
-    summary: String,
     empty: String,
-    rows: String,
-    page: String,
-    first: String,
-    previous: String,
-    next: String,
-    last: String,
 }
 
 impl SupportLabels {
@@ -76,7 +65,7 @@ impl SupportLabels {
             search_placeholder: state.t("supports.search_placeholder"),
             max_all_points: state.t("supports.max_all_points"),
             unlock_all: state.t("supports.unlock_all_conversations"),
-            col_pair: state.t("supports.col_pair"),
+            col_partner: state.t("supports.col_partner"),
             col_points: state.t("supports.col_points"),
             points_suffix: state.t("supports.points_suffix"),
             col_rank: state.t("supports.col_rank"),
@@ -84,23 +73,12 @@ impl SupportLabels {
             col_action: state.t("supports.col_action"),
             max_points: state.t("supports.max_points_btn"),
             reset_points: state.t("supports.reset_points"),
-            view_status: state.t("supports.view_status"),
-            conversation_title: state.t("supports.conversation_title"),
-            conversation_description: state.t("supports.conversation_desc"),
-            available: state.t("supports.available"),
-            locked: state.t("supports.locked"),
-            unavailable: state.t("supports.not_available"),
-            close: state.t("action.close"),
+            unlock_rank: state.t("supports.unlock_rank"),
+            characters: state.t("supports.characters"),
+            partners: state.t("supports.partners"),
             points_updated: state.t("supports.points_updated"),
             points_failed: state.t("supports.points_failed"),
-            summary: state.t("table.summary"),
             empty: state.t("supports.empty_filter"),
-            rows: state.t("table.rows"),
-            page: state.t("table.page"),
-            first: state.t("table.first"),
-            previous: state.t("table.previous"),
-            next: state.t("table.next"),
-            last: state.t("table.last"),
         }
     }
 }
@@ -119,8 +97,9 @@ pub fn supports_pane(
     sort_mode: Signal<usize>,
 ) -> impl IntoElement {
     let revision = signal(0u64);
-    let status_open = signal(false);
-    let selected_pair = signal(None::<SupportPairDisplay>);
+    // The partner list is filtered by the selected character; pagination no longer applies.
+    let _ = (page, page_size);
+    let selected_index: Signal<Option<usize>> = signal(None);
     let labels = state.with(|s| SupportLabels::from_state(s));
     let number_labels = number_input_labels(state);
     // Row widgets are reconciled positionally, so presets need the live row signals to update
@@ -163,212 +142,204 @@ pub fn supports_pane(
             ],
         )
     });
-
     let sort_names =
         state.with(|s| vec![s.t("supports.sort_default"), s.t("supports.sort_points")]);
 
     let sync_revision = move || revision.update(|value| *value = value.wrapping_add(1));
     let report_labels = labels.clone();
-    let report_result = move |result: Result<(), String>| {
-        match result {
-            Ok(()) => status_text.set(Some((report_labels.points_updated.clone(), false))),
-            Err(error) => {
-                tracing::warn!(%error, "support points update failed");
-                status_text.set(Some((report_labels.points_failed.clone(), true)));
+    let report_result: Rc<dyn Fn(Result<(), String>)> = Rc::new({
+        let report_labels = report_labels.clone();
+        move |result: Result<(), String>| {
+            match result {
+                Ok(()) => status_text.set(Some((report_labels.points_updated.clone(), false))),
+                Err(error) => {
+                    tracing::warn!(%error, "support points update failed");
+                    status_text.set(Some((report_labels.points_failed.clone(), true)));
+                }
             }
+            is_dirty.set(state.with(|s| s.is_dirty()));
+            sync_revision();
         }
-        is_dirty.set(state.with(|s| s.is_dirty()));
-        sync_revision();
-    };
+    });
 
+    let toolbar_labels = labels.clone();
     let toolbar = card_panel(
         title,
-        Some(description),
-        view()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(search_input_box_with_change(
-                        labels.search_placeholder.clone(),
-                        search,
-                        move |_| page.set(0),
-                    ))
-                    .child(
-                        view()
-                            .flex_row()
-                            .gap(px(8.0))
-                            .child(ui_button(
-                                labels.max_all_points.clone(),
-                                ButtonVariant::Primary,
-                                ButtonSize::Sm,
-                                {
-                                    let report_result = report_result.clone();
-                                    let row_points = row_points.clone();
-                                    let row_resets = row_resets.clone();
-                                    move || {
-                                        let result = state.with(|s| {
-                                            let hashes = s
-                                                .catalog
-                                                .read()
-                                                .ok()
-                                                .map(|catalog| {
-                                                    catalog.support_point_hashes().clone()
-                                                })
-                                                .unwrap_or_default();
-                                            let points = s
-                                                .save_file
-                                                .as_ref()
-                                                .and_then(|save| save.supports(&hashes))
-                                                .map(|matrix| {
-                                                    matrix
-                                                        .entries
-                                                        .keys()
-                                                        .map(|hash| (*hash, MAX_SUPPORT_POINTS))
-                                                        .collect::<Vec<_>>()
-                                                })
-                                                .unwrap_or_default();
-                                            s.set_support_points_batch(&points)
-                                        });
-                                        if result.is_ok() {
-                                            let hashes: Vec<u32> = state.with(|s| {
-                                                s.save_file
-                                                    .as_ref()
-                                                    .and_then(|save| {
-                                                        let catalog = s.catalog.read().ok()?;
-                                                        let hashes =
-                                                            catalog.support_point_hashes().clone();
-                                                        save.supports(&hashes)
-                                                    })
-                                                    .map(|matrix| {
-                                                        matrix.entries.keys().copied().collect()
-                                                    })
-                                                    .unwrap_or_default()
-                                            });
-                                            clear_support_drafts(state, &hashes);
-                                            for hash in &hashes {
-                                                if let Some(signal) = row_points.borrow().get(hash)
-                                                {
-                                                    signal.set(MAX_SUPPORT_POINTS);
-                                                }
+        if compact { None } else { Some(description) },
+        view().flex_col().gap(px(10.0)).child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(search_input_box_with_change(
+                    toolbar_labels.search_placeholder.clone(),
+                    search,
+                    move |_| page.set(0),
+                ))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(ui_button(
+                            toolbar_labels.max_all_points.clone(),
+                            ButtonVariant::Primary,
+                            ButtonSize::Sm,
+                            {
+                                let row_points = row_points.clone();
+                                let row_resets = row_resets.clone();
+                                let report_result = report_result.clone();
+                                move || {
+                                    let points = state.with(|s| {
+                                        let hashes = s
+                                            .catalog
+                                            .read()
+                                            .map(|catalog| catalog.support_point_hashes().clone())
+                                            .unwrap_or_default();
+                                        let Some(matrix) = s
+                                            .save_file
+                                            .as_ref()
+                                            .and_then(|save| save.supports(&hashes))
+                                        else {
+                                            return Vec::new();
+                                        };
+                                        matrix
+                                            .entries
+                                            .keys()
+                                            .map(|hash| (*hash, MAX_SUPPORT_POINTS))
+                                            .collect::<Vec<_>>()
+                                    });
+                                    let hashes: Vec<u32> =
+                                        points.iter().map(|(hash, _)| *hash).collect();
+                                    let result =
+                                        state.with(|s| s.set_support_points_batch(&points));
+                                    if result.is_ok() {
+                                        for hash in &hashes {
+                                            if let Some(signal) = row_points.borrow().get(hash) {
+                                                signal.set(MAX_SUPPORT_POINTS);
                                             }
-                                            for hash in &hashes {
-                                                if let Some(token) = row_resets.borrow().get(hash) {
-                                                    token.update(|revision| {
-                                                        *revision = revision.wrapping_add(1);
-                                                    });
-                                                }
+                                            if let Some(token) = row_resets.borrow().get(hash) {
+                                                token.update(|revision| {
+                                                    *revision = revision.wrapping_add(1);
+                                                });
                                             }
-                                            is_dirty.set(state.with(|s| s.is_dirty()));
-                                            drafts_revision.update(|revision| {
-                                                *revision = revision.wrapping_add(1);
-                                            });
                                         }
-                                        report_result(result);
+                                        clear_support_drafts(state, &hashes);
+                                        drafts_revision.update(|revision| {
+                                            *revision = revision.wrapping_add(1);
+                                        });
                                     }
-                                },
-                            ))
-                            .child(ui_button(
-                                labels.unlock_all.clone(),
-                                ButtonVariant::Secondary,
-                                ButtonSize::Sm,
-                                {
-                                    let report_result = report_result.clone();
-                                    move || {
-                                        let result = unlock_all_supports(&state);
-                                        report_result(result);
-                                    }
-                                },
-                            )),
-                    ),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(category_filter_bar(&filter_names, rank_filter, Some(page)))
-                    // Order control: the support matrix is a relationship list, so its default
-                    // order is the table's existing pair-hash order; points order surfaces the
-                    // strongest pairs. Row identity stays the pair hash, never the sorted position.
-                    .child(view().flex_none().child(category_filter_bar(
-                        &sort_names,
-                        sort_mode,
-                        Some(page),
-                    )))
-                    .child(
-                        text(move || {
-                            let _ = revision.get();
-                            state.with(|s| {
-                                let Some(catalog) = s.catalog.read().ok() else {
-                                    return String::new();
-                                };
-                                let Some(save) = s.save_file.as_ref() else {
-                                    return String::new();
-                                };
-                                let count = save
-                                    .supports(catalog.support_point_hashes())
-                                    .map_or(0, |matrix| matrix.entries.len());
-                                format!("{}: {count}", s.t("supports.total_pairs"))
-                            })
-                        })
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(colors::TEXT_MUTED),
-                    ),
-            ),
+                                    report_result(result.map(|_| ()));
+                                }
+                            },
+                        ))
+                        .child(ui_button(
+                            toolbar_labels.unlock_all.clone(),
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            {
+                                let report_result = report_result.clone();
+                                move || {
+                                    let result = unlock_all_supports(&state);
+                                    report_result(result);
+                                }
+                            },
+                        )),
+                ),
+        ),
     );
 
-    let table = dynamic({
-        let report_result = report_result.clone();
+    let characters_labels = labels.clone();
+    let characters_card = view()
+        .h_full()
+        .w_full()
+        .flex_col()
+        .p(px(14.0))
+        .gap(px(8.0))
+        .bg(colors::BG_CARD)
+        .rounded_lg()
+        .border(px(1.0))
+        .border_color(colors::BORDER_DEFAULT)
+        .child(
+            text(characters_labels.characters.clone())
+                .text_sm()
+                .font_weight(FontWeight::BOLD)
+                .text_color(colors::TEXT_HEADING),
+        )
+        .child(scroll().flex_1().min_h(px(0.0)).child(dynamic({
+            let characters_labels = characters_labels.clone();
+            move || {
+                let _ = revision.get();
+                let query = search.get().trim().to_lowercase();
+                let names = state.with(|s| character_names(s, &query));
+                if names.is_empty() {
+                    return view()
+                        .child(
+                            text(characters_labels.empty.clone())
+                                .text_xs()
+                                .text_color(colors::TEXT_MUTED),
+                        )
+                        .into_element();
+                }
+                view()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .children(names.into_iter().enumerate().map(|(index, name)| {
+                        let is_selected = move || selected_index.get() == Some(index);
+                        let accessible: SharedString = name.clone().into();
+                        ui_selectable_row(
+                            is_selected,
+                            accessible,
+                            move || {
+                                selected_index.set(Some(index));
+                                page.set(0);
+                            },
+                            text(name)
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(colors::TEXT_PRIMARY),
+                        )
+                    }))
+                    .into_element()
+            }
+        })));
+
+    let detail = dynamic({
         let labels = labels.clone();
         let number_labels = number_labels.clone();
+        let report_result = report_result.clone();
         move || {
             let _ = revision.get();
-            let row_points = row_points.clone();
-            let row_resets = row_resets.clone();
             let query = search.get().trim().to_lowercase();
-            let filter = rank_filter.get();
-            let (rows, _known_hashes) = state.with(|s| collect_pairs(s));
-            let matched = if query.is_empty() {
-                None
-            } else {
-                let mut engine = SearchEngine::new();
-                for pair in &rows {
-                    engine.add_item(
-                        SearchResultType::Unit,
-                        &pair.title,
-                        &format!("0x{:08X}", pair.pair_hash),
-                        pair.pair_hash,
-                    );
-                }
-                let mut hashes: HashSet<u32> = engine
-                    .query(&query, 500)
-                    .into_iter()
-                    .map(|result| result.id)
-                    .collect();
-                for pair in &rows {
-                    if pair.title.to_lowercase().contains(&query) {
-                        hashes.insert(pair.pair_hash);
-                    }
-                }
-                Some(hashes)
+            let names = state.with(|s| character_names(s, &query));
+            let index = selected_index
+                .get()
+                .filter(|index| *index < names.len())
+                .unwrap_or(0);
+            let current = names.get(index).cloned();
+            let Some(current) = current else {
+                return view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(card_panel(
+                        labels.partners.clone(),
+                        None::<String>,
+                        view().child(
+                            text(labels.empty.clone())
+                                .text_xs()
+                                .text_color(colors::TEXT_MUTED),
+                        ),
+                    ))
+                    .into_element();
             };
 
-            let mut rows: Vec<_> = rows
+            let (rows, _known_hashes) = state.with(|s| collect_pairs(s));
+            let filter = rank_filter.get();
+            let mut rows: Vec<SupportPairDisplay> = rows
                 .into_iter()
-                .filter(|pair| {
-                    matched
-                        .as_ref()
-                        .is_none_or(|set| set.contains(&pair.pair_hash))
-                })
+                .filter(|pair| pair.left == current || pair.right == current)
                 .filter(|pair| match filter {
                     1 => pair.points >= MAX_SUPPORT_POINTS,
                     2 => (2400..MAX_SUPPORT_POINTS).contains(&pair.points),
@@ -378,266 +349,153 @@ pub fn supports_pane(
                     _ => true,
                 })
                 .collect();
-
-            // Points order is descending; equal points keep the default (pair-hash) order so the
-            // list is stable and no pair moves because another pair changed.
             if sort_mode.get() == 1 {
                 rows.sort_by_key(|pair| std::cmp::Reverse(pair.points));
             }
 
-            // At 800pt the row's three action buttons (~240pt) plus the fixed columns used to
-            // push "Max Points"/"Reset" past the window edge. The points column keeps its input's
-            // intrinsic width (steppers + 4-digit field + suffix ≈ 130pt) and the space comes from
-            // the conversations cell, which only shows "C B A S"; long names may wrap to a second
-            // line, but no cell is pushed outside its column.
-            let (pair_width, points_width, rank_width, conversations_width) = if compact {
-                (170.0, 135.0, 80.0, 85.0)
+            let (col_points, col_rank, col_conversations, col_action) = if compact {
+                (
+                    state.with(|s| s.t("supports.col_points_short")),
+                    state.with(|s| s.t("supports.col_rank_short")),
+                    state.with(|s| s.t("supports.col_conv_short")),
+                    state.with(|s| s.t("supports.col_action_short")),
+                )
             } else {
-                (300.0, 155.0, 110.0, 190.0)
+                (
+                    labels.col_points.clone(),
+                    labels.col_rank.clone(),
+                    labels.col_conversations.clone(),
+                    labels.col_action.clone(),
+                )
             };
-            let columns = vec![
-                TableColumnDef::fixed(labels.col_pair.clone(), pair_width),
-                TableColumnDef::fixed(labels.col_points.clone(), points_width),
-                TableColumnDef::fixed(labels.col_rank.clone(), rank_width),
-                TableColumnDef::fixed(labels.col_conversations.clone(), conversations_width),
-                TableColumnDef::flex(labels.col_action.clone()),
-            ];
-            let table_labels = DataTableLabels {
-                empty_message: labels.empty.clone(),
-                summary_template: labels.summary.clone(),
-                rows: labels.rows.clone(),
-                page_template: labels.page.clone(),
-                first: labels.first.clone(),
-                previous: labels.previous.clone(),
-                next: labels.next.clone(),
-                last: labels.last.clone(),
+            let (partner_width, points_width, rank_width, conversations_width) = if compact {
+                (80.0, 135.0, 50.0, 110.0)
+            } else {
+                (280.0, 155.0, 110.0, 210.0)
             };
+
+            let header = view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(10.0))
+                .py(px(7.0))
+                .bg(colors::BG_CARD_SUBTLE)
+                .border_b(px(1.0))
+                .border_color(colors::BORDER_DEFAULT)
+                .child(header_cell(labels.col_partner.clone(), partner_width))
+                .child(header_cell(col_points, points_width))
+                .child(header_cell(col_rank, rank_width))
+                .child(header_cell(col_conversations, conversations_width))
+                .child(
+                    view().flex_1().child(
+                        text(col_action)
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(colors::TEXT_MUTED),
+                    ),
+                );
+
             let row_labels = labels.clone();
             let row_numbers = number_labels.clone();
             let row_report = report_result.clone();
+            let row_points = row_points.clone();
+            let row_resets = row_resets.clone();
+            let body = if rows.is_empty() {
+                view()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .py(px(30.0))
+                    .child(
+                        text(labels.empty.clone())
+                            .text_xs()
+                            .text_color(colors::TEXT_MUTED),
+                    )
+                    .into_element()
+            } else {
+                let total = rows.len();
+                scroll()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(view().flex_col().children(rows.into_iter().enumerate().map(
+                        |(index, pair)| {
+                            support_row(
+                                state,
+                                status_text,
+                                is_dirty,
+                                drafts_revision,
+                                revision,
+                                pair,
+                                index,
+                                total,
+                                current.clone(),
+                                partner_width,
+                                points_width,
+                                rank_width,
+                                conversations_width,
+                                row_labels.clone(),
+                                row_numbers.clone(),
+                                row_report.clone(),
+                                row_points.clone(),
+                                row_resets.clone(),
+                            )
+                        },
+                    )))
+                    .into_element()
+            };
 
-            ui_data_table(DataTableProps {
-                columns,
-                items: rows,
-                current_page: page,
-                page_size,
-                labels: table_labels,
-                row_key: Box::new(|pair| format!("support-pair:{:08X}", pair.pair_hash)),
-                render_row: Box::new(move |pair: &SupportPairDisplay, index: usize| {
-                    let pair_hash = pair.pair_hash;
-                    let point_signal = row_points
-                        .borrow()
-                        .get(&pair_hash)
-                        .copied()
-                        .unwrap_or_else(|| signal(pair.points));
-                    let row_reset = row_resets
-                        .borrow()
-                        .get(&pair_hash)
-                        .copied()
-                        .unwrap_or_else(|| signal(0u64));
-                    let point_values = pair.points;
-                    let pair_title = pair.title.clone();
-                    let draft_key = state.with(|s| {
-                        s.current_file_id
-                            .map(|file_id| format!("support:{}:{pair_hash:08X}", file_id.0))
-                    });
-                    let draft = draft_key.as_ref().and_then(|key| {
-                        state.with(|s| {
-                            s.drafts
-                                .get(key)
-                                .map(|draft| SharedString::from(draft.raw_text.clone()))
-                        })
-                    });
-                    let pair_for_dialog = pair.clone();
-                    let row_labels = row_labels.clone();
-                    let row_numbers = row_numbers.clone();
-                    let row_report = row_report.clone();
-                    let accessible_pair = format!("{} 0x{pair_hash:08X}", pair.title);
-
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .flex_col()
+                .p(px(14.0))
+                .gap(px(8.0))
+                .bg(colors::BG_CARD)
+                .rounded_lg()
+                .border(px(1.0))
+                .border_color(colors::BORDER_DEFAULT)
+                .child(
+                    view()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            text(current.clone())
+                                .text_sm()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(colors::TEXT_HEADING),
+                        )
+                        .child(when(move || !compact, {
+                            let partners = labels.partners.clone();
+                            move || {
+                                text(partners.clone())
+                                    .text_xs()
+                                    .text_color(colors::TEXT_MUTED)
+                            }
+                        })),
+                )
+                .child(
                     view()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
+                        .justify_between()
                         .gap(px(8.0))
-                        .child(
-                            view().w(px(pair_width)).child(
-                                text(format!("#{:02}  {}", index + 1, pair_title))
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(colors::TEXT_PRIMARY),
-                            ),
-                        )
-                        .child(
-                            view().w(px(points_width)).child(ui_number_input(
-                                NumberInputProps::new(
-                                    point_signal,
-                                    0u32,
-                                    MAX_SUPPORT_POINTS,
-                                    100u32,
-                                    row_numbers,
-                                    {
-                                        let row_report = row_report.clone();
-                                        move |points| {
-                                            let result = state
-                                                .with(|s| s.set_support_points(pair_hash, points));
-                                            let applied = result.is_ok();
-                                            if !applied {
-                                                let confirmed = state
-                                                    .with(|s| current_support_points(s, pair_hash));
-                                                point_signal.set(confirmed.unwrap_or(point_values));
-                                            }
-                                            row_report(result);
-                                            applied
-                                        }
-                                    },
-                                )
-                                .accessibility_label(format!(
-                                    "{} {}",
-                                    row_labels.col_points, accessible_pair
-                                ))
-                                .initial_draft(draft)
-                                .reset_token(row_reset)
-                                .on_draft(support_draft_callback(
-                                    state,
-                                    is_dirty,
-                                    drafts_revision,
-                                    draft_key,
-                                    pair_hash,
-                                ))
-                                .compact()
-                                .suffix(row_labels.points_suffix.clone()),
-                            )),
-                        )
-                        .child(
-                            view()
-                                .w(px(rank_width))
-                                .child(ui_badge(pair.rank_label.clone(), pair.rank_variant)),
-                        )
-                        .child(
-                            view()
-                                .w(px(conversations_width))
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .children(pair.conversations.iter().map(|conversation| {
-                                    text(format!(
-                                        "{}:{}",
-                                        conversation.rank,
-                                        if conversation.unlocked { "✓" } else { "–" }
-                                    ))
-                                    .text_xs()
-                                    .font_family("monospace")
-                                    .text_color(
-                                        if conversation.unlocked {
-                                            colors::STATUS_SUCCESS
-                                        } else {
-                                            colors::TEXT_MUTED
-                                        },
-                                    )
-                                })),
-                        )
-                        .child(
-                            view()
-                                .flex_1()
-                                .flex_row()
-                                .justify_end()
-                                .gap(px(6.0))
-                                .child(ui_button(
-                                    row_labels.view_status.clone(),
-                                    ButtonVariant::Ghost,
-                                    ButtonSize::Sm,
-                                    {
-                                        let pair_for_dialog = pair_for_dialog.clone();
-                                        move || {
-                                            selected_pair.set(Some(pair_for_dialog.clone()));
-                                            status_open.set(true);
-                                        }
-                                    },
-                                ))
-                                .child(ui_button(
-                                    row_labels.max_points.clone(),
-                                    ButtonVariant::Secondary,
-                                    ButtonSize::Sm,
-                                    {
-                                        let row_report = row_report.clone();
-                                        let row_resets = row_resets.clone();
-                                        move || {
-                                            let result = state.with(|s| {
-                                                s.set_support_points(pair_hash, MAX_SUPPORT_POINTS)
-                                            });
-                                            if result.is_ok() {
-                                                clear_support_drafts(state, &[pair_hash]);
-                                                point_signal.set(MAX_SUPPORT_POINTS);
-                                                if let Some(token) =
-                                                    row_resets.borrow().get(&pair_hash)
-                                                {
-                                                    token.update(|revision| {
-                                                        *revision = revision.wrapping_add(1);
-                                                    });
-                                                }
-                                                is_dirty.set(state.with(|s| s.is_dirty()));
-                                                drafts_revision.update(|revision| {
-                                                    *revision = revision.wrapping_add(1);
-                                                });
-                                            }
-                                            row_report(result);
-                                        }
-                                    },
-                                ))
-                                .child(ui_button(
-                                    row_labels.reset_points.clone(),
-                                    ButtonVariant::Ghost,
-                                    ButtonSize::Sm,
-                                    {
-                                        let row_report = row_report.clone();
-                                        let row_resets = row_resets.clone();
-                                        move || {
-                                            let result =
-                                                state.with(|s| s.set_support_points(pair_hash, 0));
-                                            if result.is_ok() {
-                                                clear_support_drafts(state, &[pair_hash]);
-                                                point_signal.set(0);
-                                                if let Some(token) =
-                                                    row_resets.borrow().get(&pair_hash)
-                                                {
-                                                    token.update(|revision| {
-                                                        *revision = revision.wrapping_add(1);
-                                                    });
-                                                }
-                                                is_dirty.set(state.with(|s| s.is_dirty()));
-                                                drafts_revision.update(|revision| {
-                                                    *revision = revision.wrapping_add(1);
-                                                });
-                                            }
-                                            row_report(result);
-                                        }
-                                    },
-                                )),
-                        )
-                }),
-            })
+                        .child(view().flex_none().child(category_filter_bar(
+                            &filter_names.clone(),
+                            rank_filter,
+                            Some(page),
+                        )))
+                        .child(view().flex_none().child(category_filter_bar(
+                            &sort_names.clone(),
+                            sort_mode,
+                            Some(page),
+                        ))),
+                )
+                .child(header)
+                .child(body)
+                .into_element()
         }
-    });
-
-    let dialog_labels = labels.clone();
-    let dialog = dynamic(move || {
-        // The modal is mounted only while it is open; closing it must remove the surface, not
-        // just reset its internal state.
-        if !status_open.get() {
-            return view().into_element();
-        }
-        let Some(pair) = selected_pair.get() else {
-            return view().into_element();
-        };
-        conversation_dialog(
-            state,
-            status_text,
-            is_dirty,
-            status_open,
-            pair,
-            dialog_labels.clone(),
-            revision,
-        )
-        .into_element()
     });
 
     view()
@@ -646,8 +504,277 @@ pub fn supports_pane(
         .min_h(px(0.0))
         .gap(px(14.0))
         .child(toolbar)
-        .child(view().flex_1().min_h(px(0.0)).child(table))
-        .child(dialog)
+        .child(
+            view()
+                .flex_row()
+                .flex_1()
+                .min_h(px(0.0))
+                .gap(px(14.0))
+                .child(
+                    view()
+                        .w(px(if compact { 190.0 } else { 260.0 }))
+                        .h_full()
+                        .child(characters_card),
+                )
+                .child(detail),
+        )
+}
+
+fn header_cell(label: String, width: f32) -> impl IntoElement {
+    view().w(px(width)).child(
+        text(label)
+            .text_xs()
+            .font_weight(FontWeight::BOLD)
+            .text_color(colors::TEXT_MUTED),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn support_row(
+    state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    drafts_revision: Signal<u64>,
+    revision: Signal<u64>,
+    pair: SupportPairDisplay,
+    index: usize,
+    total: usize,
+    current: String,
+    partner_width: f32,
+    points_width: f32,
+    rank_width: f32,
+    conversations_width: f32,
+    labels: SupportLabels,
+    number_labels: crate::ui::NumberInputLabels,
+    report_result: Rc<dyn Fn(Result<(), String>)>,
+    row_points: Rc<RefCell<HashMap<u32, Signal<u32>>>>,
+    row_resets: Rc<RefCell<HashMap<u32, Signal<u64>>>>,
+) -> impl IntoElement {
+    let pair_hash = pair.pair_hash;
+    let point_signal = row_points
+        .borrow()
+        .get(&pair_hash)
+        .copied()
+        .unwrap_or_else(|| signal(pair.points));
+    let row_reset = row_resets
+        .borrow()
+        .get(&pair_hash)
+        .copied()
+        .unwrap_or_else(|| signal(0u64));
+    let point_values = pair.points;
+    let partner = if pair.left == current {
+        pair.right.clone()
+    } else {
+        pair.left.clone()
+    };
+    let partner_label = format!("#{index:02} {partner}");
+    let draft_key = state.with(|s| {
+        s.current_file_id
+            .map(|file_id| format!("support:{}:{pair_hash:08X}", file_id.0))
+    });
+    let draft = draft_key.as_ref().and_then(|key| {
+        state.with(|s| {
+            s.drafts
+                .get(key)
+                .map(|draft| SharedString::from(draft.raw_text.clone()))
+        })
+    });
+    let accessible_pair = format!("{} 0x{pair_hash:08X}", pair.title);
+    let max_rank = pair.max_support_rank.clone();
+    let row_labels = labels.clone();
+
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(10.0))
+        .py(px(5.0))
+        .border_b(px(1.0))
+        .border_color(colors::BORDER_SUBTLE)
+        .child(
+            view().w(px(partner_width)).child(
+                text(partner_label)
+                    .truncate()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colors::TEXT_PRIMARY),
+            ),
+        )
+        .child(
+            view().w(px(points_width)).child(ui_number_input(
+                NumberInputProps::new(
+                    point_signal,
+                    0u32,
+                    MAX_SUPPORT_POINTS,
+                    100u32,
+                    number_labels,
+                    {
+                        let report_result = report_result.clone();
+                        move |points| {
+                            let result = state.with(|s| s.set_support_points(pair_hash, points));
+                            let applied = result.is_ok();
+                            if !applied {
+                                let confirmed =
+                                    state.with(|s| current_support_points(s, pair_hash));
+                                point_signal.set(confirmed.unwrap_or(point_values));
+                            }
+                            report_result(result);
+                            applied
+                        }
+                    },
+                )
+                .accessibility_label(format!("{} {}", row_labels.col_points, accessible_pair))
+                .initial_draft(draft)
+                .reset_token(row_reset)
+                .on_draft(support_draft_callback(
+                    state,
+                    is_dirty,
+                    drafts_revision,
+                    draft_key,
+                    pair_hash,
+                ))
+                .compact()
+                .suffix(row_labels.points_suffix.clone()),
+            )),
+        )
+        .child(
+            view()
+                .w(px(rank_width))
+                .child(ui_badge(pair.rank_label.clone(), pair.rank_variant)),
+        )
+        .child(
+            view()
+                .w(px(conversations_width))
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .children(pair.conversations.iter().map(|conversation| {
+                    let supported = max_rank == "S" || conversation.rank <= max_rank.as_str();
+                    let unlocked = conversation.unlocked;
+                    let flag_hash = pair.conversation_hashes.get(conversation.rank).copied();
+                    if !supported {
+                        return text(format!("{} –", conversation.rank))
+                            .text_xs()
+                            .font_family("monospace")
+                            .text_color(colors::TEXT_MUTED)
+                            .into_element();
+                    }
+                    if unlocked {
+                        return text(format!("{} ✓", conversation.rank))
+                            .text_xs()
+                            .font_family("monospace")
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(colors::STATUS_SUCCESS)
+                            .into_element();
+                    }
+                    let unlock_label = format!("{} {}", row_labels.unlock_rank, conversation.rank);
+                    ui_button(
+                        format!("{} –", conversation.rank),
+                        ButtonVariant::Ghost,
+                        ButtonSize::Sm,
+                        move || {
+                            let Some(hash) = flag_hash else {
+                                return;
+                            };
+                            let result = state.with(|s| s.set_flag(hash, 1));
+                            match &result {
+                                Ok(()) => status_text.set(Some((
+                                    state.with(|s| s.t("supports.points_updated")),
+                                    false,
+                                ))),
+                                Err(error) => {
+                                    tracing::warn!(%error, "support flag update failed");
+                                    status_text.set(Some((
+                                        state.with(|s| s.t("supports.points_failed")),
+                                        true,
+                                    )));
+                                }
+                            }
+                            is_dirty.set(state.with(|s| s.is_dirty()));
+                            revision.update(|value| *value = value.wrapping_add(1));
+                        },
+                    )
+                    .accessibility_label(unlock_label)
+                    .into_element()
+                })),
+        )
+        .child(
+            view()
+                .flex_1()
+                .flex_row()
+                .justify_end()
+                .gap(px(6.0))
+                .child(ui_button(
+                    row_labels.max_points.clone(),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    {
+                        let report_result = report_result.clone();
+                        let row_resets = row_resets.clone();
+                        move || {
+                            let result =
+                                state.with(|s| s.set_support_points(pair_hash, MAX_SUPPORT_POINTS));
+                            if result.is_ok() {
+                                clear_support_drafts(state, &[pair_hash]);
+                                point_signal.set(MAX_SUPPORT_POINTS);
+                                if let Some(token) = row_resets.borrow().get(&pair_hash) {
+                                    token.update(|revision| {
+                                        *revision = revision.wrapping_add(1);
+                                    });
+                                }
+                                is_dirty.set(state.with(|s| s.is_dirty()));
+                                drafts_revision.update(|revision| {
+                                    *revision = revision.wrapping_add(1);
+                                });
+                            }
+                            report_result(result);
+                        }
+                    },
+                ))
+                .child(ui_button(
+                    row_labels.reset_points.clone(),
+                    ButtonVariant::Ghost,
+                    ButtonSize::Sm,
+                    {
+                        let report_result = report_result.clone();
+                        let row_resets = row_resets.clone();
+                        move || {
+                            let result = state.with(|s| s.set_support_points(pair_hash, 0));
+                            if result.is_ok() {
+                                clear_support_drafts(state, &[pair_hash]);
+                                point_signal.set(0);
+                                if let Some(token) = row_resets.borrow().get(&pair_hash) {
+                                    token.update(|revision| {
+                                        *revision = revision.wrapping_add(1);
+                                    });
+                                }
+                                is_dirty.set(state.with(|s| s.is_dirty()));
+                                drafts_revision.update(|revision| {
+                                    *revision = revision.wrapping_add(1);
+                                });
+                            }
+                            report_result(result);
+                        }
+                    },
+                )),
+        )
+        .child(view().w(px(0.0)).child(text(format!("{total}"))))
+}
+
+fn character_names(state: &AppState, query: &str) -> Vec<String> {
+    let (rows, _) = collect_pairs(state);
+    let mut names: Vec<String> = Vec::new();
+    for pair in &rows {
+        for name in [&pair.left, &pair.right] {
+            if (query.is_empty() || name.to_lowercase().contains(query))
+                && !names.iter().any(|existing| existing == name)
+            {
+                names.push(name.clone());
+            }
+        }
+    }
+    names.sort_by_key(|name| name.to_lowercase());
+    names
 }
 
 fn support_draft_field(pair_hash: u32) -> FieldId {
@@ -755,6 +882,8 @@ fn collect_pairs(state: &AppState) -> (Vec<SupportPairDisplay>, HashSet<u32>) {
             let (rank_label, rank_variant) = rank_badge(state, entry.points);
             Some(SupportPairDisplay {
                 pair_hash,
+                left: left_name.clone(),
+                right: right_name.clone(),
                 title: format!("{left_name} & {right_name}"),
                 points: entry.points,
                 rank_label,
@@ -827,114 +956,4 @@ fn unlock_all_supports(state: &Stored<AppState>) -> Result<(), String> {
         s.dispatch_command(Box::new(BatchUnlockSupportConversationsCommand::new(flags)))
             .map(|_| ())
     })
-}
-
-fn conversation_dialog(
-    state: Stored<AppState>,
-    status_text: Signal<Option<(String, bool)>>,
-    is_dirty: Signal<bool>,
-    open: Signal<bool>,
-    pair: SupportPairDisplay,
-    labels: SupportLabels,
-    revision: Signal<u64>,
-) -> impl IntoElement {
-    let current_points = state
-        .with(|s| current_support_points(s, pair.pair_hash))
-        .unwrap_or(0);
-    let close = labels.close.clone();
-    let pair_title = pair.title.clone();
-    let max_rank = pair.max_support_rank.clone();
-    crate::ui::editor_dialog(pair_title.clone(), move || open.set(false))
-        .flex_col()
-        .gap(px(12.0))
-        .child(
-            text(labels.conversation_title.clone())
-                .text_base()
-                .font_weight(FontWeight::BOLD)
-                .text_color(colors::TEXT_HEADING),
-        )
-        .child(
-            text(format!(
-                "{pair_title} · {current_points} / {MAX_SUPPORT_POINTS}"
-            ))
-            .text_xs()
-            .text_color(colors::TEXT_MUTED),
-        )
-        .child(
-            text(labels.conversation_description.clone())
-                .text_xs()
-                .text_color(colors::TEXT_SECONDARY),
-        )
-        .children(pair.conversations.iter().cloned().map(|conversation| {
-            let supported = max_rank == "S" || conversation.rank <= max_rank.as_str();
-            let label = if !supported {
-                labels.unavailable.clone()
-            } else if conversation.unlocked {
-                labels.available.clone()
-            } else {
-                labels.locked.clone()
-            };
-            let flag_hash = pair.conversation_hashes.get(conversation.rank).copied();
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .p(px(8.0))
-                .rounded_md()
-                .bg(colors::BG_CARD)
-                .border(px(1.0))
-                .border_color(colors::BORDER_DEFAULT)
-                .child(
-                    text(conversation.rank)
-                        .text_sm()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(colors::TEXT_PRIMARY),
-                )
-                .child(text(label).text_sm().text_color(if !supported {
-                    colors::TEXT_MUTED
-                } else if conversation.unlocked {
-                    colors::STATUS_SUCCESS
-                } else {
-                    colors::TEXT_SECONDARY
-                }))
-                .child(when(
-                    move || supported && !conversation.unlocked && flag_hash.is_some(),
-                    move || {
-                        ui_button(
-                            state.with(|s| s.t("supports.unlock_rank")),
-                            ButtonVariant::Secondary,
-                            ButtonSize::Sm,
-                            move || {
-                                let Some(hash) = flag_hash else {
-                                    return;
-                                };
-                                let result = state.with(|s| s.set_flag(hash, 1));
-                                match result {
-                                    Ok(()) => status_text.set(Some((
-                                        state.with(|s| s.t("supports.points_updated")),
-                                        false,
-                                    ))),
-                                    Err(error) => {
-                                        tracing::warn!(%error, "support flag update failed");
-                                        status_text.set(Some((
-                                            state.with(|s| s.t("supports.points_failed")),
-                                            true,
-                                        )));
-                                    }
-                                }
-                                is_dirty.set(state.with(|s| s.is_dirty()));
-                                revision.update(|value| *value = value.wrapping_add(1));
-                                open.set(false);
-                            },
-                        )
-                    },
-                ))
-        }))
-        .child(view().flex_row().justify_end().child(ui_button(
-            close,
-            ButtonVariant::Secondary,
-            ButtonSize::Md,
-            move || open.set(false),
-        )))
 }

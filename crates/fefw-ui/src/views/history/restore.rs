@@ -82,10 +82,7 @@ pub fn history_restore_pane(
                     (&s.history_repo, s.history_view.selected_version_id)
                     && let Ok(Some(v)) = repo.get_version(vid)
                 {
-                    let entries = repo
-                        .get_manifest_entries(&v.manifest_hash)
-                        .unwrap_or_default();
-                    return (Some(vid), v.display_number, entries);
+                    return (Some(vid), v.display_number, v.files);
                 }
                 (None, 0, Vec::new())
             });

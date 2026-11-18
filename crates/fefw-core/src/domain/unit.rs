@@ -168,6 +168,8 @@ pub struct UnitAggregate {
     pub classes: Vec<UnitClassEntry>,
     pub items: Vec<CarriedItem>,
     pub skill_lists: Vec<Vec<u32>>,
+    /// Byte range of the carried-items section body, when the record carries one.
+    pub item_section_range: Option<(usize, usize)>,
     /// Byte ranges of each skill list section body, in `skill_lists` order.
     ///
     /// A list body starts just after its section's successor pointer and ends where the next
@@ -281,6 +283,7 @@ impl UnitAggregate {
 
         // Parse sections: Section 0 is items, Section 1..N are skill lists
         let mut items = Vec::new();
+        let mut item_section_range = None;
         let mut skill_lists = Vec::new();
         let mut skill_list_ranges = Vec::new();
         let mut cur = sec + 8;
@@ -295,6 +298,7 @@ impl UnitAggregate {
 
             let mut j = cur + 4;
             if sec_idx == 0 {
+                item_section_range = Some((cur + 4, nxt));
                 // Carried items
                 while j < nxt {
                     if let Some((item, consumed)) = CarriedItem::try_parse(&payload[j..nxt]) {
@@ -349,6 +353,7 @@ impl UnitAggregate {
             masteries,
             classes,
             items,
+            item_section_range,
             skill_lists,
             skill_list_ranges,
         })

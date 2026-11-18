@@ -75,6 +75,7 @@ fn test_ac_mut_01_to_08_unit_attributes_and_masteries() {
         masteries: Vec::new(),
         classes: Vec::new(),
         items: Vec::new(),
+        item_section_range: None,
         skill_lists: Vec::new(),
         skill_list_ranges: Vec::new(),
     };

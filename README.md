@@ -25,9 +25,10 @@ three adapters: a desktop app, a command-line tool, and a RomFS asset extractor.
 - **Batch and search**: multi-slot synchronization of currencies, settings, convoy, and
   units; Nucleo fuzzy search across units, items, and ~50,098 catalogued flags.
 - **Workspace history**: dynamic managed-file capture excluding root `Global` content,
-  scoped discard, pure-Rust redb version catalog with SHA-256 content addressing, journaled
-  saves and recovery, and clean native export packages. Saves replace files individually;
-  complete interaction and failure-path acceptance is still in progress.
+  scoped discard, a pure-Rust redb version catalog with SHA-256 content addressing,
+  marker-based save rollback with one-time `.bak` backups, and clean native export
+  packages. Saves replace files individually; complete interaction and failure-path
+  acceptance is still in progress.
 - **Localization**: runtime-discovered `locales/` packs with lazy per-language loading;
   add a YAML or JSON pack and restart without recompiling, and keep entity catalogs
   partitioned by language.
@@ -36,10 +37,11 @@ three adapters: a desktop app, a command-line tool, and a RomFS asset extractor.
 
 | Crate | Purpose |
 | :--- | :--- |
-| `crates/fefw-core` | Domain aggregates, application commands, binary engine, and embedded catalogs |
+| `crates/fefw-core` | Domain aggregates, application commands, and binary save engine |
+| `crates/fefw-assets` | Language-free topology and on-demand localized game catalogs |
 | `crates/fefw-ui` | Longbridge NSH desktop application |
 | `crates/fefw-cli` | `fefw-editor` command-line inspector and repair tool |
-| `crates/fefw-extractor` | RomFS/MSBT asset extractor and catalog release tooling (`pack`/`fetch`/`upload`) |
+| `crates/fefw-extractor` | RomFS/MSBT asset extractor and `data` release tooling (`pack`, `verify`, `fetch`, `upload`) |
 
 ## Run
 
@@ -58,8 +60,11 @@ cargo run -p fefw-ui
 cargo run -p fefw-cli -- detect
 cargo run -p fefw-cli -- verify /path/to/save/Auto
 cargo run -p fefw-extractor -- extract --rom /path/to/romfs --out crates/fefw-assets/data
-cargo test --workspace
+FEFW_APP_DIR="$(mktemp -d)" cargo test --workspace
 ```
+
+Point `FEFW_APP_DIR` at a disposable directory for local tests. The UI configuration test writes
+`config.json` there. On Windows, set the same variable to a temporary directory before running Cargo.
 
 The desktop app targets macOS, Windows, and Linux (on Linux, `fefw-ui` requires GTK 4 and GStreamer: `sudo apt install libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev` on Debian/Ubuntu). Workspace tests cover the existing engine and adapters. The desktop panes read loaded save data and expose editing controls; platform targets and passing unit tests do not establish complete UI workflow coverage.
 

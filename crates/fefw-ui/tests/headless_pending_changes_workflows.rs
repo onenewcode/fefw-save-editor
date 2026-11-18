@@ -18,7 +18,7 @@ fn field_document_and_workspace_discard_are_operational() -> Result<(), String> 
 
     headless.wait_for("Unit Studio")?;
     set_level(&mut headless, "17")?;
-    headless.press("role:button[Next File]")?;
+    headless.press("label:Next File")?;
     set_level(&mut headless, "18")?;
     headless.press("role:button[/Changes/]")?;
     headless.wait_for("Pending Changes")?;
@@ -32,7 +32,7 @@ fn field_document_and_workspace_discard_are_operational() -> Result<(), String> 
 
     headless.press("role:button[Studio]")?;
     set_level(&mut headless, "19")?;
-    headless.press("role:button[Next File]")?;
+    headless.press("label:Next File")?;
     set_level(&mut headless, "20")?;
     headless.press("role:button[/Changes/]")?;
     headless.wait_for("Pending Changes")?;
@@ -47,7 +47,7 @@ fn skill_edit_enters_pending_changes_and_can_be_discarded() -> Result<(), String
     let app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
     headless.wait_for("Combat arts & skills")?;
-    headless.press("role:button[Change…] >> nth=0")?;
+    headless.press("role:button[Edit] >> nth=0")?;
     headless.wait_for("Search skill name or id")?;
     headless.type_text("label:Search skill name or id", "Battle")?;
     headless.wait_for("role:button >> text:/Battle Blow/ >> nth=0")?;

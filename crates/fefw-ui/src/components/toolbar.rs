@@ -78,281 +78,195 @@ pub fn render_toolbar(
 
     let i18n = state.with(|s| s.i18n.clone());
 
-    view()
-        .flex_col()
-        .w_full()
-        .bg(colors::BG_HEADER)
-        .border_b(px(1.0))
-        .border_color(colors::BORDER_DEFAULT)
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .w_full()
-                .px(px(16.0))
-                .py(px(8.0))
-                .child(
+    let render_brand = move || {
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .min_w(px(0.0))
+            .child(
+                text(move || {
+                    let _ = lang_signal.get();
+                    state.with(|s| s.t("app.title"))
+                })
+                .font_weight(FontWeight::BOLD)
+                .text_sm()
+                .text_color(colors::TEXT_HEADING),
+            )
+            .child(when(
+                move || has_save.get(),
+                move || {
                     view()
                         .flex_row()
-                        .flex_1()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(px(6.0))
                         .min_w(px(0.0))
                         .child(
                             text(move || {
                                 let _ = lang_signal.get();
-                                state.with(|s| s.t("app.title"))
+                                let _ = file_revision.get();
+                                state.with(|s| {
+                                    let folder = s
+                                        .game_folder
+                                        .as_ref()
+                                        .and_then(|path| path.file_name())
+                                        .and_then(|name| name.to_str())
+                                        .unwrap_or("folder");
+                                    format!(
+                                        "{folder} / {} ({}/{})",
+                                        s.active_slot_name(),
+                                        s.active_slot_idx + 1,
+                                        s.available_slots.len().max(1)
+                                    )
+                                })
                             })
-                            .font_weight(FontWeight::BOLD)
-                            .text_base()
-                            .text_color(colors::TEXT_HEADING),
+                            .max_w(px(360.0))
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(colors::TEXT_SECONDARY),
+                        )
+                        .child(
+                            ui_button("‹", ButtonVariant::Ghost, ButtonSize::Sm, move || {
+                                let result = state.with(|s| {
+                                    let switched = s.prev_slot();
+                                    (switched, s.status_message.clone(), s.is_dirty())
+                                });
+                                if result.0 {
+                                    status_text.set(result.1);
+                                    is_dirty.set(result.2);
+                                    file_revision.update(|value| *value = value.wrapping_add(1));
+                                }
+                            })
+                            .accessibility_label(move || {
+                                let _ = lang_signal.get();
+                                Some(state.with(|s| s.t("action.previous_file")).into())
+                            }),
+                        )
+                        .child(
+                            ui_button("›", ButtonVariant::Ghost, ButtonSize::Sm, move || {
+                                let result = state.with(|s| {
+                                    let switched = s.next_slot();
+                                    (switched, s.status_message.clone(), s.is_dirty())
+                                });
+                                if result.0 {
+                                    status_text.set(result.1);
+                                    is_dirty.set(result.2);
+                                    file_revision.update(|value| *value = value.wrapping_add(1));
+                                }
+                            })
+                            .accessibility_label(move || {
+                                let _ = lang_signal.get();
+                                Some(state.with(|s| s.t("action.next_file")).into())
+                            }),
                         )
                         .child(when(
-                            move || has_save.get(),
+                            move || is_dirty.get(),
                             move || {
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .min_w(px(0.0))
-                                    .child(
-                                        text(move || {
-                                            let _ = lang_signal.get();
-                                            let _ = file_revision.get();
-                                            state.with(|s| {
-                                                let folder = s
-                                                    .game_folder
-                                                    .as_ref()
-                                                    .and_then(|path| path.file_name())
-                                                    .and_then(|name| name.to_str())
-                                                    .unwrap_or("folder");
-                                                format!(
-                                                    "{folder} / {} ({}/{})",
-                                                    s.active_slot_name(),
-                                                    s.active_slot_idx + 1,
-                                                    s.available_slots.len().max(1)
-                                                )
-                                            })
-                                        })
-                                        .max_w(px(360.0))
-                                        .truncate()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(colors::TEXT_SECONDARY),
-                                    )
-                                    .child(
-                                        ui_button(
-                                            move || {
-                                                let _ = lang_signal.get();
-                                                format!(
-                                                    "‹ {}",
-                                                    state.with(|s| { s.t("action.previous_file") })
-                                                )
-                                            },
-                                            ButtonVariant::Ghost,
-                                            ButtonSize::Sm,
-                                            move || {
-                                                let result = state.with(|s| {
-                                                    let switched = s.prev_slot();
-                                                    (
-                                                        switched,
-                                                        s.status_message.clone(),
-                                                        s.is_dirty(),
-                                                    )
-                                                });
-                                                if result.0 {
-                                                    status_text.set(result.1);
-                                                    is_dirty.set(result.2);
-                                                    file_revision.update(|value| {
-                                                        *value = value.wrapping_add(1)
-                                                    });
-                                                }
-                                            },
-                                        )
-                                        .accessibility_label(move || {
-                                            let _ = lang_signal.get();
-                                            Some(state.with(|s| s.t("action.previous_file")).into())
-                                        }),
-                                    )
-                                    .child(
-                                        ui_button(
-                                            move || {
-                                                let _ = lang_signal.get();
-                                                format!(
-                                                    "{} ›",
-                                                    state.with(|s| { s.t("action.next_file") })
-                                                )
-                                            },
-                                            ButtonVariant::Ghost,
-                                            ButtonSize::Sm,
-                                            move || {
-                                                let result = state.with(|s| {
-                                                    let switched = s.next_slot();
-                                                    (
-                                                        switched,
-                                                        s.status_message.clone(),
-                                                        s.is_dirty(),
-                                                    )
-                                                });
-                                                if result.0 {
-                                                    status_text.set(result.1);
-                                                    is_dirty.set(result.2);
-                                                    file_revision.update(|value| {
-                                                        *value = value.wrapping_add(1)
-                                                    });
-                                                }
-                                            },
-                                        )
-                                        .accessibility_label(move || {
-                                            let _ = lang_signal.get();
-                                            Some(state.with(|s| s.t("action.next_file")).into())
-                                        }),
-                                    )
-                                    .child(ui_button(
-                                        move || {
-                                            let _ = lang_signal.get();
-                                            state.with(|s| s.t("action.refresh"))
-                                        },
-                                        ButtonVariant::Ghost,
-                                        ButtonSize::Sm,
-                                        move || {
-                                            let (refreshed, status, dirty) = state.with(|s| {
-                                                let refreshed = s.refresh_workspace();
-                                                (refreshed, s.status_message.clone(), s.is_dirty())
-                                            });
-                                            status_text.set(status);
-                                            is_dirty.set(dirty);
-                                            if refreshed {
-                                                has_save.set(true);
-                                                file_revision
-                                                    .update(|value| *value = value.wrapping_add(1));
-                                            }
-                                        },
-                                    ))
-                                    .child(when(
-                                        move || is_dirty.get(),
-                                        move || {
-                                            let _ = lang_signal.get();
-                                            ui_badge(
-                                                state.with(|s| s.t("app.unsaved_changes")),
-                                                BadgeVariant::Warning,
-                                            )
-                                        },
-                                    ))
+                                let _ = lang_signal.get();
+                                ui_badge(
+                                    state.with(|s| s.t("app.unsaved_changes")),
+                                    BadgeVariant::Warning,
+                                )
                             },
-                        )),
-                )
-                .child(
+                        ))
+                },
+            ))
+            .into_element()
+    };
+
+    let render_actions = move || {
+        view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            // Only a loaded workspace needs a folder action here; on the welcome
+            // screen the hero button is the single affordance for it.
+            .child(when(
+                move || has_save.get(),
+                move || {
+                    ui_button(
+                        move || {
+                            let _ = lang_signal.get();
+                            state.with(|s| s.t("action.open_folder_short"))
+                        },
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        move || {
+                            if is_dirty.get() {
+                                open_folder_after_close.set(true);
+                                close_confirm_open.set(true);
+                                return;
+                            }
+                            folder_dialog_path.set(state.with(|s| {
+                                s.config
+                                    .last_game_folder
+                                    .as_ref()
+                                    .map(|path| path.display().to_string())
+                                    .unwrap_or_default()
+                            }));
+                            folder_dialog_error.set(None);
+                            folder_dialog_open.set(true);
+                        },
+                    )
+                    .element_ref(&folder_ref)
+                },
+            ))
+            .child(when(
+                move || has_save.get(),
+                move || {
                     view()
                         .flex_row()
-                        .flex_wrap()
                         .items_center()
                         .gap(px(8.0))
-                        // Only a loaded workspace needs a folder action here; on the welcome
-                        // screen the hero button is the single affordance for it.
-                        .child(when(
-                            move || has_save.get(),
+                        .child(ui_button(
                             move || {
-                                ui_button(
-                                    move || {
-                                        let _ = lang_signal.get();
-                                        state.with(|s| s.t("action.open_folder"))
-                                    },
-                                    ButtonVariant::Secondary,
-                                    ButtonSize::Sm,
-                                    move || {
-                                        if is_dirty.get() {
-                                            open_folder_after_close.set(true);
-                                            close_confirm_open.set(true);
-                                            return;
-                                        }
-                                        folder_dialog_path.set(state.with(|s| {
-                                            s.config
-                                                .last_game_folder
-                                                .as_ref()
-                                                .map(|path| path.display().to_string())
-                                                .unwrap_or_default()
-                                        }));
-                                        folder_dialog_error.set(None);
-                                        folder_dialog_open.set(true);
-                                    },
-                                )
-                                .element_ref(&folder_ref)
+                                let _ = lang_signal.get();
+                                state.with(|s| s.t("action.save"))
+                            },
+                            ButtonVariant::Primary,
+                            ButtonSize::Sm,
+                            move || {
+                                let message = state.with(|s| {
+                                    s.save_all();
+                                    (s.status_message.clone(), s.is_dirty())
+                                });
+                                status_text.set(message.0);
+                                is_dirty.set(message.1);
+                                drafts_revision.update(|revision| {
+                                    *revision = revision.wrapping_add(1);
+                                });
                             },
                         ))
-                        .child(when(
-                            move || has_save.get(),
-                            move || {
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(ui_button(
-                                        move || {
-                                            let _ = lang_signal.get();
-                                            state.with(|s| s.t("action.save"))
-                                        },
-                                        ButtonVariant::Primary,
-                                        ButtonSize::Sm,
-                                        move || {
-                                            let message = state.with(|s| {
-                                                s.save_all();
-                                                (s.status_message.clone(), s.is_dirty())
-                                            });
-                                            status_text.set(message.0);
-                                            is_dirty.set(message.1);
-                                            drafts_revision.update(|revision| {
-                                                *revision = revision.wrapping_add(1);
-                                            });
-                                        },
-                                    ))
-                                    .child(ui_button(
-                                        move || {
-                                            let _ = lang_signal.get();
-                                            state.with(|s| s.t("action.close"))
-                                        },
-                                        ButtonVariant::Secondary,
-                                        ButtonSize::Sm,
-                                        move || {
-                                            if is_dirty.get() {
-                                                open_folder_after_close.set(false);
-                                                close_confirm_open.set(true);
-                                                return;
-                                            }
-                                            state.with(|s| s.close_file());
-                                            status_text.set(None);
-                                            has_save.set(false);
-                                            is_dirty.set(false);
-                                        },
-                                    ))
-                            },
-                        ))
+                },
+            ))
+            .child(
+                ui_chip(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(icon_gear(14.0))
                         .child(
-                            ui_chip(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(icon_gear(14.0))
-                                    .child(
-                                        text(move || {
-                                            let _ = lang_signal.get();
-                                            state.with(|s| s.t("action.settings"))
-                                        })
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(colors::TEXT_SECONDARY),
-                                    ),
-                                move || settings_open.set(true),
-                            )
-                            .element_ref(&settings_ref),
+                            text(move || {
+                                let _ = lang_signal.get();
+                                state.with(|s| s.t("action.settings"))
+                            })
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(colors::TEXT_SECONDARY),
                         ),
-                ),
-        )
-        .child(when(
+                    move || settings_open.set(true),
+                )
+                .element_ref(&settings_ref),
+            )
+            .into_element()
+    };
+
+    let render_tabs = move || {
+        let i18n = i18n.clone();
+        when(
             move || has_save.get(),
             move || {
                 let i18n = i18n.clone();
@@ -361,12 +275,6 @@ pub fn render_toolbar(
                     .flex_wrap()
                     .items_center()
                     .gap(px(4.0))
-                    .w_full()
-                    .px(px(16.0))
-                    .py(px(5.0))
-                    .bg(colors::BG_SIDEBAR)
-                    .border_t(px(1.0))
-                    .border_color(colors::BORDER_SUBTLE)
                     .child(workspace_nav_button(
                         move || {
                             let _ = lang_signal.get();
@@ -413,17 +321,46 @@ pub fn render_toolbar(
                         active_view,
                         move || active_view.set(ActiveView::History),
                     ))
-                    .child(workspace_nav_button(
-                        move || {
-                            let _ = lang_signal.get();
-                            state.with(|s| s.t("action.recovery"))
-                        },
-                        ActiveView::Recovery,
-                        active_view,
-                        move || active_view.set(ActiveView::Recovery),
-                    ))
             },
-        ))
+        )
+    };
+
+    // One bar: brand and file navigation, workspace tabs, then the primary actions. The row
+    // wraps only when the window is too narrow to hold them side by side.
+    let tabs_container = view()
+        .flex_row()
+        .items_center()
+        .gap(px(2.0))
+        .p(px(0.0))
+        .rounded_md()
+        .bg(colors::BG_CARD_SUBTLE)
+        .border(px(1.0))
+        .border_color(colors::BORDER_SUBTLE)
+        .child(render_tabs());
+
+    // One bar: brand and file navigation, workspace tabs, then the primary actions. The row
+    // wraps only when the window is too narrow to hold them side by side.
+    let header = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .w_full()
+        .px(px(16.0))
+        .py(px(8.0))
+        .child(render_brand())
+        .child(tabs_container)
+        .child(render_actions())
+        .into_element();
+
+    view()
+        .flex_col()
+        .w_full()
+        .bg(colors::BG_HEADER)
+        .border_b(px(1.0))
+        .border_color(colors::BORDER_DEFAULT)
+        .child(header)
 }
 
 fn workspace_nav_button(
