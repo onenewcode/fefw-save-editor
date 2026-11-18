@@ -38,17 +38,15 @@ class ConfigurationFilesystemAndOcrTests(TemporaryTree):
                 with self.assertRaises(verify.VerificationError):
                     verify._parse_filesystem_rule(check, "scenario")
 
-    def test_workspace_snapshot_never_inspects_backup_names(self):
+    def test_workspace_snapshot_ignores_broken_links(self):
         workspace = self.root / "workspace"
         workspace.mkdir()
         (workspace / "Auto").write_bytes(b"managed")
-        (workspace / "Auto.bak").symlink_to(workspace / "missing")
         (workspace / "Global").symlink_to(workspace / "missing")
-        backup_directory = workspace / "Archive.BAK"
-        backup_directory.mkdir()
-        (backup_directory / "secret").write_bytes(b"must stay unread")
+        (workspace / "Archive").mkdir()
+        (workspace / "Archive/secret").write_bytes(b"managed")
         snapshot = verify.workspace_file_snapshot(workspace)
-        self.assertEqual(set(snapshot), {"Auto"})
+        self.assertEqual(set(snapshot), {"Archive/secret", "Auto"})
         self.assertEqual(
             snapshot["Auto"]["sha256"], hashlib.sha256(b"managed").hexdigest()
         )
@@ -61,8 +59,6 @@ class ConfigurationFilesystemAndOcrTests(TemporaryTree):
         self.assertEqual((workspace / "RuntimeAdded").read_text(), "managed")
         with self.assertRaises(verify.VerificationError):
             verify.write_workspace_file(workspace, "Global", "excluded")
-        with self.assertRaises(verify.VerificationError):
-            verify.write_workspace_file(workspace, "Runtime.BAK", "excluded")
 
     def test_click_text_geometry_selects_the_query_words_not_whole_line(self):
         tsv = "\n".join(

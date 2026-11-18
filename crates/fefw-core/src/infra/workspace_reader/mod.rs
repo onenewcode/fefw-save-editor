@@ -5,8 +5,7 @@ pub mod entry;
 pub mod reader;
 
 pub use capture::{
-    BaselineToken, CanonicalManifestEntry, CapturedFile, CapturedWorkspace,
-    compute_canonical_manifest_hash,
+    CanonicalManifestEntry, CapturedFile, CapturedWorkspace, compute_canonical_manifest_hash,
 };
 pub use entry::{FileCapability, RegisteredEntry, RegisteredEntryType};
 pub use reader::{EnumerationResult, WorkspaceReader, WorkspaceReaderConfig};

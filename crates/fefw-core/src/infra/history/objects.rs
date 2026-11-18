@@ -1,16 +1,16 @@
 //! Content-addressed immutable object store backed by filesystem SHA-256 paths.
 
-use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::{Result, SaveError};
+use crate::infra::hash::content_sha256;
+use crate::infra::id::next_id;
 
 pub struct ObjectStore {
     objects_dir: PathBuf,
     staging_dir: PathBuf,
-    gc_dir: PathBuf,
 }
 
 impl ObjectStore {
@@ -18,16 +18,13 @@ impl ObjectStore {
         let root = history_dir.as_ref();
         let objects_dir = root.join("objects").join("sha256");
         let staging_dir = root.join("staging");
-        let gc_dir = root.join("gc");
 
         fs::create_dir_all(&objects_dir)?;
         fs::create_dir_all(&staging_dir)?;
-        fs::create_dir_all(&gc_dir)?;
 
         Ok(Self {
             objects_dir,
             staging_dir,
-            gc_dir,
         })
     }
 
@@ -50,9 +47,7 @@ impl ObjectStore {
     /// Stores raw bytes into the object store immutably.
     /// If an object with the same hash already exists, validates size and reuses.
     pub fn store_object(&self, bytes: &[u8]) -> Result<([u8; 32], u64)> {
-        let mut hasher = Sha256::new();
-        hasher.update(bytes);
-        let sha256: [u8; 32] = hasher.finalize().into();
+        let sha256 = content_sha256(bytes);
         let byte_len = bytes.len() as u64;
 
         let target_path = self.object_path(&sha256);
@@ -72,7 +67,7 @@ impl ObjectStore {
         // Write to staging first
         let stage_file = self
             .staging_dir
-            .join(format!("obj_stage_{}.tmp", uuid::Uuid::new_v4()));
+            .join(format!("obj_stage_{}.tmp", next_id()));
         {
             let mut f = File::create(&stage_file)?;
             f.write_all(bytes)?;
@@ -104,9 +99,7 @@ impl ObjectStore {
         let mut bytes = Vec::new();
         f.read_to_end(&mut bytes)?;
 
-        let mut hasher = Sha256::new();
-        hasher.update(&bytes);
-        let actual_hash: [u8; 32] = hasher.finalize().into();
+        let actual_hash = content_sha256(&bytes);
 
         if &actual_hash != sha256 {
             return Err(SaveError::Corrupted(format!(
@@ -119,43 +112,48 @@ impl ObjectStore {
         Ok(bytes)
     }
 
-    /// Move object to GC holding area.
-    pub fn move_to_gc(&self, sha256: &[u8; 32], gc_token: &str) -> Result<()> {
-        let dest = self.gc_object_path(sha256, gc_token)?;
-        let src = self.object_path(sha256);
-        if !src.is_file() {
-            return Ok(());
-        }
-
-        fs::create_dir_all(
-            dest.parent()
-                .ok_or_else(|| SaveError::Corrupted("GC object path has no parent".to_string()))?,
-        )?;
-        fs::rename(src, dest)?;
-        Ok(())
-    }
-
-    /// Physically delete object from GC holding area.
-    pub fn delete_gc_object(&self, sha256: &[u8; 32], gc_token: &str) -> Result<()> {
-        let dest = self.gc_object_path(sha256, gc_token)?;
-        if dest.is_file() {
-            fs::remove_file(dest)?;
+    /// Deletes an object file. Missing objects are ignored.
+    pub fn delete_object(&self, sha256: &[u8; 32]) -> Result<()> {
+        let path = self.object_path(sha256);
+        if path.is_file() {
+            fs::remove_file(&path)?;
         }
         Ok(())
     }
 
-    fn gc_object_path(&self, sha256: &[u8; 32], gc_token: &str) -> Result<PathBuf> {
-        let id = gc_token
-            .strip_prefix("gc_token_")
-            .and_then(|value| uuid::Uuid::parse_str(value).ok())
-            .ok_or_else(|| SaveError::Corrupted("Invalid GC ownership token".to_string()))?;
-        if gc_token != format!("gc_token_{id}") {
-            return Err(SaveError::Corrupted(
-                "Noncanonical GC ownership token".to_string(),
-            ));
+    /// Lists every object currently stored, for reference-counted collection.
+    pub fn list_objects(&self) -> Result<Vec<[u8; 32]>> {
+        let mut hashes = Vec::new();
+        for prefix in fs::read_dir(&self.objects_dir)? {
+            let prefix = prefix?;
+            if !prefix.file_type()?.is_dir() {
+                continue;
+            }
+            let prefix_name = prefix.file_name().to_string_lossy().to_string();
+            for entry in fs::read_dir(prefix.path())? {
+                let entry = entry?;
+                if !entry.file_type()?.is_file() {
+                    continue;
+                }
+                let suffix = entry.file_name().to_string_lossy().to_string();
+                if let Some(hash) = parse_hex_digest(&(prefix_name.clone() + &suffix)) {
+                    hashes.push(hash);
+                }
+            }
         }
-        Ok(self.gc_dir.join(gc_token).join(hex_digest(sha256)))
+        Ok(hashes)
     }
+}
+
+fn parse_hex_digest(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut bytes = [0_u8; 32];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    Some(bytes)
 }
 
 fn hex_digest(bytes: &[u8; 32]) -> String {

@@ -1,22 +1,23 @@
-//! Version records, state lifecycles, and comparison models.
+//! Version records and comparison models.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use uuid::Uuid;
+use std::num::ParseIntError;
 
 use crate::app::workspace::identity::{PathKey, WorkspaceId};
+use crate::infra::id::next_id;
 
 /// Unique immutable version identity.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct VersionId(pub Uuid);
+pub struct VersionId(pub u64);
 
 impl VersionId {
     pub fn new() -> Self {
-        Self(Uuid::new_v4())
+        Self(next_id())
     }
 
-    pub fn parse(s: &str) -> Result<Self, uuid::Error> {
-        Ok(Self(Uuid::parse_str(s)?))
+    pub fn parse(s: &str) -> Result<Self, ParseIntError> {
+        Ok(Self(s.parse()?))
     }
 }
 
@@ -43,7 +44,6 @@ impl fmt::Display for VersionId {
 pub enum VersionSourceKind {
     InitialBaseline,
     Save,
-    ExternalObservation,
     Restore,
 }
 
@@ -52,7 +52,6 @@ impl VersionSourceKind {
         match self {
             Self::InitialBaseline => "InitialBaseline",
             Self::Save => "Save",
-            Self::ExternalObservation => "ExternalObservation",
             Self::Restore => "Restore",
         }
     }
@@ -61,69 +60,40 @@ impl VersionSourceKind {
         match s {
             "InitialBaseline" => Some(Self::InitialBaseline),
             "Save" => Some(Self::Save),
-            "ExternalObservation" => Some(Self::ExternalObservation),
             "Restore" => Some(Self::Restore),
             _ => None,
         }
     }
 }
 
-/// Lifecycle visibility state of a version.
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum VersionState {
-    Active,
-    Trash,
-    Purged,
-}
-
-impl VersionState {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Active => "Active",
-            Self::Trash => "Trash",
-            Self::Purged => "Purged",
-        }
-    }
-
-    pub fn parse_str(s: &str) -> Option<Self> {
-        match s {
-            "Active" => Some(Self::Active),
-            "Trash" => Some(Self::Trash),
-            "Purged" => Some(Self::Purged),
-            _ => None,
-        }
-    }
-
-    pub fn is_active(&self) -> bool {
-        matches!(self, Self::Active)
-    }
-
-    pub fn is_trash(&self) -> bool {
-        matches!(self, Self::Trash)
-    }
-
-    pub fn is_purged(&self) -> bool {
-        matches!(self, Self::Purged)
-    }
+/// One managed file recorded in a version, embedded in the version record itself.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct VersionFileEntry {
+    pub path_key: PathKey,
+    pub display_path: String,
+    pub content_sha256: [u8; 32],
+    pub byte_len: u64,
 }
 
 /// Immutable record of a committed workspace folder version.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct VersionRecord {
     pub version_id: VersionId,
-    pub workspace_uuid: WorkspaceId,
-    pub tx_id: Uuid,
+    pub workspace_id: WorkspaceId,
     pub display_number: u32,
     pub source_kind: VersionSourceKind,
     pub created_at: u64,
     pub manifest_hash: [u8; 32],
-    pub coverage_policy_id: String,
-    pub coverage_policy_hash: [u8; 32],
     pub previous_version_id: Option<VersionId>,
     pub restore_source_version_id: Option<VersionId>,
-    pub state: VersionState,
-    pub note: Option<String>,
-    pub annotation_revision: u32,
+    pub files: Vec<VersionFileEntry>,
+}
+
+impl VersionRecord {
+    /// Finds the recorded file entry for a path.
+    pub fn file(&self, path_key: &PathKey) -> Option<&VersionFileEntry> {
+        self.files.iter().find(|f| &f.path_key == path_key)
+    }
 }
 
 /// Difference status of a file between two versions.
@@ -154,25 +124,4 @@ pub struct VersionComparison {
     pub left_version: VersionRecord,
     pub right_version: VersionRecord,
     pub entries: Vec<VersionComparisonEntry>,
-}
-
-/// Restore path result representing source availability for a path.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum RestorePathResult {
-    Present {
-        path_key: PathKey,
-        content_sha256: [u8; 32],
-        byte_len: u64,
-    },
-    Absent {
-        path_key: PathKey,
-    },
-    NotCaptured {
-        path_key: PathKey,
-        reason: String,
-    },
-    ContentUnavailable {
-        path_key: PathKey,
-        error: String,
-    },
 }

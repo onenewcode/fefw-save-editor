@@ -89,6 +89,24 @@ pub fn search_input_box(
     search_input_box_with_focus(placeholder_text, val_signal, false, |_| {})
 }
 
+/// A search box that fills its parent and separates the visible placeholder from the
+/// accessible name: narrow side panels show a short hint while assistive technology still
+/// hears the full field name.
+pub fn search_input_box_fluid(
+    placeholder_text: impl Into<String>,
+    accessible_label: impl Into<String>,
+    val_signal: Signal<String>,
+) -> impl IntoElement {
+    search_input_box_impl(
+        placeholder_text.into(),
+        Some(accessible_label.into()),
+        val_signal,
+        false,
+        true,
+        |_| {},
+    )
+}
+
 /// A search box that also reports each edit, for callers that must reset a companion
 /// pagination signal when the query changes.
 pub fn search_input_box_with_change(
@@ -101,6 +119,15 @@ pub fn search_input_box_with_change(
 
 /// A search box that takes keyboard focus when it appears: inline pickers use it so the arrow
 /// keys and Return work without a pointer click first.
+/// An autofocus search box that fills a narrow inline editor instead of a fixed lane.
+pub fn search_input_box_auto_focus_fluid(
+    placeholder_text: impl Into<String>,
+    val_signal: Signal<String>,
+) -> impl IntoElement {
+    let label = placeholder_text.into();
+    search_input_box_impl(label.clone(), None, val_signal, true, true, |_| {})
+}
+
 pub fn search_input_box_auto_focus(
     placeholder_text: impl Into<String>,
     val_signal: Signal<String>,
@@ -114,12 +141,30 @@ fn search_input_box_with_focus(
     focus_on_appear: bool,
     on_change: impl Fn(&str) + 'static,
 ) -> impl IntoElement {
-    let ph: String = placeholder_text.into();
+    search_input_box_impl(
+        placeholder_text.into(),
+        None,
+        val_signal,
+        focus_on_appear,
+        false,
+        on_change,
+    )
+}
+
+fn search_input_box_impl(
+    ph: String,
+    accessible_label: Option<String>,
+    val_signal: Signal<String>,
+    focus_on_appear: bool,
+    fluid: bool,
+    on_change: impl Fn(&str) + 'static,
+) -> impl IntoElement {
+    let label = accessible_label.unwrap_or_else(|| ph.clone());
     let field_ref = element_ref();
     let focused_once = signal(false);
     let field = input()
         .flex_1()
-        .label(ph.clone())
+        .label(label)
         .placeholder(ph)
         .text_sm()
         .text_color(colors::TEXT_PRIMARY)
@@ -142,10 +187,13 @@ fn search_input_box_with_focus(
     } else {
         field
     };
-    view()
-        .flex_row()
-        .items_center()
-        .w(px(260.0))
+    let container = view().flex_row().items_center();
+    let container = if fluid {
+        container.w_full()
+    } else {
+        container.w(px(260.0))
+    };
+    container
         .px(px(10.0))
         .py(px(5.0))
         .bg(colors::BG_INPUT)

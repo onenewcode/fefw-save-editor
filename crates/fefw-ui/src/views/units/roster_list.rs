@@ -21,8 +21,8 @@ use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
     BadgeVariant, ButtonSize, ButtonVariant, ConfirmDialogProps, DialogVariant, NumberInputProps,
-    category_filter_bar, confirm_dialog, form_dialog, search_input_box, ui_badge, ui_button,
-    ui_number_input, ui_selectable_row,
+    confirm_dialog, form_dialog, search_input_box_fluid, ui_badge, ui_button, ui_number_input,
+    ui_selectable_row,
 };
 use crate::views::number_input_labels;
 use crate::views::units::new_unit::new_unit_dialog;
@@ -39,7 +39,7 @@ enum RosterMutationResult {
     },
 }
 
-/// The roster rows the filter searches: `(index, name, class, level, hp, max_hp)`.
+/// The roster rows: `(index, name, class, level, hp, max_hp)`; the filter matches the name.
 type RosterRow = (usize, String, String, u8, u32, u32);
 
 fn roster_rows(state: Stored<AppState>) -> Vec<RosterRow> {
@@ -66,10 +66,7 @@ fn roster_row_matches(row: &RosterRow, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
-    let (idx, name, class_name, _, _, _) = row;
-    name.to_lowercase().contains(query)
-        || class_name.to_lowercase().contains(query)
-        || format!("#{}", idx + 1).contains(query)
+    row.1.to_lowercase().contains(query)
 }
 
 fn filtered_roster_rows(rows: Vec<RosterRow>, query: &str) -> Vec<RosterRow> {
@@ -315,6 +312,7 @@ pub fn render_roster_list(
     let (
         roster_title,
         filter_ph,
+        filter_label,
         new_unit_lbl,
         del_unit_lbl,
         del_dlg_title,
@@ -334,11 +332,11 @@ pub fn render_roster_list(
         delete_inspected,
         filtered_out_lbl,
         clear_filter_lbl,
-        sort_names,
     ) = state.with(|s| {
         (
             s.t("units.roster_title"),
             s.t("units.filter_placeholder"),
+            s.t("units.filter_label"),
             s.t("units.new_unit"),
             s.t("units.delete_unit"),
             s.t("units.delete_dialog_title"),
@@ -358,7 +356,6 @@ pub fn render_roster_list(
             s.t("units.delete_inspected"),
             s.t("units.filtered_out"),
             s.t("units.clear_filter"),
-            vec![s.t("units.sort_roster"), s.t("units.sort_name")],
         )
     });
 
@@ -422,6 +419,9 @@ pub fn render_roster_list(
                 .justify_between()
                 .child(
                     text(roster_title)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
                         .text_sm()
                         .font_weight(FontWeight::BOLD)
                         .text_color(colors::TEXT_HEADING),
@@ -430,6 +430,7 @@ pub fn render_roster_list(
                     view()
                         .flex_row()
                         .items_center()
+                        .flex_none()
                         .gap(px(6.0))
                         .child(dynamic({
                             let count_label = selected_count_lbl.clone();
@@ -508,9 +509,6 @@ pub fn render_roster_list(
             let has_units =
                 state.with(|s| s.save_file.as_ref().is_some_and(|f| f.unit_count() > 0));
             if has_units {
-                // The order control shares the search row so the roster keeps its vertical
-                // budget at 720pt windows; the selected pill is the current order.
-                let _ = sort_mode.get();
                 view()
                     .flex_row()
                     .items_center()
@@ -521,13 +519,12 @@ pub fn render_roster_list(
                             .flex_1()
                             .min_w(px(0.0))
                             .element_ref(&search_ref)
-                            .child(search_input_box(filter_ph.clone(), search_text)),
+                            .child(search_input_box_fluid(
+                                filter_ph.clone(),
+                                filter_label.clone(),
+                                search_text,
+                            )),
                     )
-                    .child(view().flex_none().child(category_filter_bar(
-                        &sort_names.clone(),
-                        sort_mode,
-                        None,
-                    )))
                     .into_element()
             } else {
                 view().into_element()

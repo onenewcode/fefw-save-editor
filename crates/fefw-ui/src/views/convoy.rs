@@ -1,7 +1,7 @@
-//! Convoy 1,329-slot Storage Warehouse domain view pane.
+//! Convoy Storage Warehouse domain view pane.
 //!
 //! Follows NSH Design Guides & Phase 3 specifications:
-//! - Full 1,329 slot access without hardcoded static data
+//! - Full slot access without hardcoded static data
 //! - High-speed fuzzy search powered by Nucleo matcher
 //! - Dynamic category filter pills (Swords, Lances, Axes, Bows, Magic, Consumables, Seals)
 //! - Generic paginated DataTable integration (50 / 100 / 200 per page)
@@ -39,6 +39,7 @@ struct ConvoyItemDisplay {
     slot_idx: usize,
     name: String,
     kind: Option<ItemKind>,
+    stackable: bool,
     qty: u16,
     is_empty: bool,
     is_forged: bool,
@@ -322,8 +323,8 @@ pub fn convoy_pane(
                     .map(|(slot_idx, slot)| {
                         let is_empty = slot.is_empty();
                         let (name, kind, is_forged, forge_level) = if let Some(item) = &slot.item {
-                            let item_name = s.item_name(item.id);
-                            let item_kind = s.item_kind(item.id);
+                            let item_name = item_display_name(s, item.id);
+                            let item_kind = item_display_kind(s, item.id);
                             let is_forged = item.tag == 0x61;
                             let forge_level = if is_forged && !item.extra.is_empty() {
                                 format!("+{}", item.extra[0])
@@ -338,6 +339,7 @@ pub fn convoy_pane(
                         ConvoyItemDisplay {
                             slot_idx,
                             name,
+                            stackable: kind.is_none_or(item_kind_stacks),
                             kind,
                             qty: slot.qty,
                             is_empty,
@@ -368,7 +370,7 @@ pub fn convoy_pane(
                     );
                 }
             }
-            let results = engine.query(&query_str, 1329);
+            let results = engine.query(&query_str, 4096);
             let mut set = HashSet::with_capacity(results.len());
             for r in results {
                 set.insert(r.id as usize);
@@ -420,7 +422,7 @@ pub fn convoy_pane(
             .collect();
 
         // The table's own order: slot/archive order by default, item name A–Z on request. Name
-        // order lists occupied slots first — otherwise the 1,200+ empty slots would fill every
+        // order lists occupied slots first — otherwise the empty slots would fill every
         // page before the first item — then compares the localized label, falling back to the
         // slot so equal names stay stable. It never looks at the quantity being edited.
         let mut filtered_slots = filtered_slots;
@@ -499,6 +501,14 @@ pub fn convoy_pane(
                 let qty_control = if is_empty {
                     view().w(px(quantity_width)).child(
                         text("--")
+                            .text_xs()
+                            .text_color(colors::TEXT_MUTED)
+                            .font_family("monospace"),
+                    )
+                } else if !item.stackable {
+                    // Equipment keeps its stored count but never stacks, so it has no stepper.
+                    view().w(px(quantity_width)).child(
+                        text(format!("{}", item_qty))
                             .text_xs()
                             .text_color(colors::TEXT_MUTED)
                             .font_family("monospace"),
@@ -805,7 +815,74 @@ pub(crate) fn convoy_slot_title(state: &AppState, slot_idx: usize) -> Option<Str
     let convoy = save.convoy().ok().flatten()?;
     let slot = convoy.slots.get(slot_idx).filter(|slot| !slot.is_empty())?;
     let item = slot.item.as_ref()?;
-    Some(state.item_name(item.id))
+    Some(item_display_name(state, item.id))
+}
+
+/// Items display the game identifier without its `IID_` namespace prefix.
+fn item_display_name(state: &AppState, item_id: u32) -> String {
+    let name = state.item_name(item_id);
+    name.strip_prefix("IID_").unwrap_or(&name).to_string()
+}
+
+/// Catalog kind when it is known, otherwise a name-based classification.
+///
+/// The shipped catalog carries every item as `Item` because the item table was not extracted,
+/// so weapons would otherwise all show the generic category.
+fn item_display_kind(state: &AppState, item_id: u32) -> ItemKind {
+    let kind = state.item_kind(item_id);
+    if kind != ItemKind::Other {
+        return kind;
+    }
+    inferred_item_kind(&state.item_name(item_id))
+}
+
+fn inferred_item_kind(name: &str) -> ItemKind {
+    let name = name.to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|needle| name.contains(needle));
+    if has(&["杖", "staff", "白魔法"]) {
+        ItemKind::WhiteMagic
+    } else if has(&["剣", "剑", "劍", "刀", "sword", "blade", "katana"]) {
+        ItemKind::Sword
+    } else if has(&["槍", "枪", "矛", "lance", "spear"]) {
+        ItemKind::Lance
+    } else if has(&["斧", "axe", "hammer"]) {
+        ItemKind::Axe
+    } else if has(&["弓", "bow"]) {
+        ItemKind::Bow
+    } else if has(&["拳", "格闘", "knuckle", "gauntlet"]) {
+        ItemKind::Fist
+    } else if has(&["闇", "暗魔法", "dark magic"]) {
+        ItemKind::DarkMagic
+    } else if has(&["魔法", "魔道", "術書", "术书", "tome", "reason"]) {
+        ItemKind::BlackMagic
+    } else if has(&["盾", "shield"]) {
+        ItemKind::Shield
+    } else if has(&["指輪", "戒指", "腕輪", "护符", "accessory", "ring"]) {
+        ItemKind::Accessory
+    } else if has(&[
+        "薬", "药", "治療", "回复", "恢復", "potion", "herb", "key", "seal",
+    ]) {
+        ItemKind::Consumable
+    } else {
+        ItemKind::Other
+    }
+}
+
+/// Weapons, staves, shields, and accessories never stack; consumables and unknown items do.
+fn item_kind_stacks(kind: ItemKind) -> bool {
+    !matches!(
+        kind,
+        ItemKind::Sword
+            | ItemKind::Lance
+            | ItemKind::Axe
+            | ItemKind::Bow
+            | ItemKind::Fist
+            | ItemKind::BlackMagic
+            | ItemKind::WhiteMagic
+            | ItemKind::DarkMagic
+            | ItemKind::Shield
+            | ItemKind::Accessory
+    )
 }
 
 fn convoy_quantity_edits(state: &AppState) -> Vec<(NumericField, i64)> {
@@ -818,7 +895,13 @@ fn convoy_quantity_edits(state: &AppState) -> Vec<(NumericField, i64)> {
                 .slots
                 .iter()
                 .enumerate()
-                .filter(|(_, slot)| !slot.is_empty())
+                .filter(|(_, slot)| {
+                    !slot.is_empty()
+                        && slot
+                            .item
+                            .as_ref()
+                            .is_none_or(|item| item_kind_stacks(item_display_kind(state, item.id)))
+                })
                 .map(|(slot_idx, _)| (NumericField::ConvoyQuantity(slot_idx), 99))
                 .collect()
         })
@@ -870,6 +953,44 @@ impl ConvoyQuantityResult {
         match self {
             Self::Applied(message) => (message.clone(), false),
             Self::Failed(message) => (message.clone(), true),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inferred_item_kind_classifies_localized_equipment_names() {
+        assert_eq!(inferred_item_kind("達・米納剣"), ItemKind::Sword);
+        assert_eq!(inferred_item_kind("Iron Sword"), ItemKind::Sword);
+        assert_eq!(inferred_item_kind("Bronze Spear"), ItemKind::Lance);
+        assert_eq!(inferred_item_kind("Hammer"), ItemKind::Axe);
+        assert_eq!(inferred_item_kind("Venin Bow"), ItemKind::Bow);
+        assert_eq!(inferred_item_kind("魔道之杖"), ItemKind::WhiteMagic);
+        assert_eq!(inferred_item_kind("IID_戦術書"), ItemKind::BlackMagic);
+        assert_eq!(inferred_item_kind("伤药"), ItemKind::Consumable);
+        assert_eq!(inferred_item_kind("Mystery Trinket"), ItemKind::Other);
+    }
+
+    #[test]
+    fn only_consumables_and_unknown_items_stack() {
+        assert!(item_kind_stacks(ItemKind::Consumable));
+        assert!(item_kind_stacks(ItemKind::Other));
+        for kind in [
+            ItemKind::Sword,
+            ItemKind::Lance,
+            ItemKind::Axe,
+            ItemKind::Bow,
+            ItemKind::Fist,
+            ItemKind::BlackMagic,
+            ItemKind::WhiteMagic,
+            ItemKind::DarkMagic,
+            ItemKind::Shield,
+            ItemKind::Accessory,
+        ] {
+            assert!(!item_kind_stacks(kind), "{kind:?} must not stack");
         }
     }
 }

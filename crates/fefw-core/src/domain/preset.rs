@@ -180,6 +180,7 @@ mod tests {
             classes: Vec::new(),
             items: Vec::new(),
             skill_lists: Vec::new(),
+            item_section_range: None,
             skill_list_ranges: Vec::new(),
         };
 

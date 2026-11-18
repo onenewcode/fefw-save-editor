@@ -5,7 +5,7 @@ and exposes typed accessors that locate and parse child aggregates on demand:
 
 | Aggregate | Responsibility | Key invariants |
 | :--- | :--- | :--- |
-| `UnitAggregate` | One unit record: 9 gained stats (s16: HP, Str, Mag, Dex, Spd, Lck, Def, Res, Cha), level/exp (u16 cumulative EXP), HP, person/class ids, weapon masteries, class list, carried items, skill lists | level 1..99; items tagged `0x41` (5B) / `0x61` (13B); skills tagged `0x43` |
+| `UnitAggregate` | One unit record: 9 gained stats (s16: HP, Str, Mag, Dex, Spd, Lck, Def, Res, Cha), level/exp (u16 cumulative EXP), HP, person/class ids, weapon masteries, class list, carried items, skill lists | level 1..99; items tagged `0x41` (5B) / `0x61` (13B); skills tagged `0x43`; a skill-list section body is `[0x00, count: u16, 0x00, (tag, id) * count]` padded to 4 bytes and can be resized through the splice engine (`SaveFile::write_skill_list`), which relocates the record end and following sections and re-parses the list before reporting success; the carried-items section body is a concatenation of tagged records padded to 4 bytes and can likewise be resized (`SaveFile::write_carried_items`) |
 | `ConvoyAggregate` | Transporter warehouse | fixed 1,329 slots; empty = 2B, occupied = 7B/15B; salvage/repair locates damaged nodes and restores alignment |
 | `SupportMatrixAggregate` | Support point pairs + conversation flags | 12-byte entries; points 0..3200; `extra` word preserved |
 | `FlagRegistryAggregate` | `GameUserData` flag maps | narrow 5B (`hash,u8`) vs wide 9B (`hash,0xFF,i32`); width transitions, additions, and removals are spliced through `SaveFile` and re-parsed |

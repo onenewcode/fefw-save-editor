@@ -3,10 +3,9 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
-use uuid::Uuid;
 
 use crate::app::workspace::coverage::{ExcludedObservation, VersionCoverage};
-use crate::app::workspace::identity::{FileId, FolderGeneration, PathKey, SessionId, WorkspaceId};
+use crate::app::workspace::identity::{FileId, FolderGeneration, PathKey, WorkspaceId};
 use crate::infra::workspace_reader::entry::FileCapability;
 
 /// A fully read, verified, and content-addressed file in a workspace capture.
@@ -31,7 +30,7 @@ impl CapturedFile {
 /// Immutable multi-file capture representing an observed on-disk folder state.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct CapturedWorkspace {
-    pub capture_id: Uuid,
+    pub capture_id: u64,
     pub workspace_id: WorkspaceId,
     pub root_path: PathBuf,
     pub folder_generation: FolderGeneration,
@@ -100,18 +99,6 @@ pub fn compute_canonical_manifest_hash(files: &[CapturedFile]) -> [u8; 32] {
     }
 
     hasher.finalize().into()
-}
-
-/// Token passed to the save transaction coordinator to verify baseline consistency.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct BaselineToken {
-    pub workspace_id: WorkspaceId,
-    pub session_id: SessionId,
-    pub folder_generation: FolderGeneration,
-    pub coverage_policy_id: String,
-    pub coverage_policy_hash: [u8; 32],
-    pub manifest_hash: [u8; 32],
-    pub file_manifests: Vec<(PathKey, FileId, [u8; 32], u64)>,
 }
 
 fn hex_digest(bytes: &[u8; 32]) -> String {

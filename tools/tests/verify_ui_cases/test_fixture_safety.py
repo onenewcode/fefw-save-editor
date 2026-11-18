@@ -27,15 +27,23 @@ class FixtureSafetyTests(TemporaryTree):  # noqa: F405
                     )
                 link.unlink()
 
-    def test_source_or_ancestor_link_is_rejected(self):
+    def test_source_or_ancestor_link_is_resolved_before_the_no_follow_walk(self):
+        # Platform prefixes such as /var and /tmp are symlinks on macOS; the caller-supplied
+        # root is resolved once, then every descendant is opened without following links.
         ancestor = self.root / "linked-parent"
         ancestor.symlink_to(self.root, target_is_directory=True)
         direct = self.root / "linked-fixture"
         direct.symlink_to(self.source, target_is_directory=True)
         for index, source in enumerate((direct, ancestor / "fixture")):
             with self.subTest(source=source):
-                with self.assertRaises(verify.VerificationError):  # noqa: F405
-                    verify.copy_fixture(source, self.root / f"copy-{index}")  # noqa: F405
+                manifest = verify.copy_fixture(  # noqa: F405
+                    source, self.root / f"copy-{index}"
+                )
+                self.assertEqual(
+                    (self.root / f"copy-{index}" / "Auto").read_bytes(),
+                    (self.source / "Auto").read_bytes(),
+                )
+                self.assertTrue(manifest["files"])
 
     def test_swapped_file_link_is_rejected_before_read(self):
         outside = self.root / "outside"

@@ -24,4 +24,4 @@ pub use identity::{
     DocumentGeneration, FieldId, FileId, FolderGeneration, OpaqueRecordId, PathKey, ScanGeneration,
     SessionId, WorkspaceId,
 };
-pub use session::{CompositeFreezeToken, WorkspaceSession};
+pub use session::WorkspaceSession;

@@ -5,7 +5,6 @@ use std::sync::Mutex;
 use tempfile::tempdir;
 
 use fefw_core::app::workspace::changes::DiscardScope;
-use fefw_core::infra::history::annotation::AnnotationResult;
 use fefw_core::infra::history::version::VersionSourceKind;
 use fefw_ui::state::AppState;
 use fefw_ui::state::operations::WorkspaceCoordinator;
@@ -34,7 +33,6 @@ fn setup_test_workspace() -> (
 
     // Populate workspace
     fs::write(ws_root.join("Auto"), b"AUTO_SAVE_DATA_BYTES").unwrap();
-    fs::write(ws_root.join("Auto.bak"), b"AUTO_VIRGIN_BACKUP_BYTES").unwrap();
     fs::write(ws_root.join("Chapter_1"), b"CHAPTER_1_DATA_BYTES").unwrap();
     fs::write(ws_root.join("subdir/Global"), b"SUBDIR_GLOBAL_BYTES").unwrap();
     fs::write(ws_root.join("Global"), b"ROOT_GLOBAL_PROTECTED_DATA").unwrap();
@@ -71,23 +69,11 @@ fn test_ui_workspace_open_and_global_exclusion() {
         "Root Global must be explicitly captured as excluded"
     );
 
-    // 3. Nested Global remains managed; .bak entries are excluded at any depth.
+    // 3. Nested Global remains managed.
     assert!(
         sess.documents
             .iter()
             .any(|d| d.entry.path_key.as_str() == "subdir/Global")
-    );
-    assert!(
-        !sess
-            .documents
-            .iter()
-            .any(|d| d.entry.path_key.as_str() == "Auto.bak")
-    );
-    assert!(
-        sess.coverage
-            .excluded_observations
-            .iter()
-            .any(|ex| ex.path_key.as_str() == "Auto.bak")
     );
     assert!(
         sess.documents
@@ -103,7 +89,7 @@ fn test_ui_workspace_open_and_global_exclusion() {
     // 4. History repository baseline #1 is established
     assert!(state.history_repo.is_some());
     let repo = state.history_repo.as_ref().unwrap();
-    let versions = repo.list_versions(false).unwrap();
+    let versions = repo.list_versions().unwrap();
     assert_eq!(versions.len(), 1);
     assert_eq!(versions[0].display_number, 1);
     assert_eq!(versions[0].source_kind, VersionSourceKind::InitialBaseline);
@@ -114,56 +100,12 @@ fn test_ui_workspace_open_and_global_exclusion() {
     assert!(state2.load_folder(ws_root));
     assert_eq!(state2.workspace_id.unwrap(), first_ws_id);
     let repo2 = state2.history_repo.as_ref().unwrap();
-    let versions2 = repo2.list_versions(false).unwrap();
+    let versions2 = repo2.list_versions().unwrap();
     assert_eq!(
         versions2.len(),
         1,
         "Reopened folder reuses existing baseline without duplicate creation"
     );
-}
-
-#[test]
-fn refreshing_a_clean_workspace_discovers_added_managed_files() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
-    let mut state = AppState::new();
-    assert!(state.load_folder(ws_root.clone()));
-
-    let chapter_id = state
-        .session
-        .as_ref()
-        .unwrap()
-        .documents
-        .iter()
-        .find(|document| document.entry.path_key.as_str() == "Chapter_1")
-        .unwrap()
-        .entry
-        .file_id;
-    state.switch_file(chapter_id);
-    let initial_count = state.session.as_ref().unwrap().documents.len();
-
-    fs::write(ws_root.join("Chapter_New"), b"NEW_CHAPTER_DATA").unwrap();
-    fs::write(ws_root.join("Chapter_New.BAK"), b"IGNORED_BACKUP").unwrap();
-    assert!(state.refresh_workspace());
-
-    let session = state.session.as_ref().unwrap();
-    assert_eq!(session.documents.len(), initial_count + 1);
-    assert!(
-        session
-            .documents
-            .iter()
-            .any(|document| document.entry.path_key.as_str() == "Chapter_New")
-    );
-    assert!(
-        session
-            .coverage
-            .excluded_observations
-            .iter()
-            .any(|entry| entry.path_key.as_str() == "Chapter_New.BAK")
-    );
-    let selected = session
-        .get_document(state.current_file_id.unwrap())
-        .unwrap();
-    assert_eq!(selected.entry.path_key.as_str(), "Chapter_1");
 }
 
 #[test]
@@ -224,7 +166,7 @@ fn no_change_save_preserves_history_and_unsettled_input_is_never_erased() {
             .history_repo
             .as_ref()
             .unwrap()
-            .list_versions(false)
+            .list_versions()
             .unwrap()
             .len(),
         1
@@ -244,7 +186,7 @@ fn no_change_save_preserves_history_and_unsettled_input_is_never_erased() {
             .history_repo
             .as_ref()
             .unwrap()
-            .list_versions(false)
+            .list_versions()
             .unwrap()
             .len(),
         1
@@ -286,7 +228,7 @@ fn test_ui_save_all_and_version_restore() {
 
     // Verify Version #2 exists in repository (ordered newest first)
     let repo = state.history_repo.as_ref().unwrap();
-    let versions = repo.list_versions(false).unwrap();
+    let versions = repo.list_versions().unwrap();
     assert_eq!(versions.len(), 2);
     assert_eq!(versions[0].display_number, 2);
     assert_eq!(versions[1].display_number, 1);
@@ -315,7 +257,7 @@ fn test_ui_managed_export_package() {
     assert!(state.load_folder(ws_root));
 
     let repo = state.history_repo.as_ref().unwrap();
-    let versions = repo.list_versions(false).unwrap();
+    let versions = repo.list_versions().unwrap();
     let v1_id = versions[0].version_id;
 
     let export_dest = temp.path().join("exports");
@@ -337,137 +279,6 @@ fn test_ui_managed_export_package() {
 }
 
 #[test]
-fn test_ui_annotation_cas_and_unicode_limit() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
-
-    let mut state = AppState::new();
-    assert!(state.load_folder(ws_root));
-
-    let repo = state.history_repo.as_mut().unwrap();
-    let versions = repo.list_versions(false).unwrap();
-    let v1_id = versions[0].version_id;
-
-    // 1. Initial annotation update (expected revision 1, increments to 2)
-    let res = repo
-        .update_annotation(v1_id, "op_1", 1, "Initial version baseline")
-        .unwrap();
-    match res {
-        AnnotationResult::Updated { new_revision, .. } => {
-            assert_eq!(new_revision, 2);
-        }
-        _ => panic!("Expected updated annotation result"),
-    }
-
-    // 2. CAS Conflict with stale revision 1
-    let conflict = repo
-        .update_annotation(v1_id, "op_2", 1, "Stale revision update")
-        .unwrap();
-    match conflict {
-        AnnotationResult::Conflict {
-            current_revision, ..
-        } => {
-            assert_eq!(current_revision, 2);
-        }
-        _ => panic!("Expected conflict result"),
-    }
-
-    // 3. Exceeding 1000 Unicode characters
-    let long_note = "A".repeat(1001);
-    let too_long = repo.update_annotation(v1_id, "op_3", 2, &long_note);
-    assert!(
-        too_long.is_err(),
-        "Expected error for note > 1000 characters"
-    );
-}
-
-#[test]
-fn test_ui_recycle_bin_and_permanent_purge_protection() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
-
-    let mut state = AppState::new();
-    assert!(state.load_folder(ws_root.clone()));
-
-    // Create Version #2
-    {
-        let sess = state.session.as_mut().unwrap();
-        let auto_doc = sess
-            .documents
-            .iter_mut()
-            .find(|d| d.entry.path_key.as_str() == "Auto")
-            .unwrap();
-        auto_doc.working_bytes = b"AUTO_PURGE_TEST_V2".to_vec();
-    }
-    state.save_all();
-    assert!(!state.is_dirty());
-
-    // Create Version #3 (makes Version #2 an intermediate historical snapshot)
-    {
-        let sess = state.session.as_mut().unwrap();
-        let auto_doc = sess
-            .documents
-            .iter_mut()
-            .find(|d| d.entry.path_key.as_str() == "Auto")
-            .unwrap();
-        auto_doc.working_bytes = b"AUTO_PURGE_TEST_V3".to_vec();
-    }
-    state.save_all();
-    assert!(!state.is_dirty());
-
-    let repo = state.history_repo.as_mut().unwrap();
-    let versions = repo.list_versions(false).unwrap();
-    assert_eq!(versions.len(), 3);
-    let v3_id = versions[0].version_id;
-    let v2_id = versions[1].version_id;
-    let v1_id = versions[2].version_id;
-
-    // 1. Current version (#3) and Baseline version (#1) are protected from trash
-    let current_trash = repo.move_to_trash(&[v3_id]);
-    assert!(current_trash.is_err(), "Current version cannot be trashed");
-
-    let baseline_trash = repo.move_to_trash(&[v1_id]);
-    assert!(
-        baseline_trash.is_err(),
-        "Baseline version cannot be trashed"
-    );
-
-    // 2. Move intermediate Version #2 to trash
-    repo.move_to_trash(&[v2_id]).unwrap();
-
-    // Active list now only has Versions #3 and #1
-    let active_versions = repo.list_versions(false).unwrap();
-    assert_eq!(active_versions.len(), 2);
-    assert!(!active_versions.iter().any(|v| v.version_id == v2_id));
-
-    // Full list including trash has all 3 versions
-    let all_versions = repo.list_versions(true).unwrap();
-    assert_eq!(all_versions.len(), 3);
-    let v2_record = all_versions.iter().find(|v| v.version_id == v2_id).unwrap();
-    assert_eq!(
-        v2_record.state,
-        fefw_core::infra::history::version::VersionState::Trash
-    );
-
-    // 3. Restore Version #2 from trash back to active
-    repo.restore_from_trash(&[v2_id]).unwrap();
-    let restored_active = repo.list_versions(false).unwrap();
-    assert_eq!(restored_active.len(), 3);
-
-    // 4. Move to trash again and permanently purge
-    repo.move_to_trash(&[v2_id]).unwrap();
-    repo.purge_versions(&[v2_id]).unwrap();
-
-    // Run GC on unreferenced objects
-    let gc_count = repo.run_gc().unwrap();
-    assert!(gc_count > 0, "Expected GC to delete unreferenced blobs");
-
-    // Version #2 is now Purged, active list has 2 versions (#3 and #1)
-    let active_after_purge = repo.list_versions(false).unwrap();
-    assert_eq!(active_after_purge.len(), 2);
-    assert_eq!(active_after_purge[0].version_id, v3_id);
-    assert_eq!(active_after_purge[1].version_id, v1_id);
-}
-
-#[test]
 fn test_ui_restore_removes_absent_files_and_rejects_dirty_restore() {
     let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
 
@@ -475,7 +286,7 @@ fn test_ui_restore_removes_absent_files_and_rejects_dirty_restore() {
     assert!(state.load_folder(ws_root.clone()));
 
     let repo = state.history_repo.as_ref().unwrap();
-    let initial_versions = repo.list_versions(false).unwrap();
+    let initial_versions = repo.list_versions().unwrap();
     assert_eq!(initial_versions.len(), 1);
     let v1_id = initial_versions[0].version_id;
 
@@ -501,7 +312,7 @@ fn test_ui_restore_removes_absent_files_and_rejects_dirty_restore() {
         .history_repo
         .as_ref()
         .unwrap()
-        .list_versions(false)
+        .list_versions()
         .unwrap();
     assert_eq!(versions_v2.len(), 2);
     assert!(new_file_path.exists());

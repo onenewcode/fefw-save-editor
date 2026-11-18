@@ -30,6 +30,7 @@ from .models import (
     click_text,
 )
 from .observation import load_oracle, observe_scenario
+from .driver import create_adapter, create_driver, platform_backend
 from .report import write_json
 from .runner import run_verification
 from .catalogs import (
@@ -64,6 +65,8 @@ __all__ = [
     "VerificationError",
     "absolute",
     "click_text",
+    "create_adapter",
+    "create_driver",
     "copy_fixture",
     "default_ocr_language",
     "default_scenarios",
@@ -80,6 +83,7 @@ __all__ = [
     "normalize_text",
     "observe_filesystem_rule",
     "observe_scenario",
+    "platform_backend",
     "ocr_token_count",
     "run_verification",
     "script_report",

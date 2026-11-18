@@ -39,9 +39,9 @@ pub fn synthetic_save_bytes() -> Vec<u8> {
     let mut support_hashes: Vec<u32> = catalog.support_point_hashes().iter().copied().collect();
     support_hashes.sort_unstable();
     let support_hashes: Vec<u32> = support_hashes.into_iter().take(40).collect();
-    // Each unit record reserves space for the section chain: the items section plus two
-    // skill lists, so the fixture exercises the same links a real save carries.
-    let unit_size = 124;
+    // Each unit record reserves space for the section chain: the items section, the two
+    // equipped lists, and four learned-list slots (indices 2..5) like a real record.
+    let unit_size = 164;
     let pool_end = 12 + 2 * unit_size;
     let convoy_start = pool_end;
     let mut convoy_slots = vec![ConvoySlot::empty(); CONVOY_CAPACITY];
@@ -85,32 +85,49 @@ pub fn synthetic_save_bytes() -> Vec<u8> {
         write_u32_le(&mut payload[section..section + 4], u32::MAX);
 
         // Section chain: each entry stores its successor's offset, then its payload.
-        // Section 0 (items) is empty here; sections 1 and 2 are skill lists.
+        // Section 0 (items) is empty; sections 1 and 2 are the equipped lists; sections 3..6
+        // are empty learned-list slots so add/remove flows have a real target.
         let arts_start = section + 12;
         write_u32_le(
             &mut payload[section + 8..section + 12],
             encode_ptr(arts_start, 0),
         );
-        let skills_start = arts_start + 4 + 5;
+        // List bodies match the record format: [0x00, count: u16, 0x00, (tag, id) * count]
+        // padded to a 4-byte boundary.
+        let arts_body = arts_start + 4;
+        let skills_start = arts_body + 8;
         write_u32_le(
             &mut payload[arts_start..arts_start + 4],
             encode_ptr(skills_start, 0),
         );
-        payload[arts_start + 4] = 0x43;
-        write_u32_le(&mut payload[arts_start + 5..arts_start + 9], 0xCD7E_6704);
-        // The second list ends at the record's own end, so the chain terminates there.
-        let known_start = skills_start + 4 + 15;
+        write_u16_le(&mut payload[arts_body + 1..arts_body + 3], 1);
+        payload[arts_body + 3] = 0x43;
+        write_u32_le(&mut payload[arts_body + 4..arts_body + 8], 0xCD7E_6704);
+        let skills_body = skills_start + 4;
+        let mut next_start = skills_body + 20;
         write_u32_le(
             &mut payload[skills_start..skills_start + 4],
-            encode_ptr(known_start, 0),
+            encode_ptr(next_start, 0),
         );
+        write_u16_le(&mut payload[skills_body + 1..skills_body + 3], 3);
         for (offset, skill_id) in [0x1C38_6B31u32, 0x30B2_CCB8, 0x2564_4F52]
             .into_iter()
             .enumerate()
         {
-            let at = skills_start + 4 + offset * 5;
+            let at = skills_body + 3 + offset * 5;
             payload[at] = 0x43;
             write_u32_le(&mut payload[at + 1..at + 5], skill_id);
+        }
+        // Four empty lists (indices 2..5), each a 4-byte next pointer plus a zeroed body.
+        for index in 0..4 {
+            let body_start = next_start + 4;
+            let after = body_start + 4;
+            let pointer = if index == 3 { end } else { after };
+            write_u32_le(
+                &mut payload[next_start..next_start + 4],
+                encode_ptr(pointer, 0),
+            );
+            next_start = after;
         }
     }
     write_u32_le(
@@ -206,7 +223,6 @@ impl IsolatedApp {
             fs::create_dir_all(root.join("nested")).expect("nested workspace directory");
             fs::write(root.join("nested/Route_Ism"), &save).expect("nested synthetic save");
             fs::write(root.join("Global"), b"excluded root catalog").expect("excluded Global");
-            fs::write(root.join("Auto.bak"), &save).expect("excluded backup");
         }
         let config = AppConfig {
             last_game_folder: matches!(mode, WorkspaceMode::AutoLoad | WorkspaceMode::EmptySave)

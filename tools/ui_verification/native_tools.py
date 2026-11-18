@@ -75,7 +75,7 @@ def preflight_tools(
 
     report: dict[str, dict] = {}
     for name, command in commands.items():
-        path = absolute(Path(command))
+        path = Path(command).resolve()
         if not path.is_file() or not os.access(path, os.X_OK):
             raise NotVerified(
                 f"native verification dependency is not executable: {path}"
@@ -120,3 +120,52 @@ def preflight_tools(
         ),
     }
     return report
+
+
+def record_tool(
+    name: str,
+    command: str,
+    *,
+    invoke: Invoke,
+    version_arguments: list[str] | None,
+) -> dict:
+    """Record a resolved native tool's path, hash, and reported version."""
+    path = Path(command).resolve()
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise NotVerified(f"native verification dependency is not executable: {path}")
+    with path.open("rb") as reader:
+        digest = hashlib.file_digest(reader, "sha256").hexdigest()
+    return {
+        "path": str(path),
+        "sha256": digest,
+        "version": (
+            invoke(name, version_arguments).strip()
+            if version_arguments is not None
+            else "system"
+        ),
+    }
+
+
+def require_ocr_languages(
+    tesseract_command: str,
+    ocr_languages: set[str],
+    *,
+    invoke: Invoke,
+) -> list[str]:
+    """Fail closed when a requested Tesseract language pack is unavailable."""
+    output = invoke("tesseract", ["--list-langs"]).strip()
+    available = {
+        line.strip()
+        for line in output.splitlines()
+        if line.strip() and not line.casefold().startswith("list of available")
+    }
+    requested = {
+        item for expression in ocr_languages for item in expression.split("+")
+    }
+    unavailable = requested - available
+    if unavailable:
+        raise NotVerified(
+            "Tesseract language packs are unavailable: "
+            f"{', '.join(sorted(unavailable))}"
+        )
+    return sorted(available)

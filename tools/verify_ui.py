@@ -51,7 +51,7 @@ from ui_verification import (
     write_workspace_file,
 )
 from ui_verification.cli import run_cli
-from ui_verification.driver import NativeX11Driver
+from ui_verification.driver import NativeDriver, NativeX11Driver
 from ui_verification.filesystem import _matches_glob
 from ui_verification.models import (
     HAS_SAFE_DIR_FD,

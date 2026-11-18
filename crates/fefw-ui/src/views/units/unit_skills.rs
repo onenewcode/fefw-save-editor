@@ -7,6 +7,8 @@
 //!   and entry indexes, so a misdirected edit can never create, reorder, or duplicate an entry
 //! - No overlay is opened, so the dense desktop layout never loses its place
 
+use std::time::Duration;
+
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
@@ -15,8 +17,8 @@ use fefw_core::app::workspace::{FileId, OpaqueRecordId};
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    BadgeVariant, ButtonSize, ButtonVariant, card_panel, search_input_box_auto_focus, ui_badge,
-    ui_button,
+    BadgeVariant, ButtonSize, ButtonVariant, card_panel, form_dialog,
+    search_input_box_auto_focus_fluid, ui_badge, ui_button,
 };
 
 /// How many inline results to render at once.
@@ -33,22 +35,54 @@ pub struct SkillEntryDisplay {
     pub name: String,
 }
 
+/// Converts full-width ASCII (used by the game's raw SID tags) to half-width.
+fn halfwidth_ascii(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            let code = character as u32;
+            if (0xFF01..=0xFF5E).contains(&code) {
+                char::from_u32(code - 0xFEE0).unwrap_or(character)
+            } else if code == 0x3000 {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+/// Turns a raw catalog tag such as `SID_剣術ＬＶ１` into its readable form (`剣術LV1`).
+///
+/// The shipped catalog stores many combat arts under their SID/MJID identifiers; the tag itself
+/// carries the localized words, so the prefix and the full-width ASCII are display artifacts.
+fn clean_skill_name(name: &str) -> String {
+    let stripped = name
+        .strip_prefix("SID_")
+        .or_else(|| name.strip_prefix("MJID_"))
+        .unwrap_or(name);
+    halfwidth_ascii(stripped)
+        .replace('_', " ")
+        .trim()
+        .to_string()
+}
+
 /// Whether a catalog name is only an id placeholder rather than a real localized name.
 fn is_unresolved_skill_name(name: &str) -> bool {
-    name.starts_with("Skill 0x")
-        || name.starts_with("技能 0x")
-        || name.starts_with("スキル 0x")
-        // The catalog sometimes exposes the raw SID tag instead of a localized display name.
-        || name.starts_with("SID_")
-        || name.starts_with("MJID_")
-        || name.trim().is_empty()
+    let cleaned = clean_skill_name(name);
+    cleaned.is_empty()
+        || cleaned.starts_with("Skill 0x")
+        || cleaned.starts_with("技能 0x")
+        || cleaned.starts_with("スキル 0x")
 }
 
 /// Some extracted catalog rows store a tooltip/description instead of a short name. Treat those
 /// as unnamed for the blank list, and flatten/truncate them when they do appear in a search, so a
 /// row never renders a paragraph or a stray line break.
 fn display_skill_name(name: &str) -> String {
-    let flat = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = clean_skill_name(name)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if flat.chars().count() > 48 {
         let mut shortened: String = flat.chars().take(48).collect();
         shortened.push('…');
@@ -67,6 +101,9 @@ fn is_short_skill_name(name: &str) -> bool {
 /// by id, but a text query must not flood the list with paragraphs that have no visible identity.
 fn is_description_like(name: &str) -> bool {
     name.contains('\n')
+        || name.contains('。')
+        || name.contains('！')
+        || name.contains('？')
         // Bracket-prefixed catalog strings are tooltip/description fragments, not display names.
         || name.trim_start().starts_with('[')
         || name.chars().count() > 48
@@ -76,20 +113,29 @@ fn is_description_like(name: &str) -> bool {
 
 /// One rendered skill list slot: its localized heading and resolved entries.
 pub struct SkillListDisplay {
-    /// Localized slot heading, for example "Equipped arts".
+    /// Section index in the record, used to target add/remove edits.
+    pub list_idx: usize,
+    /// Localized slot heading, for example "Learned combat arts".
     pub title: String,
     /// Resolved skill entries, in record order.
     pub skills: Vec<SkillEntryDisplay>,
 }
 
-/// Which entry is currently being edited, if any.
+/// Learned lists (combat arts and passive skills) are the only ones an edit may grow or shrink.
+///
+/// The equipped lists have fixed slot counts the game enforces, so adding to them would produce a
+/// record the game cannot load.
+pub const LEARNED_SKILL_LIST_INDICES: [usize; 2] = [3, 5];
+
+/// Which entry is currently being edited, or `None` when adding a new entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SkillTarget {
     /// The record the open editor belongs to; switching units closes a stale target.
     pub unit_idx: usize,
     pub record_id: Option<OpaqueRecordId>,
     pub list_idx: usize,
-    pub entry_idx: usize,
+    /// The entry being replaced, or `None` for an append.
+    pub entry_idx: Option<usize>,
     pub current_id: u32,
 }
 
@@ -105,9 +151,16 @@ fn focus_target_matches(
     unit_idx: usize,
     record_id: Option<OpaqueRecordId>,
     list_idx: usize,
-    entry_idx: usize,
+    entry_idx: Option<usize>,
 ) -> bool {
-    requested == Some((file_id, unit_idx, record_id, list_idx, entry_idx))
+    requested
+        == Some((
+            file_id,
+            unit_idx,
+            record_id,
+            list_idx,
+            entry_idx.unwrap_or(usize::MAX),
+        ))
 }
 
 /// Collects the unit's skill lists with localized headings and skill names.
@@ -124,8 +177,9 @@ pub fn collect_skill_lists(state: &AppState, unit_idx: usize) -> Vec<SkillListDi
     lists
         .into_iter()
         .enumerate()
-        .filter(|(_, skills)| !skills.is_empty())
+        .filter(|(slot, skills)| !skills.is_empty() || LEARNED_SKILL_LIST_INDICES.contains(slot))
         .map(|(slot, skills)| SkillListDisplay {
+            list_idx: slot,
             title: state.t(&format!("skill_lists.list_{slot}")),
             skills: skills
                 .into_iter()
@@ -183,6 +237,14 @@ pub fn render_unit_skills(
             .flex_col()
             .gap(px(8.0))
             .max_h(px(if wide { 258.0 } else { 200.0 }))
+            .child(when(move || total == 0, {
+                let empty_text = empty_text.clone();
+                move || {
+                    text(empty_text.clone())
+                        .text_xs()
+                        .text_color(colors::TEXT_MUTED)
+                }
+            }))
             .child(
                 view()
                     .grid()
@@ -191,7 +253,8 @@ pub fn render_unit_skills(
                     .gap(px(8.0))
                     .children(lists.into_iter().enumerate().map({
                         let edit_label = edit_label.clone();
-                        move |(list_idx, list)| {
+                        move |(_, list)| {
+                            let list_idx = list.list_idx;
                             let count = list.skills.len();
                             view()
                                 .flex_col()
@@ -217,6 +280,29 @@ pub fn render_unit_skills(
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(colors::TEXT_SECONDARY),
                                         )
+                                        .child(when(
+                                            move || LEARNED_SKILL_LIST_INDICES.contains(&list_idx),
+                                            move || {
+                                                let add_label =
+                                                    state.with(|s| s.t("units.skills_add"));
+                                                ui_button(
+                                                    add_label,
+                                                    ButtonVariant::Secondary,
+                                                    ButtonSize::Sm,
+                                                    move || {
+                                                        restore_focus.set(None);
+                                                        query.set(String::new());
+                                                        target.set(Some(SkillTarget {
+                                                            unit_idx,
+                                                            record_id,
+                                                            list_idx,
+                                                            entry_idx: None,
+                                                            current_id: 0,
+                                                        }));
+                                                    },
+                                                )
+                                            },
+                                        ))
                                         .child(ui_badge(count.to_string(), BadgeVariant::Default)),
                                 )
                                 .child(view().flex_col().gap(px(2.0)).children(
@@ -234,6 +320,7 @@ pub fn render_unit_skills(
                                                 restore_focus,
                                                 list_idx,
                                                 entry_idx,
+                                                true,
                                                 entry,
                                                 edit_label.clone(),
                                             )
@@ -247,7 +334,20 @@ pub fn render_unit_skills(
             .into_element()
     };
 
-    card_panel(title_text, Some(subtitle), body)
+    view()
+        .flex_col()
+        .w_full()
+        .child(card_panel(title_text, Some(subtitle), body))
+        .child(render_skill_picker_modal(
+            state,
+            status_text,
+            is_dirty,
+            record_id,
+            target,
+            query,
+            restore_focus,
+            unit_idx,
+        ))
 }
 
 /// One skill entry row: its localized name, stored id, and its inline editor.
@@ -263,6 +363,7 @@ fn render_skill_row(
     restore_focus: Signal<Option<SkillFocusTarget>>,
     list_idx: usize,
     entry_idx: usize,
+    can_modify: bool,
     entry: SkillEntryDisplay,
     edit_label: String,
 ) -> impl IntoElement {
@@ -282,11 +383,32 @@ fn render_skill_row(
             unit_idx,
             record_id,
             list_idx,
-            entry_idx,
+            entry_idx: Some(entry_idx),
             current_id,
         });
     let file_id = state.with(|s| s.current_file_id);
     let edit_ref = element_ref();
+    // The picker is a modal now, so closing it does not reflow the row; focus the Change button
+    // as soon as the restore request arrives instead of waiting for a layout pass.
+    effect(move || {
+        if focus_target_matches(
+            restore_focus.get(),
+            file_id,
+            unit_idx,
+            record_id,
+            list_idx,
+            Some(entry_idx),
+        ) {
+            restore_focus.set(None);
+            // Deferred by a frame: the modal's teardown restores its own focus after this effect,
+            // so focusing synchronously would be overwritten.
+            let edit_ref = edit_ref;
+            spawn(async move {
+                timer(Duration::from_millis(0)).await;
+                edit_ref.focus();
+            });
+        }
+    });
     view()
         .flex_col()
         .w_full()
@@ -298,7 +420,7 @@ fn render_skill_row(
                 unit_idx,
                 record_id,
                 list_idx,
-                entry_idx,
+                Some(entry_idx),
             ) {
                 restore_focus.set(None);
                 edit_ref.focus();
@@ -321,8 +443,8 @@ fn render_skill_row(
                     ), // The stored id stays internal: an unresolved row already renders the
                        // localized id placeholder, and a second hex line is redundant noise.
                 )
-                .child(
-                    ui_button(
+                .child({
+                    let change_button = ui_button(
                         if is_editing {
                             state.with(|s| s.t("action.cancel"))
                         } else {
@@ -344,33 +466,53 @@ fn render_skill_row(
                                     unit_idx,
                                     record_id,
                                     list_idx,
-                                    entry_idx,
+                                    entry_idx: Some(entry_idx),
                                     current_id,
                                 }));
                             }
                         },
                     )
-                    .element_ref(&edit_ref),
-                ),
+                    .element_ref(&edit_ref);
+                    if can_modify {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(
+                                ui_button(
+                                    "✕",
+                                    ButtonVariant::DangerGhost,
+                                    ButtonSize::Sm,
+                                    move || {
+                                        let Some(record_id) = record_id else { return };
+                                        let outcome = state.with(|s| {
+                                            s.remove_unit_skill(record_id, list_idx, entry_idx)
+                                        });
+                                        is_dirty.set(state.with(|s| s.is_dirty()));
+                                        status_text.set(Some(match outcome {
+                                        Ok(()) => {
+                                            (state.with(|s| s.t("units.skills_updated")), false)
+                                        }
+                                        Err(error) => {
+                                            tracing::warn!(%error, "failed to remove skill entry");
+                                            (state.with(|s| s.t("units.skills_edit_failed")), true)
+                                        }
+                                    }));
+                                        target.set(None);
+                                    },
+                                )
+                                .accessibility_label({
+                                    let label = state.with(|s| s.t("units.skills_delete"));
+                                    move || Some(label.clone().into())
+                                }),
+                            )
+                            .child(change_button)
+                            .into_element()
+                    } else {
+                        change_button.into_element()
+                    }
+                }),
         )
-        .child(when(
-            move || is_editing,
-            move || {
-                render_inline_picker(
-                    state,
-                    status_text,
-                    is_dirty,
-                    record_id,
-                    target,
-                    query,
-                    restore_focus,
-                    unit_idx,
-                    list_idx,
-                    entry_idx,
-                    current_id,
-                )
-            },
-        ))
 }
 
 /// Applies one picked skill id to the targeted entry and closes the picker.
@@ -384,11 +526,16 @@ fn apply_skill_choice(
     restore_focus: Signal<Option<SkillFocusTarget>>,
     unit_idx: usize,
     list_idx: usize,
-    entry_idx: usize,
+    entry_idx: Option<usize>,
     skill_id: u32,
 ) {
     let Some(record_id) = record_id else { return };
-    let outcome = state.with(|s| s.set_unit_skill(record_id, list_idx, entry_idx, skill_id));
+    let outcome = match entry_idx {
+        Some(entry_idx) => {
+            state.with(|s| s.set_unit_skill(record_id, list_idx, entry_idx, skill_id))
+        }
+        None => state.with(|s| s.add_unit_skill(record_id, list_idx, skill_id)),
+    };
     is_dirty.set(state.with(|s| s.is_dirty()));
     status_text.set(Some(match outcome {
         Ok(()) => (state.with(|s| s.t("units.skills_updated")), false),
@@ -403,7 +550,7 @@ fn apply_skill_choice(
         unit_idx,
         Some(record_id),
         list_idx,
-        entry_idx,
+        entry_idx.unwrap_or(usize::MAX),
     )));
     target.set(None);
 }
@@ -411,7 +558,8 @@ fn apply_skill_choice(
 /// One result row: pointer target plus arrow-key highlight, never an individual Tab stop.
 fn picker_row(
     index: usize,
-    label: String,
+    name: String,
+    id_text: Option<String>,
     highlighted: bool,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
@@ -420,11 +568,19 @@ fn picker_row(
     } else {
         colors::TEXT_SECONDARY
     };
+    let label = match &id_text {
+        Some(id) => format!("{name} {id}"),
+        None => name.clone(),
+    };
     view()
         .w_full()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
         .focusable(false)
         .role(AccessibilityRole::Button)
-        .label(label.clone())
+        .label(label)
         .test_id(&format!("skill-option-{index}"))
         // `selected` tracks the arrow-key highlight, the item Return will apply. The equipped
         // marker stays in the row label (✓ …), so both states are distinguishable.
@@ -450,14 +606,132 @@ fn picker_row(
         .active(|style| style.bg(colors::BG_BTN_SECONDARY_ACTIVE))
         .on_press(move |_: &()| on_press())
         .child(
-            text(label)
+            text(name)
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(text_color),
         )
+        .child(match id_text {
+            Some(id) => text(id)
+                .flex_none()
+                .text_xs()
+                .font_family("monospace")
+                .text_color(colors::TEXT_MUTED)
+                .into_element(),
+            None => view().into_element(),
+        })
 }
 
-/// The inline editor under one entry: a search field and the matching skill choices.
+/// Modal skill search used by both `Change…` and the learned-list `Add…` action.
+#[allow(clippy::too_many_arguments)]
+fn render_skill_picker_modal(
+    state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    record_id: Option<OpaqueRecordId>,
+    target: Signal<Option<SkillTarget>>,
+    query: Signal<String>,
+    restore_focus: Signal<Option<SkillFocusTarget>>,
+    unit_idx: usize,
+) -> impl IntoElement {
+    let title = state.with(|s| s.t("units.skills_picker_title"));
+    let cancel = state.with(|s| s.t("action.cancel"));
+    when(
+        move || target.get().is_some(),
+        move || {
+            let title = title.clone();
+            let cancel = cancel.clone();
+            // Closing returns focus to the row whose button opened the modal.
+            let close: std::rc::Rc<dyn Fn()> = std::rc::Rc::new({
+                let target = target;
+                let query = query;
+                let restore = restore_focus;
+                let state = state;
+                move || {
+                    if let Some(picked) = target.get() {
+                        let file_id = state.with(|s| s.current_file_id);
+                        restore.set(Some((
+                            file_id,
+                            unit_idx,
+                            picked.record_id,
+                            picked.list_idx,
+                            picked.entry_idx.unwrap_or(usize::MAX),
+                        )));
+                    }
+                    target.set(None);
+                    query.set(String::new());
+                }
+            });
+            let escape_close = close.clone();
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: When::Always,
+                    pass_through: false,
+                    ..KeyOptions::default()
+                },
+                move |_| escape_close(),
+            );
+            let dialog_close = close.clone();
+            form_dialog(title.clone(), move || dialog_close()).child(
+                view()
+                    .flex_col()
+                    .w(relative(0.9))
+                    .max_w(px(560.0))
+                    .max_h(relative(0.85))
+                    .p(px(16.0))
+                    .gap(px(10.0))
+                    .bg(colors::BG_CARD)
+                    .rounded_lg()
+                    .border(px(1.0))
+                    .border_color(colors::BORDER_DEFAULT)
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                text(title.clone())
+                                    .text_base()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(colors::TEXT_HEADING),
+                            )
+                            .child(ui_button(
+                                cancel.clone(),
+                                ButtonVariant::Ghost,
+                                ButtonSize::Sm,
+                                {
+                                    let close = close.clone();
+                                    move || close()
+                                },
+                            )),
+                    )
+                    .child({
+                        let picked = target.get();
+                        let (list_idx, entry_idx, current_id) = picked
+                            .map_or((0, None, 0), |t| (t.list_idx, t.entry_idx, t.current_id));
+                        render_inline_picker(
+                            state,
+                            status_text,
+                            is_dirty,
+                            record_id,
+                            target,
+                            query,
+                            restore_focus,
+                            unit_idx,
+                            list_idx,
+                            entry_idx,
+                            current_id,
+                        )
+                    }),
+            )
+        },
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_inline_picker(
     state: Stored<AppState>,
@@ -469,14 +743,13 @@ fn render_inline_picker(
     restore_focus: Signal<Option<SkillFocusTarget>>,
     unit_idx: usize,
     list_idx: usize,
-    entry_idx: usize,
+    entry_idx: Option<usize>,
     current_id: u32,
 ) -> impl IntoElement {
-    let (placeholder, empty_text, empty_blank, limit_text) = state.with(|s| {
+    let (placeholder, empty_text, limit_text) = state.with(|s| {
         (
             s.t("units.skills_picker_search"),
             s.t("units.skills_picker_empty"),
-            s.t("units.skills_picker_empty_blank"),
             s.t("units.skills_picker_limit"),
         )
     });
@@ -579,7 +852,13 @@ fn render_inline_picker(
                     return;
                 }
                 let file_id = state.with(|s| s.current_file_id);
-                restore_focus.set(Some((file_id, unit_idx, record_id, list_idx, entry_idx)));
+                restore_focus.set(Some((
+                    file_id,
+                    unit_idx,
+                    record_id,
+                    list_idx,
+                    entry_idx.unwrap_or(usize::MAX),
+                )));
                 close_target.set(None);
                 close_query.set(String::new());
             },
@@ -648,11 +927,7 @@ fn render_inline_picker(
             let highlighted = highlight.get().filter(|index| *index < shown);
 
             if entries.is_empty() {
-                let note = if raw.is_empty() {
-                    empty_blank.clone()
-                } else {
-                    empty_text.clone()
-                };
+                let note = empty_text.clone();
                 return view()
                     .flex_col()
                     .w_full()
@@ -666,27 +941,33 @@ fn render_inline_picker(
                         let is_current = skill_id == current_id;
                         let unresolved = is_unresolved_skill_name(&raw_name);
                         let display = display_skill_name(&display);
-                        // An unresolved placeholder already carries the id; do not repeat it.
-                        let label = match (unresolved, is_current) {
-                            (true, true) => format!("✓ {display}"),
-                            (true, false) => display,
-                            (false, true) => format!("✓ {display} · 0x{skill_id:08X}"),
-                            (false, false) => format!("{display} · 0x{skill_id:08X}"),
+                        let name = if is_current {
+                            format!("✓ {display}")
+                        } else {
+                            display
                         };
-                        picker_row(index, label, highlighted == Some(index), move || {
-                            apply_skill_choice(
-                                state,
-                                status_text,
-                                is_dirty,
-                                record_id,
-                                target,
-                                restore_focus,
-                                unit_idx,
-                                list_idx,
-                                entry_idx,
-                                skill_id,
-                            )
-                        })
+                        // An unresolved placeholder already carries the id; do not repeat it.
+                        let id_text = (!unresolved).then(|| format!("0x{skill_id:08X}"));
+                        picker_row(
+                            index,
+                            name,
+                            id_text,
+                            highlighted == Some(index),
+                            move || {
+                                apply_skill_choice(
+                                    state,
+                                    status_text,
+                                    is_dirty,
+                                    record_id,
+                                    target,
+                                    restore_focus,
+                                    unit_idx,
+                                    list_idx,
+                                    entry_idx,
+                                    skill_id,
+                                )
+                            },
+                        )
                     },
                 ),
             );
@@ -716,6 +997,7 @@ fn render_inline_picker(
     view()
         .flex_col()
         .w_full()
+        .min_w(px(0.0))
         .gap(px(4.0))
         .p(px(6.0))
         .rounded_md()
@@ -723,7 +1005,7 @@ fn render_inline_picker(
         .border(px(1.0))
         .border_color(colors::BORDER_DEFAULT)
         .element_ref(&picker_ref)
-        .child(search_input_box_auto_focus(placeholder, query))
+        .child(search_input_box_auto_focus_fluid(placeholder, query))
         .child(results)
 }
 
@@ -744,7 +1026,7 @@ mod tests {
             2,
             record(3),
             4,
-            5
+            Some(5)
         ));
         assert!(!focus_target_matches(
             pending,
@@ -752,7 +1034,7 @@ mod tests {
             2,
             record(3),
             4,
-            5
+            Some(5)
         ));
         assert!(!focus_target_matches(
             pending,
@@ -760,7 +1042,7 @@ mod tests {
             7,
             record(3),
             4,
-            5
+            Some(5)
         ));
         assert!(!focus_target_matches(
             pending,
@@ -768,7 +1050,7 @@ mod tests {
             2,
             record(9),
             4,
-            5
+            Some(5)
         ));
         assert!(!focus_target_matches(
             pending,
@@ -776,7 +1058,7 @@ mod tests {
             2,
             record(3),
             8,
-            5
+            Some(5)
         ));
         assert!(!focus_target_matches(
             pending,
@@ -784,7 +1066,23 @@ mod tests {
             2,
             record(3),
             4,
-            9
+            Some(9)
         ));
+    }
+    #[test]
+    fn raw_sid_tags_become_readable_skill_names() {
+        assert_eq!(clean_skill_name("SID_剣術ＬＶ１"), "剣術LV1");
+        assert_eq!(clean_skill_name("MJID_弓術ＬＶ２"), "弓術LV2");
+        assert_eq!(clean_skill_name("Battle Blow"), "Battle Blow");
+        assert_eq!(display_skill_name("SID_剣術ＬＶ１"), "剣術LV1");
+    }
+
+    #[test]
+    fn unresolved_names_are_only_placeholders_or_blank() {
+        assert!(is_unresolved_skill_name(""));
+        assert!(is_unresolved_skill_name("Skill 0x82DDB101"));
+        assert!(is_unresolved_skill_name("技能 0x82DDB101"));
+        assert!(!is_unresolved_skill_name("SID_剣術ＬＶ１"));
+        assert!(!is_unresolved_skill_name("Battle Blow"));
     }
 }

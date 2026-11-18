@@ -57,6 +57,9 @@ class Options:
     xdotool_path: Path | None = None
     tesseract_path: Path | None = None
     import_path: Path | None = None
+    screencapture_path: Path | None = None
+    swiftc_path: Path | None = None
+    powershell_path: Path | None = None
     tesseract_data: Path | None = None
     native_library_path: Path | None = None
 

@@ -1,8 +1,6 @@
 //! Workspace session coordination, intent dispatch, and scoped discard reconstruction.
 
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use uuid::Uuid;
 
 use crate::app::workspace::changes::{DiscardPreview, DiscardScope, PendingChangeSet};
 use crate::app::workspace::coverage::VersionCoverage;
@@ -12,23 +10,7 @@ use crate::app::workspace::identity::{
     DocumentGeneration, FileId, FolderGeneration, PathKey, SessionId, WorkspaceId,
 };
 use crate::error::{Result, SaveError};
-use crate::infra::workspace_reader::{BaselineToken, CapturedWorkspace};
-
-/// Composite freeze token capturing the coordinated boundary between UI drafts and core session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CompositeFreezeToken {
-    pub save_attempt_id: Uuid,
-    pub freeze_id: Uuid,
-    pub session_id: SessionId,
-    pub folder_generation: FolderGeneration,
-    pub core_revision: u64,
-    pub baseline_manifest_hash: [u8; 32],
-    pub coverage_policy_hash: [u8; 32],
-    pub draft_set_revision: u64,
-    pub input_watermark: u64,
-    pub apply_watermark: u64,
-    pub settled_generations: Vec<(String, u64)>,
-}
+use crate::infra::workspace_reader::CapturedWorkspace;
 
 /// Active workspace session managing documents, edit intents, and pending changes.
 pub struct WorkspaceSession {
@@ -204,58 +186,5 @@ impl WorkspaceSession {
         }
         self.session_revision += 1;
         Ok(self.compute_pending_changes())
-    }
-
-    /// Generate baseline token for save transaction validation.
-    pub fn baseline_token(&self) -> BaselineToken {
-        let mut file_manifests = Vec::new();
-        for doc in &self.documents {
-            file_manifests.push((
-                doc.entry.path_key.clone(),
-                doc.entry.file_id,
-                doc.entry.content_sha256,
-                doc.entry.byte_len,
-            ));
-        }
-
-        BaselineToken {
-            workspace_id: self.workspace_id,
-            session_id: self.session_id,
-            folder_generation: self.folder_generation,
-            coverage_policy_id: self.coverage.policy_id.clone(),
-            coverage_policy_hash: self.coverage.policy_hash,
-            manifest_hash: self.baseline_manifest_hash,
-            file_manifests,
-        }
-    }
-
-    /// Try to produce a composite freeze token locking UI drafts and core session.
-    pub fn try_freeze(
-        &self,
-        save_attempt_id: Uuid,
-        draft_set_revision: u64,
-        input_watermark: u64,
-        apply_watermark: u64,
-        settled_generations: Vec<(String, u64)>,
-        baseline_manifest_hash: [u8; 32],
-    ) -> CompositeFreezeToken {
-        let manifest_hash = if baseline_manifest_hash == [0u8; 32] {
-            self.baseline_manifest_hash
-        } else {
-            baseline_manifest_hash
-        };
-        CompositeFreezeToken {
-            save_attempt_id,
-            freeze_id: Uuid::new_v4(),
-            session_id: self.session_id,
-            folder_generation: self.folder_generation,
-            core_revision: self.session_revision,
-            baseline_manifest_hash: manifest_hash,
-            coverage_policy_hash: self.coverage.policy_hash,
-            draft_set_revision,
-            input_watermark,
-            apply_watermark,
-            settled_generations,
-        }
     }
 }

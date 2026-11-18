@@ -2,38 +2,30 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::num::ParseIntError;
 use std::path::{Component, Path, PathBuf};
-use uuid::Uuid;
 
 use crate::error::SaveError;
+use crate::infra::hash::fnv1_64;
+use crate::infra::id::next_id;
 
-/// Namespace UUID used for deterministic WorkspaceId generation (UUID v5).
-pub const WORKSPACE_NAMESPACE: Uuid = Uuid::from_u128(0x7f3a8b2c_4e5d_6a1f_9b8c_3d2e1f0a4b5c);
-
-/// Persistent workspace UUID identifying a specific save folder.
+/// Persistent 64-bit identity for a save folder.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct WorkspaceId(pub Uuid);
+pub struct WorkspaceId(pub u64);
 
 impl WorkspaceId {
     pub fn new() -> Self {
-        Self(Uuid::new_v4())
-    }
-
-    pub fn from_uuid(uuid: Uuid) -> Self {
-        Self(uuid)
+        Self(next_id())
     }
 
     /// Derives a deterministic WorkspaceId from canonical folder path.
     pub fn from_folder_path(path: &Path) -> Self {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        Self(Uuid::new_v5(
-            &WORKSPACE_NAMESPACE,
-            canonical.as_os_str().as_encoded_bytes(),
-        ))
+        Self(fnv1_64(canonical.as_os_str().as_encoded_bytes()))
     }
 
-    pub fn parse(s: &str) -> Result<Self, uuid::Error> {
-        Ok(Self(Uuid::parse_str(s)?))
+    pub fn parse(s: &str) -> Result<Self, ParseIntError> {
+        Ok(Self(s.parse()?))
     }
 }
 
@@ -57,11 +49,11 @@ impl fmt::Display for WorkspaceId {
 
 /// Ephemeral session UUID generated each time a folder is opened.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct SessionId(pub Uuid);
+pub struct SessionId(pub u64);
 
 impl SessionId {
     pub fn new() -> Self {
-        Self(Uuid::new_v4())
+        Self(next_id())
     }
 }
 

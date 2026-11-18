@@ -25,9 +25,10 @@ three adapters: a desktop app, a command-line tool, and a RomFS asset extractor.
 - **Batch and search**: multi-slot synchronization of currencies, settings, convoy, and
   units; Nucleo fuzzy search across units, items, and ~50,098 catalogued flags.
 - **Workspace history**: dynamic managed-file capture excluding root `Global` content,
-  scoped discard, pure-Rust redb version catalog with SHA-256 content addressing, journaled
-  saves and recovery, and clean native export packages. Saves replace files individually;
-  complete interaction and failure-path acceptance is still in progress.
+  scoped discard, a pure-Rust redb version catalog with SHA-256 content addressing,
+  marker-based save rollback with one-time `.bak` backups, and clean native export
+  packages. Saves replace files individually; complete interaction and failure-path
+  acceptance is still in progress.
 - **Localization**: runtime-discovered `locales/` packs with lazy per-language loading;
   add a YAML or JSON pack and restart without recompiling, and keep entity catalogs
   partitioned by language.

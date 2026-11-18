@@ -375,12 +375,6 @@ pub fn render_unit_overview(
                                     "unit.max_hp",
                                 )),
                             ))
-                        })
-                        .when(mh == 0, |col| {
-                            col.child(ui_badge(
-                                move || state.with(|s| s.t("units.health_cap_unavailable")),
-                                BadgeVariant::Warning,
-                            ))
                         }),
                 ),
         )

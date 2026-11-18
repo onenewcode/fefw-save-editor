@@ -27,8 +27,9 @@ pub use filter_pills::category_filter_bar;
 pub use format::format_integer;
 pub use icons::*;
 pub use input::{
-    search_input_box, search_input_box_auto_focus, search_input_box_with_change, text_area,
-    text_input, text_input_with_edit,
+    search_input_box, search_input_box_auto_focus, search_input_box_auto_focus_fluid,
+    search_input_box_fluid, search_input_box_with_change, text_area, text_input,
+    text_input_with_edit,
 };
 pub use list_item::ui_selectable_row;
 pub use number_input::{

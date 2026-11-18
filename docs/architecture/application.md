@@ -50,8 +50,8 @@ The application layer (`fefw-core::app`) orchestrates domain mutations and queri
 | `search.rs` | `SearchEngine` (nucleo-matcher) |
 | `batch.rs` | `BatchPropagator` (multi-slot sync) |
 | `workspace/mod.rs` | Workspace module declarations and re-exports |
-| `workspace/identity.rs` | Workspace identity types (`WorkspaceId` with deterministic UUID v5 folder derivation, `SessionId`, `FolderGeneration`, `DocumentGeneration`, `ScanGeneration`, `FileId`, `OpaqueRecordId`, `FieldId`, lossless `PathKey`) |
-| `workspace/coverage.rs` | Coverage policy `managed-files-v1`, exact root `Global` exclusion rule, `ExcludedObservation`, `VersionCoverage` |
+| `workspace/identity.rs` | Workspace identity types (`WorkspaceId` derived from the canonical folder path with FNV-1 64, `SessionId`, `FolderGeneration`, `DocumentGeneration`, `ScanGeneration`, `FileId`, `OpaqueRecordId`, `FieldId`, lossless `PathKey`) |
+| `workspace/coverage.rs` | Coverage policy `managed-files-v2`, exact root `Global` exclusion rule, `ExcludedObservation`, `VersionCoverage` |
 | `workspace/document.rs` | `DocumentBuffer`, `DocumentEntry`, `DocumentRevision`, baseline/current `RecordIndex`, allocation watermark, support hash context, unchanged-container preservation and saved-baseline acceptance |
 | `workspace/editing.rs` | Strongly-typed `EditIntent`, atomic execution, and `EditResult` |
 | `workspace/fields.rs` | Stable document and unit-record numeric targets, range limits, packed level/EXP, HP and convoy-quantity merging, validated candidate preparation and atomic publication |

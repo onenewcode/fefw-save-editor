@@ -1,50 +1,80 @@
-//! History storage repository: redb catalog and content-addressed immutable objects.
+//! Version history: a two-table redb catalog and content-addressed immutable objects.
 
-pub mod annotation;
-pub mod catalog;
 pub mod objects;
 pub mod version;
 
-use std::fs::{File, OpenOptions};
+use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
-use uuid::Uuid;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::app::workspace::coverage::{CoveragePolicy, ExcludedObservation};
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+
 use crate::app::workspace::identity::{PathKey, WorkspaceId};
-use crate::error::Result;
-use crate::infra::history::annotation::AnnotationResult;
-use crate::infra::history::catalog::HistoryCatalog;
+use crate::error::{Result, SaveError};
 use crate::infra::history::objects::ObjectStore;
 use crate::infra::history::version::{
-    RestorePathResult, VersionComparison, VersionId, VersionRecord, VersionSourceKind,
+    FileDiffStatus, VersionComparison, VersionComparisonEntry, VersionFileEntry, VersionId,
+    VersionRecord, VersionSourceKind,
 };
-use crate::infra::workspace_reader::CapturedFile;
+use crate::infra::workspace_reader::{CapturedFile, compute_canonical_manifest_hash};
 
-/// Complete history repository managing version metadata and immutable content objects.
+/// Current on-disk schema. Any other value rebuilds an empty database.
+const SCHEMA: u64 = 1;
+/// New database file name; the old `catalog.redb` engine is never read.
+const DB_FILE: &str = "history.redb";
+const LEGACY_DB_FILE: &str = "catalog.redb";
+const TABLE_META: TableDefinition<&str, u64> = TableDefinition::new("meta");
+const TABLE_VERSIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("versions");
+const META_SCHEMA: &str = "schema";
+const META_NEXT_DISPLAY_NUMBER: &str = "next_display_number";
+
+/// Version history repository for one workspace.
 pub struct HistoryRepository {
     workspace_id: WorkspaceId,
     history_dir: PathBuf,
-    catalog: HistoryCatalog,
+    db: Arc<Database>,
     objects: ObjectStore,
 }
 
+/// Process-wide registry so several repositories can share one workspace database handle.
+/// redb takes an exclusive file lock per open handle, so a second open of the same file must
+/// reuse the first handle instead of creating a competing one.
+static DB_REGISTRY: Mutex<Option<HashMap<PathBuf, Weak<Database>>>> = Mutex::new(None);
+
 impl HistoryRepository {
-    /// Open or initialize a history repository for a workspace.
+    /// Opens (or rebuilds) the history database for a workspace.
+    ///
+    /// A missing or mismatched schema marker rebuilds an empty database: this project keeps
+    /// no compatibility path for older history layouts.
     pub fn open(history_dir: impl AsRef<Path>, workspace_id: WorkspaceId) -> Result<Self> {
         let root = history_dir.as_ref().to_path_buf();
-        std::fs::create_dir_all(&root)?;
-        let _writer = acquire_history_write_lock(&root)?;
+        fs::create_dir_all(&root)?;
+        // The previous engine's database is never read; drop it so a workspace only has one.
+        let _ = fs::remove_file(root.join(LEGACY_DB_FILE));
 
-        let db_path = root.join("catalog.redb");
-        let mut catalog = HistoryCatalog::open(&db_path)?;
-        catalog.register_workspace(workspace_id, &format!("Workspace {}", workspace_id))?;
+        let db_path = canonical_db_path(&root.join(DB_FILE));
+        let db = open_shared(&db_path)?;
+        match read_meta(&db, META_SCHEMA)? {
+            Some(SCHEMA) => {}
+            Some(_) => {
+                drop(db);
+                let db = rebuild(&db_path)?;
+                return Self::from_database(root, workspace_id, db);
+            }
+            None => ensure_schema(&db)?,
+        }
 
+        Self::from_database(root, workspace_id, db)
+    }
+
+    fn from_database(root: PathBuf, workspace_id: WorkspaceId, db: Arc<Database>) -> Result<Self> {
         let objects = ObjectStore::new(&root)?;
-
         Ok(Self {
             workspace_id,
             history_dir: root,
-            catalog,
+            db,
             objects,
         })
     }
@@ -57,188 +87,300 @@ impl HistoryRepository {
         &self.history_dir
     }
 
-    /// Publish the initial baseline version atomically.
-    pub fn publish_initial_baseline(
-        &mut self,
-        tx_id: Uuid,
-        files: &[CapturedFile],
-        excluded: &[ExcludedObservation],
-        policy: &CoveragePolicy,
-    ) -> Result<VersionRecord> {
-        let _writer = acquire_history_write_lock(&self.history_dir)?;
-        // 1. Store all file contents into immutable object store
-        for f in files {
-            self.objects.store_object(&f.bytes)?;
-        }
-
-        // 2. Publish in redb catalog
-        self.catalog
-            .publish_initial_baseline(self.workspace_id, tx_id, files, excluded, policy)
+    /// Publishes the first version of a workspace.
+    pub fn publish_initial_baseline(&mut self, files: &[CapturedFile]) -> Result<VersionRecord> {
+        self.publish(VersionSourceKind::InitialBaseline, files, None)
     }
 
-    /// Publish a regular save, external observation, or restore version.
-    #[allow(clippy::too_many_arguments)]
+    /// Publishes a save or restore version.
     pub fn publish_version(
         &mut self,
-        tx_id: Uuid,
-        plan_hash: [u8; 32],
         source_kind: VersionSourceKind,
         files: &[CapturedFile],
-        excluded: &[ExcludedObservation],
-        policy: &CoveragePolicy,
         restore_source_id: Option<VersionId>,
     ) -> Result<VersionRecord> {
-        let _writer = acquire_history_write_lock(&self.history_dir)?;
-        // 1. Store new or changed file contents into immutable object store
-        for f in files {
-            self.objects.store_object(&f.bytes)?;
+        self.publish(source_kind, files, restore_source_id)
+    }
+
+    fn publish(
+        &mut self,
+        source_kind: VersionSourceKind,
+        files: &[CapturedFile],
+        restore_source_id: Option<VersionId>,
+    ) -> Result<VersionRecord> {
+        for file in files {
+            self.objects.store_object(&file.bytes)?;
         }
 
-        // 2. Publish in redb catalog
-        self.catalog.publish_version(
-            self.workspace_id,
-            tx_id,
-            plan_hash,
+        let manifest_hash = compute_canonical_manifest_hash(files);
+        let created_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or(0);
+
+        let write = self.db.begin_write().map_err(db_err)?;
+        let (display_number, previous_version_id) = {
+            let meta = write.open_table(TABLE_META).map_err(db_err)?;
+            let next = meta
+                .get(META_NEXT_DISPLAY_NUMBER)
+                .map_err(db_err)?
+                .map(|value| value.value())
+                .unwrap_or(1);
+            drop(meta);
+
+            let versions = write.open_table(TABLE_VERSIONS).map_err(db_err)?;
+            let mut latest: Option<(u32, VersionId)> = None;
+            for entry in versions.iter().map_err(db_err)? {
+                let (_, value) = entry.map_err(db_err)?;
+                let record: VersionRecord =
+                    serde_json::from_slice(value.value()).map_err(json_err)?;
+                if latest.is_none_or(|(number, _)| record.display_number > number) {
+                    latest = Some((record.display_number, record.version_id));
+                }
+            }
+            (next, latest.map(|(_, id)| id))
+        };
+
+        let record = VersionRecord {
+            version_id: VersionId::new(),
+            workspace_id: self.workspace_id,
+            display_number: display_number as u32,
             source_kind,
-            files,
-            excluded,
-            policy,
-            restore_source_id,
-        )
+            created_at,
+            manifest_hash,
+            previous_version_id,
+            restore_source_version_id: restore_source_id,
+            files: files.iter().map(VersionFileEntry::from).collect(),
+        };
+
+        {
+            let mut versions = write.open_table(TABLE_VERSIONS).map_err(db_err)?;
+            let key = record.version_id.to_string();
+            let value = serde_json::to_vec(&record).map_err(json_err)?;
+            versions
+                .insert(key.as_str(), value.as_slice())
+                .map_err(db_err)?;
+            drop(versions);
+
+            let mut meta = write.open_table(TABLE_META).map_err(db_err)?;
+            meta.insert(META_NEXT_DISPLAY_NUMBER, display_number + 1)
+                .map_err(db_err)?;
+        }
+        write.commit().map_err(db_err)?;
+
+        Ok(record)
     }
 
-    /// List all versions in this workspace.
-    pub fn list_versions(&self, include_trash: bool) -> Result<Vec<VersionRecord>> {
-        self.catalog.list_versions(self.workspace_id, include_trash)
+    /// Lists every version ordered by display number.
+    pub fn list_versions(&self) -> Result<Vec<VersionRecord>> {
+        let read = self.db.begin_read().map_err(db_err)?;
+        let versions = match read.open_table(TABLE_VERSIONS) {
+            Ok(versions) => versions,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(error) => return Err(db_err(error)),
+        };
+        let mut records: Vec<VersionRecord> = Vec::new();
+        for entry in versions.iter().map_err(db_err)? {
+            let (_, value) = entry.map_err(db_err)?;
+            records.push(serde_json::from_slice(value.value()).map_err(json_err)?);
+        }
+        records.sort_by_key(|record: &VersionRecord| std::cmp::Reverse(record.display_number));
+        Ok(records)
     }
 
-    /// Retrieve a single version record.
+    /// Retrieves a single version record.
     pub fn get_version(&self, version_id: VersionId) -> Result<Option<VersionRecord>> {
-        self.catalog.get_version(version_id)
+        let read = self.db.begin_read().map_err(db_err)?;
+        let versions = match read.open_table(TABLE_VERSIONS) {
+            Ok(versions) => versions,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(error) => return Err(db_err(error)),
+        };
+        let key = version_id.to_string();
+        Ok(match versions.get(key.as_str()).map_err(db_err)? {
+            Some(value) => Some(serde_json::from_slice(value.value()).map_err(json_err)?),
+            None => None,
+        })
     }
 
-    /// Check whether a tx_id has a committed operation in the redb catalog.
-    pub fn get_committed_operation(&self, tx_id: Uuid) -> Result<Option<([u8; 32], VersionId)>> {
-        self.catalog.get_committed_operation(tx_id)
-    }
-
-    /// Compare two versions. Both versions must belong to this workspace!
+    /// Compares two versions of this workspace by their recorded file entries.
     pub fn compare_versions(
         &self,
         left_id: VersionId,
         right_id: VersionId,
     ) -> Result<VersionComparison> {
-        self.catalog.compare_versions(left_id, right_id)
+        let left_version = self
+            .get_version(left_id)?
+            .ok_or_else(|| SaveError::Corrupted(format!("Version {} not found", left_id)))?;
+        let right_version = self
+            .get_version(right_id)?
+            .ok_or_else(|| SaveError::Corrupted(format!("Version {} not found", right_id)))?;
+
+        let mut paths: Vec<PathKey> = left_version
+            .files
+            .iter()
+            .chain(right_version.files.iter())
+            .map(|file| file.path_key.clone())
+            .collect();
+        paths.sort();
+        paths.dedup();
+
+        let mut entries = Vec::with_capacity(paths.len());
+        for path_key in paths {
+            let left = left_version.file(&path_key);
+            let right = right_version.file(&path_key);
+            let status = match (left, right) {
+                (Some(a), Some(b)) if a.content_sha256 == b.content_sha256 => {
+                    FileDiffStatus::Unchanged
+                }
+                (Some(_), Some(_)) => FileDiffStatus::Modified,
+                (None, Some(_)) => FileDiffStatus::Added,
+                (Some(_), None) => FileDiffStatus::Removed,
+                (None, None) => continue,
+            };
+            entries.push(VersionComparisonEntry {
+                path_key: path_key.clone(),
+                display_path: path_key.display_path(),
+                status,
+                left_sha256: left.map(|file| file.content_sha256),
+                right_sha256: right.map(|file| file.content_sha256),
+                left_len: left.map(|file| file.byte_len),
+                right_len: right.map(|file| file.byte_len),
+            });
+        }
+
+        Ok(VersionComparison {
+            left_version,
+            right_version,
+            entries,
+        })
     }
 
-    /// Query restore source for given paths in a version.
-    pub fn query_restore_source(
-        &self,
-        version_id: VersionId,
-        paths: &[PathKey],
-    ) -> Result<Vec<RestorePathResult>> {
-        self.catalog.query_restore_source(version_id, paths)
-    }
-
-    /// Read file content bytes from object store.
+    /// Reads file content bytes from the object store.
     pub fn read_file_bytes(&self, content_sha256: &[u8; 32]) -> Result<Vec<u8>> {
         self.objects.read_object(content_sha256)
     }
 
-    /// Store raw file bytes into immutable object store.
+    /// Stores raw file bytes into the object store.
     pub fn store_object(&mut self, bytes: &[u8]) -> Result<([u8; 32], u64)> {
-        let _writer = acquire_history_write_lock(&self.history_dir)?;
         self.objects.store_object(bytes)
     }
 
-    /// Retrieve canonical manifest entries for a manifest hash.
-    pub fn get_manifest_entries(
-        &self,
-        manifest_hash: &[u8; 32],
-    ) -> Result<Vec<crate::infra::workspace_reader::CanonicalManifestEntry>> {
-        self.catalog.get_manifest_entries(manifest_hash)
-    }
-
-    /// Update an annotation note on a version.
-    pub fn update_annotation(
-        &mut self,
-        version_id: VersionId,
-        op_id: &str,
-        expected_revision: u32,
-        new_note: &str,
-    ) -> Result<AnnotationResult> {
-        self.catalog.update_annotation(
-            self.workspace_id,
-            version_id,
-            op_id,
-            expected_revision,
-            new_note,
-        )
-    }
-
-    /// Move versions to trash.
-    pub fn move_to_trash(&mut self, version_ids: &[VersionId]) -> Result<()> {
-        self.catalog.move_to_trash(self.workspace_id, version_ids)
-    }
-
-    /// Restore versions from trash.
-    pub fn restore_from_trash(&mut self, version_ids: &[VersionId]) -> Result<()> {
-        self.catalog
-            .restore_from_trash(self.workspace_id, version_ids)
-    }
-
-    /// Purge versions permanently.
-    pub fn purge_versions(&mut self, purge_set: &[VersionId]) -> Result<()> {
-        self.catalog.purge_versions(self.workspace_id, purge_set)
-    }
-
-    /// Perform physical garbage collection on items in gc_queue.
-    pub fn run_gc(&mut self) -> Result<usize> {
-        let _writer = acquire_history_write_lock(&self.history_dir)?;
-        let items = self.catalog.get_gc_queue_items()?;
-        let mut count = 0;
-        for (sha256, token) in items {
-            if self
-                .catalog
-                .collect_gc_item(&self.objects, &sha256, &token)?
-            {
-                count += 1;
+    /// Deletes versions and collects the objects they no longer reference.
+    pub fn delete_versions(&mut self, version_ids: &[VersionId]) -> Result<usize> {
+        let write = self.db.begin_write().map_err(db_err)?;
+        {
+            let mut versions = write.open_table(TABLE_VERSIONS).map_err(db_err)?;
+            for version_id in version_ids {
+                let key = version_id.to_string();
+                versions.remove(key.as_str()).map_err(db_err)?;
             }
         }
-        Ok(count)
+        write.commit().map_err(db_err)?;
+        self.run_gc()
     }
 
-    pub fn add_task_pin(
-        &mut self,
-        task_id: &str,
-        version_id: Option<VersionId>,
-        manifest_hash: Option<[u8; 32]>,
-        content_sha256: Option<[u8; 32]>,
-    ) -> Result<()> {
-        let _writer = acquire_history_write_lock(&self.history_dir)?;
-        self.catalog
-            .add_task_pin(task_id, version_id, manifest_hash, content_sha256)
-    }
+    /// Deletes objects that no remaining version references.
+    pub fn run_gc(&mut self) -> Result<usize> {
+        let mut referenced = std::collections::HashSet::new();
+        for record in self.list_versions()? {
+            for file in record.files {
+                referenced.insert(file.content_sha256);
+            }
+        }
 
-    pub fn clear_task_pins(&mut self) -> Result<()> {
-        let _writer = acquire_history_write_lock(&self.history_dir)?;
-        self.catalog.clear_task_pins()
-    }
-
-    pub fn annotation_counts(&self) -> Result<(i64, i64, i64)> {
-        self.catalog.annotation_counts(self.workspace_id)
+        let mut removed = 0;
+        for hash in self.objects.list_objects()? {
+            if !referenced.contains(&hash) {
+                self.objects.delete_object(&hash)?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
     }
 }
 
-/// Keep object publication and physical collection mutually exclusive across repositories.
-/// The owned file releases the operating-system lock on every return path.
-fn acquire_history_write_lock(history_dir: &Path) -> Result<File> {
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(history_dir.join(".history-write.lock"))?;
-    lock.lock()?;
-    Ok(lock)
+impl From<&CapturedFile> for VersionFileEntry {
+    fn from(file: &CapturedFile) -> Self {
+        Self {
+            path_key: file.path_key.clone(),
+            display_path: file.display_path.clone(),
+            content_sha256: file.content_sha256,
+            byte_len: file.byte_len,
+        }
+    }
+}
+
+fn canonical_db_path(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(parent) => parent
+            .canonicalize()
+            .unwrap_or_else(|_| parent.to_path_buf())
+            .join(path.file_name().unwrap_or_default()),
+        None => path.to_path_buf(),
+    }
+}
+
+fn open_shared(path: &Path) -> Result<Arc<Database>> {
+    let mut registry = DB_REGISTRY
+        .lock()
+        .map_err(|_| SaveError::Corrupted("history registry lock poisoned".to_string()))?;
+    let map = registry.get_or_insert_with(HashMap::new);
+    if let Some(db) = map.get(path).and_then(Weak::upgrade) {
+        return Ok(db);
+    }
+    let db = Arc::new(Database::create(path).map_err(db_err)?);
+    map.insert(path.to_path_buf(), Arc::downgrade(&db));
+    Ok(db)
+}
+
+fn rebuild(path: &Path) -> Result<Arc<Database>> {
+    {
+        let mut registry = DB_REGISTRY
+            .lock()
+            .map_err(|_| SaveError::Corrupted("history registry lock poisoned".to_string()))?;
+        if let Some(map) = registry.as_mut() {
+            map.remove(path);
+        }
+    }
+    let _ = fs::remove_file(path);
+    let db = open_shared(path)?;
+    ensure_schema(&db)?;
+    Ok(db)
+}
+
+fn ensure_schema(db: &Database) -> Result<()> {
+    let write = db.begin_write().map_err(db_err)?;
+    {
+        let mut meta = write.open_table(TABLE_META).map_err(db_err)?;
+        if meta.get(META_SCHEMA).map_err(db_err)?.is_none() {
+            meta.insert(META_SCHEMA, SCHEMA).map_err(db_err)?;
+        }
+        if meta
+            .get(META_NEXT_DISPLAY_NUMBER)
+            .map_err(db_err)?
+            .is_none()
+        {
+            meta.insert(META_NEXT_DISPLAY_NUMBER, 1).map_err(db_err)?;
+        }
+    }
+    write.commit().map_err(db_err)?;
+    Ok(())
+}
+
+fn read_meta(db: &Database, key: &str) -> Result<Option<u64>> {
+    let read = db.begin_read().map_err(db_err)?;
+    match read.open_table(TABLE_META) {
+        Ok(meta) => Ok(meta.get(key).map_err(db_err)?.map(|value| value.value())),
+        Err(redb::TableError::TableDoesNotExist(_)) => Ok(None),
+        Err(error) => Err(db_err(error)),
+    }
+}
+
+fn db_err(error: impl std::fmt::Display) -> SaveError {
+    SaveError::Corrupted(format!("history database error: {error}"))
+}
+
+fn json_err(error: impl std::fmt::Display) -> SaveError {
+    SaveError::Corrupted(format!("history record encoding error: {error}"))
 }

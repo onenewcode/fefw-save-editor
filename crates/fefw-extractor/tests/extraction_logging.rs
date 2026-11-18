@@ -38,8 +38,6 @@ fn test_extraction_logs_skipped_and_failed_fields() {
         .arg(&out)
         .arg("--lang")
         .arg("en")
-        .arg("--format")
-        .arg("yaml")
         .env("RUST_LOG", "fefw_extractor=info")
         .env("NO_COLOR", "1")
         .output()
@@ -66,7 +64,7 @@ fn test_extraction_logs_skipped_and_failed_fields() {
             "missing {expected} in extraction logs:\n{log}"
         );
     }
-    assert!(out.join("en").join("items.yml").exists());
+    assert!(out.join("en").join("catalog.rkyv").exists());
     assert!(!log.contains("missing_localized_names"));
 
     fs::remove_dir_all(root).expect("clean up test RomFS");
@@ -108,8 +106,6 @@ fn test_native_item_table_sets_item_kind() {
         .arg(&out)
         .arg("--lang")
         .arg("en")
-        .arg("--format")
-        .arg("yaml")
         .env("RUST_LOG", "fefw_extractor=info")
         .env("NO_COLOR", "1")
         .output()
@@ -121,10 +117,21 @@ fn test_native_item_table_sets_item_kind() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(output.status.success(), "extractor failed:\n{log}");
-    let yaml = fs::read_to_string(out.join("en").join("items.yml")).expect("read items.yml");
-    assert!(
-        yaml.contains("kind: Sword"),
-        "native item kind missing from export:\n{yaml}"
+    let bytes = fs::read(out.join("en").join("catalog.rkyv")).expect("read catalog.rkyv");
+    let archived = rkyv::access::<
+        fefw_assets::catalog::ArchivedLanguageCatalogArchive,
+        rkyv::rancor::Error,
+    >(&bytes)
+    .expect("catalog.rkyv must be a valid language archive");
+    let item = archived
+        .items
+        .iter()
+        .find(|entry| entry.name.as_str() == "IID_IRON_SWORD")
+        .expect("IID_IRON_SWORD must be exported as an item");
+    assert_eq!(
+        item.kind.as_str(),
+        "Sword",
+        "native item kind missing from the exported archive"
     );
 
     fs::remove_dir_all(root).expect("clean up test RomFS");
@@ -157,8 +164,6 @@ fn test_fatal_language_filter_failure_exits_nonzero() {
         .arg(&out)
         .arg("--lang")
         .arg("de")
-        .arg("--format")
-        .arg("yaml")
         .env("RUST_LOG", "fefw_extractor=info")
         .env("NO_COLOR", "1")
         .output()
@@ -216,8 +221,6 @@ fn test_reserved_common_language_does_not_write_common_data() {
         .arg(&out)
         .arg("--lang")
         .arg("common")
-        .arg("--format")
-        .arg("yaml")
         .env("RUST_LOG", "fefw_extractor=info")
         .env("NO_COLOR", "1")
         .output()

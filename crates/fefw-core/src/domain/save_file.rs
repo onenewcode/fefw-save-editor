@@ -11,7 +11,7 @@ use super::convoy::ConvoyAggregate;
 use super::economy::{EconomyAggregate, GameSettings};
 use super::flag_registry::FlagRegistryAggregate;
 use super::support_matrix::SupportMatrixAggregate;
-use super::unit::UnitAggregate;
+use super::unit::{CarriedItem, UnitAggregate};
 use crate::error::{Result, SaveError};
 use crate::infra::ast::{BlockTable, SaveTree};
 use crate::infra::container::SaveContainer;
@@ -784,6 +784,122 @@ impl SaveFile {
         self.update_payload_with_tree(new_payload, result.tree)
     }
 
+    /// Replaces the carried-items section of a unit, resizing it in place.
+    ///
+    /// Items are concatenated tagged records (0x41 / 0x61); the body is padded with zero bytes
+    /// to a 4-byte boundary because the splice engine moves whole 4-byte words. The parser skips
+    /// padding bytes, and the result is re-parsed and compared before success.
+    pub fn write_carried_items(&mut self, unit_idx: usize, items: &[CarriedItem]) -> Result<()> {
+        let unit = self.unit_at(unit_idx)?;
+        let (body_start, body_end) = unit.item_section_range.ok_or_else(|| {
+            SaveError::Corrupted("unit record has no carried-items section".to_string())
+        })?;
+        let mut body = Vec::new();
+        for item in items {
+            body.extend_from_slice(&item.serialize());
+        }
+        while !body.len().is_multiple_of(4) {
+            body.push(0);
+        }
+        let owner = self
+            .tree
+            .node_at(body_start.saturating_sub(4))
+            .or_else(|| self.tree.node_at(unit.start))
+            .ok_or_else(|| SaveError::Corrupted("item section is not an AST node".to_string()))?;
+        let result = splice_with_tree(
+            &self.tree,
+            &self.container.payload,
+            owner,
+            body_start,
+            body_end - body_start,
+            &body,
+        )?;
+        self.update_payload_with_tree(result.payload, result.tree)?;
+        let reparsed = self.unit_at(unit_idx)?;
+        if reparsed.items != items {
+            return Err(SaveError::Corrupted(
+                "carried items did not read back after the resize".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Replaces one unit skill list with a new set of entries, resizing the section in place.
+    ///
+    /// The section body is `[0x00, count: u16, 0x00, (tag, id: u32) * count]` padded to a
+    /// 4-byte boundary. Existing entries keep their tag byte (0x41/0x43) by id; new entries use
+    /// the id tag. The splice engine relocates every pointer after the section, so the record
+    /// end and following sections stay valid. The result is re-parsed and compared before the
+    /// caller sees success.
+    pub fn write_skill_list(
+        &mut self,
+        unit_idx: usize,
+        list_idx: usize,
+        entries: &[u32],
+    ) -> Result<()> {
+        let unit = self.unit_at(unit_idx)?;
+        let (body_start, body_end, offsets) = unit
+            .skill_list_ranges
+            .get(list_idx)
+            .cloned()
+            .ok_or_else(|| {
+                SaveError::Corrupted(format!(
+                    "skill list {list_idx} is outside this record's {} lists",
+                    unit.skill_list_ranges.len()
+                ))
+            })?;
+        let current_ids = unit.skill_lists.get(list_idx).cloned().unwrap_or_default();
+        let mut tags: std::collections::HashMap<u32, u8> = std::collections::HashMap::new();
+        for (id, offset) in current_ids.iter().zip(offsets.iter()) {
+            if let Some(tag) = self.container.payload.get(*offset).copied()
+                && (tag == 0x43 || tag == 0x41)
+            {
+                tags.entry(*id).or_insert(tag);
+            }
+        }
+
+        let count = u16::try_from(entries.len())
+            .map_err(|_| SaveError::Corrupted("skill list exceeds u16 entries".to_string()))?;
+        let mut body = Vec::with_capacity(4 + entries.len() * 5);
+        body.push(0);
+        let mut count_bytes = [0u8; 2];
+        write_u16_le(&mut count_bytes, count);
+        body.extend_from_slice(&count_bytes);
+        body.push(0);
+        for id in entries {
+            body.push(tags.get(id).copied().unwrap_or(0x43));
+            body.extend_from_slice(&id.to_le_bytes());
+        }
+        while body.len() % 4 != 0 {
+            body.push(0);
+        }
+
+        // The section node owns the list body: splicing its content keeps the section object
+        // itself alive while its entries and the record length change.
+        let owner = self
+            .tree
+            .node_at(body_start.saturating_sub(4))
+            .or_else(|| self.tree.node_at(unit.start))
+            .ok_or_else(|| SaveError::Corrupted("skill section is not an AST node".to_string()))?;
+        let result = splice_with_tree(
+            &self.tree,
+            &self.container.payload,
+            owner,
+            body_start,
+            body_end - body_start,
+            &body,
+        )?;
+        self.update_payload_with_tree(result.payload, result.tree)?;
+
+        let reparsed = self.unit_at(unit_idx)?;
+        if reparsed.skill_lists.get(list_idx).map(Vec::as_slice) != Some(entries) {
+            return Err(SaveError::Corrupted(format!(
+                "skill list {list_idx} did not read back after the resize"
+            )));
+        }
+        Ok(())
+    }
+
     /// Deletes a character unit from the save, checking that no external references point to it.
     pub fn remove_unit(&mut self, unit_idx: usize) -> Result<()> {
         let pool_start = self
@@ -1138,6 +1254,63 @@ mod tests {
         );
 
         SaveFile::from_payload(payload).expect("rich synthetic payload")
+    }
+
+    #[test]
+    fn test_write_carried_items_resizes_and_keeps_following_sections() {
+        let mut save = rich_unit_save();
+        let before = save.unit_at(0).expect("unit");
+        assert_eq!(before.items.len(), 1);
+        let mut items = before.items.clone();
+        items.push(CarriedItem::normal(0x5002));
+
+        save.write_carried_items(0, &items)
+            .expect("append carried item");
+        let grown = save.unit_at(0).expect("unit after append");
+        assert_eq!(grown.items, items);
+        assert_eq!(
+            grown.skill_lists[0],
+            vec![0x7001],
+            "skill sections must survive the item resize"
+        );
+
+        save.write_carried_items(0, &items[..1])
+            .expect("remove carried item");
+        let shrunk = save.unit_at(0).expect("unit after removal");
+        assert_eq!(shrunk.items.len(), 1);
+        assert_eq!(shrunk.skill_lists[1], vec![0x7002]);
+    }
+
+    #[test]
+    fn test_write_skill_list_resizes_and_keeps_following_sections() {
+        let mut save = rich_unit_save();
+        let before = save.unit_at(0).expect("unit");
+        assert_eq!(before.skill_lists[0], vec![0x7001]);
+        assert_eq!(before.skill_lists[1], vec![0x7002]);
+
+        save.write_skill_list(0, 0, &[0x7001, 0x7101, 0x7201])
+            .expect("append skills");
+        let grown = save.unit_at(0).expect("unit after append");
+        assert_eq!(grown.skill_lists[0], vec![0x7001, 0x7101, 0x7201]);
+        assert_eq!(
+            grown.skill_lists[1],
+            vec![0x7002],
+            "a later section must survive the resize"
+        );
+
+        save.write_skill_list(0, 0, &[0x7001])
+            .expect("remove skills");
+        let shrunk = save.unit_at(0).expect("unit after removal");
+        assert_eq!(shrunk.skill_lists[0], vec![0x7001]);
+        assert_eq!(shrunk.skill_lists[1], vec![0x7002]);
+
+        // The payload must still be a valid save after both resizes.
+        let reparsed =
+            SaveFile::from_payload(save.container.payload.clone()).expect("payload still parses");
+        assert_eq!(
+            reparsed.unit_at(0).expect("unit").skill_lists[0],
+            vec![0x7001]
+        );
     }
 
     #[test]

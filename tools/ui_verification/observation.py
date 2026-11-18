@@ -30,12 +30,8 @@ from .scenario_regions import evaluate_regions_and_edges
 
 
 def load_oracle(directory: Path):
-    try:
-        from probe.visual_oracle import VisualOracle
-    except ImportError as error:
-        raise NotVerified(
-            f"visual verification dependency is unavailable: {error}"
-        ) from error
+    from .visual_oracle import VisualOracle
+
     return VisualOracle(directory)
 
 

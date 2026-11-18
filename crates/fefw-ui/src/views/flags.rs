@@ -467,16 +467,21 @@ mod tests {
     use fefw_assets::FlagCategory;
 
     #[test]
-    fn english_flag_display_rejects_cjk_game_text() {
+    fn flag_display_keeps_the_only_available_name_and_falls_back_only_when_empty() {
         let mut state = AppState::new();
         state.current_language = "en-US".to_string();
+        // The catalog carries one source string per flag; a hex placeholder would hide it.
         assert_eq!(
             state.flag_display_name(0x8244_B3EA, "機能開放_市場", "機能開放_市場"),
-            "Flag 0x8244B3EA"
+            "機能開放_市場"
         );
         assert_eq!(
             state.flag_display_name(0x8244_B3EA, "Market unlocked", ""),
             "Market unlocked"
+        );
+        assert_eq!(
+            state.flag_display_name(0x8244_B3EA, "", ""),
+            "Flag 0x8244B3EA"
         );
     }
 
@@ -491,7 +496,7 @@ mod tests {
         state.current_language = "zh-CN".to_string();
         assert_eq!(
             state.flag_display_name(0x8244_B3EA, "機能開放_アイテム", ""),
-            "Flag 0x8244B3EA"
+            "機能開放_アイテム"
         );
         assert_eq!(
             state.flag_display_name(0x8244_B3EA, "功能开放_市场", ""),

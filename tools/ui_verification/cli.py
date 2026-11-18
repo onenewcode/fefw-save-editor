@@ -48,6 +48,21 @@ def run_cli(
         help="explicit ImageMagick import executable; defaults to PATH lookup",
     )
     parser.add_argument(
+        "--screencapture-path",
+        type=Path,
+        help="explicit macOS screencapture executable; defaults to PATH lookup",
+    )
+    parser.add_argument(
+        "--swiftc-path",
+        type=Path,
+        help="explicit Swift compiler used to build the macOS probe; defaults to PATH lookup",
+    )
+    parser.add_argument(
+        "--powershell-path",
+        type=Path,
+        help="explicit Windows PowerShell executable; defaults to PATH lookup",
+    )
+    parser.add_argument(
         "--tesseract-path",
         type=Path,
         help="explicit Tesseract executable; defaults to PATH lookup",

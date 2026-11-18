@@ -51,7 +51,7 @@ pub fn history_compare_pane(
                 if let (Some(repo), Some(right_id)) =
                     (&s.history_repo, s.history_view.compare_version_id)
                 {
-                    let versions = repo.list_versions(false).unwrap_or_default();
+                    let versions = repo.list_versions().unwrap_or_default();
                     if versions.len() < 2 {
                         return (None, Some(s.t("history.compare_need_two")));
                     }

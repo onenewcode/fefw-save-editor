@@ -185,7 +185,6 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
             "role:button[Files]",
             "role:button[Changes]",
             "role:button[History]",
-            "role:button[Recovery]",
             "role:button[Settings]",
         ] {
             assert!(
@@ -207,16 +206,18 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
         // The support order control shares the rank-filter row; its pills must stay above the
         // table, inside the window, non-overlapping and pressable at every width.
         headless.press("role:button[Support Matrix]")?;
-        headless.wait_for("Derived Rank")?;
+        headless.wait_for("Partner")?;
         assert_visible_text_fits(&headless, width, height);
         {
             let nodes = headless.screen().layout_nodes();
             let header_y = nodes
                 .iter()
                 .find(|node| {
-                    node.text
-                        .as_ref()
-                        .is_some_and(|text| text.text.visible_text().trim() == "Derived Rank")
+                    node.text.as_ref().is_some_and(|text| {
+                        let visible = text.text.visible_text();
+                        let value = visible.trim();
+                        value == "Derived Rank" || value == "Rank"
+                    })
                 })
                 .map(|node| node.bounds.origin.y.0)
                 .ok_or_else(|| format!("no support table header at {width}x{height}"))?;
@@ -269,10 +270,9 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
             let titles: Vec<nsh_testing::LayoutNode> = nodes
                 .iter()
                 .filter(|node| {
-                    node.text.as_ref().is_some_and(|text| {
-                        text.text.visible_text().trim().starts_with('#')
-                            && text.text.visible_text().contains(" & ")
-                    })
+                    node.text
+                        .as_ref()
+                        .is_some_and(|text| text.text.visible_text().trim().starts_with('#'))
                 })
                 .cloned()
                 .collect();
@@ -528,8 +528,6 @@ struct LocaleCase {
     changes_title: &'static str,
     history_nav: &'static str,
     history_title: &'static str,
-    recovery_nav: &'static str,
-    recovery_title: &'static str,
     settings_nav: &'static str,
     settings_title: &'static str,
     about: &'static str,
@@ -557,8 +555,6 @@ const LOCALE_CASES: &[LocaleCase] = &[
         changes_title: "Pending Changes",
         history_nav: "History",
         history_title: "Version History Catalog",
-        recovery_nav: "Recovery",
-        recovery_title: "Crash Recovery",
         settings_nav: "Settings",
         settings_title: "Settings",
         about: "About FEFW Studio",
@@ -584,8 +580,6 @@ const LOCALE_CASES: &[LocaleCase] = &[
         changes_title: "待保存变更",
         history_nav: "版本历史",
         history_title: "版本历史目录",
-        recovery_nav: "恢复",
-        recovery_title: "崩溃恢复",
         settings_nav: "设置",
         settings_title: "偏好设置",
         about: "关于 FEFW 存档工坊",
@@ -611,8 +605,6 @@ const LOCALE_CASES: &[LocaleCase] = &[
         changes_title: "未保存の変更",
         history_nav: "バージョン履歴",
         history_title: "バージョン履歴",
-        recovery_nav: "復元",
-        recovery_title: "クラッシュ復元",
         settings_nav: "設定",
         settings_title: "環境設定",
         about: "FEFW スタジオについて",
@@ -663,6 +655,79 @@ fn press_named(
 }
 
 #[test]
+fn roster_header_and_filter_row_stay_inside_the_roster_card() -> Result<(), String> {
+    for (width, height) in [(1280.0, 840.0), (800.0, 600.0)] {
+        let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+        let mut headless = start_headless_at(width, height);
+        headless.wait_for("Character Roster")?;
+        headless.wait_for("role:button[Select]")?;
+        let nodes = headless.screen().layout_nodes();
+        let panel = text_common_ancestor(&nodes, &["Character Roster", "Select"])
+            .map(|(panel, _)| panel)
+            .ok_or_else(|| format!("no roster card at {width}x{height}"))?;
+        let left = panel.bounds.origin.x.0;
+        let right = left + panel.bounds.size.width.0;
+        for node in descendants(&nodes, panel.id) {
+            if node.hidden || node.bounds.size.width.0 == 0.0 {
+                continue;
+            }
+            let node_left = node.bounds.origin.x.0;
+            let node_right = node_left + node.bounds.size.width.0;
+            assert!(
+                node_left >= left - 0.5 && node_right <= right + 0.5,
+                "roster card content leaves the card at {width}x{height}: \
+                 {node_left:.1}..{node_right:.1} outside {left:.1}..{right:.1}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn mastery_rows_keep_the_name_rank_stepper_and_max_on_one_line() -> Result<(), String> {
+    for (width, height) in [(1280.0, 840.0), (800.0, 600.0)] {
+        let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+        let mut headless = start_headless_at(width, height);
+        headless.wait_for("Skill & Weapon Proficiencies")?;
+        let nodes = headless.screen().layout_nodes();
+        let label = text_node(&nodes, "Sword")
+            .ok_or_else(|| format!("no mastery label at {width}x{height}"))?;
+        let center = |node: &nsh_testing::LayoutNode| {
+            node.bounds.origin.y.0 + node.bounds.size.height.0 / 2.0
+        };
+        let label_center = center(label);
+        let nearest = |matches: &dyn Fn(&nsh_testing::LayoutNode) -> bool| {
+            nodes
+                .iter()
+                .filter(|node| matches(node))
+                .min_by(|first, second| {
+                    (center(first) - label_center)
+                        .abs()
+                        .partial_cmp(&(center(second) - label_center).abs())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+        };
+        let max_button = nearest(&|node| {
+            node.text
+                .as_ref()
+                .is_some_and(|text| text.text.visible_text().trim() == "MAX")
+        })
+        .ok_or_else(|| format!("no MAX control at {width}x{height}"))?;
+        let field = nearest(&|node| node.kind == nsh_core::ViewKind::Input)
+            .ok_or_else(|| format!("no mastery value field at {width}x{height}"))?;
+        for (what, node) in [("MAX", max_button), ("value field", field)] {
+            assert!(
+                (center(node) - label_center).abs() <= 8.0,
+                "the {what} must sit on the mastery name's line at {width}x{height}: \
+                 label center {label_center:.1}, {what} center {:.1}",
+                center(node)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn rendered_locale_text_matches_the_selected_language_across_all_views() -> Result<(), String> {
     for case in LOCALE_CASES {
         let _app = IsolatedApp::new(case.locale, "dark", WorkspaceMode::AutoLoad);
@@ -679,7 +744,6 @@ fn rendered_locale_text_matches_the_selected_language_across_all_views() -> Resu
             (case.files_nav, case.files_title),
             (case.changes_nav, case.changes_title),
             (case.history_nav, case.history_title),
-            (case.recovery_nav, case.recovery_title),
         ] {
             press_named(&mut headless, nav, 1000.0, 720.0)?;
             headless.wait_for(title)?;
@@ -850,7 +914,7 @@ fn roster_multi_select_chrome_and_batch_dialog_fit_supported_windows() -> Result
             .find(|node| node.test_id.as_deref() == Some("roster-row-0"))
             .map(|node| node.bounds.origin.y.0)
             .ok_or_else(|| format!("no roster row before selecting at {width}x{height}"))?;
-        headless.press("role:button[Select Multiple]")?;
+        headless.press("role:button[Select]")?;
         headless.wait_for("role:button[Done]")?;
         headless
             .press("role:button >> text:/#02/ >> nth=0")
@@ -858,65 +922,6 @@ fn roster_multi_select_chrome_and_batch_dialog_fit_supported_windows() -> Result
         headless.wait_for("text:/1 selected/")?;
         headless.wait_for("role:button[Batch Edit…]")?;
         assert_visible_text_fits(&headless, width, height);
-        let nodes = headless.screen().layout_nodes();
-        // The sort control shares the search row; its pills must stay inside the roster column,
-        // above the first row, side by side, and both must remain pressable at every width.
-        let row = nodes
-            .iter()
-            .find(|node| node.test_id.as_deref() == Some("roster-row-0"))
-            .map(|node| node.bounds)
-            .ok_or_else(|| format!("no roster row after selecting at {width}x{height}"))?;
-        let sort_text = |label: &str| -> Result<(f32, f32, f32, f32), String> {
-            let node = nodes
-                .iter()
-                .filter(|node| node.text.is_some())
-                .filter(|node| {
-                    node.bounds.origin.x.0 >= row.origin.x.0 - 0.5
-                        && node.bounds.origin.x.0 + node.bounds.size.width.0
-                            <= row.origin.x.0 + row.size.width.0 + 0.5
-                        && node.bounds.origin.y.0 < row.origin.y.0
-                })
-                .find(|node| {
-                    node.text
-                        .as_ref()
-                        .is_some_and(|text| text.text.visible_text().trim() == label)
-                })
-                .ok_or_else(|| {
-                    format!("no {label} sort pill inside the roster at {width}x{height}")
-                })?;
-            let b = node.bounds;
-            Ok((
-                b.origin.x.0,
-                b.origin.y.0,
-                b.origin.x.0 + b.size.width.0,
-                b.origin.y.0 + b.size.height.0,
-            ))
-        };
-        let roster_sort = sort_text("Roster")?;
-        let name_sort = sort_text("Name")?;
-        for (label, bounds) in [("Roster", roster_sort), ("Name", name_sort)] {
-            assert!(
-                bounds.3 <= row.origin.y.0 + 0.5,
-                "{label} sort pill must stay above the first roster row at {width}x{height}"
-            );
-        }
-        assert!(
-            roster_sort.2 <= name_sort.0 + 0.5,
-            "the sort pills must not overlap each other at {width}x{height}: Roster {roster_sort:?}, Name {name_sort:?}"
-        );
-        headless
-            .press("role:radio[Name]")
-            .map_err(|error| format!("pressing Name sort at {width}x{height}: {error}"))?;
-        headless.wait_for("role:radio[Name]")?;
-        assert!(
-            headless.screen().selected("role:radio[Name]")?,
-            "the Name sort pill must be pressable at {width}x{height}"
-        );
-        headless.press("role:radio[Roster]")?;
-        assert!(
-            headless.screen().selected("role:radio[Roster]")?,
-            "the Roster sort pill must be pressable at {width}x{height}"
-        );
         // The title-row toggle must stay inside the roster column, not just the window.
         let nodes = headless.screen().layout_nodes();
         let row = nodes
@@ -1020,7 +1025,7 @@ fn roster_multi_select_chrome_and_batch_dialog_fit_supported_windows() -> Result
             "role:dialog[Batch Edit Levels]",
             std::time::Duration::from_secs(3),
         )?;
-        headless.type_text("label:Filter name or class…", "Leda")?;
+        headless.type_text("label:Search character name", "Leda")?;
         headless.wait_for("Current character is not in the filtered results.")?;
         headless.wait_for("role:button[Clear filter]")?;
         let notice_nodes = headless.screen().layout_nodes();
@@ -1128,7 +1133,7 @@ fn dialog_surfaces_fit_supported_windows() -> Result<(), String> {
         )?;
         check_dialog_fits(
             &mut headless,
-            "role:button[Open Game Folder…]",
+            "role:button[Open Folder]",
             width,
             height,
             "directory",
@@ -1141,25 +1146,8 @@ fn dialog_surfaces_fit_supported_windows() -> Result<(), String> {
             "delete unit",
         )?;
 
-        headless.press("role:button[Support Matrix]")?;
-        headless.wait_for("role:button[View status]")?;
-        check_dialog_fits(
-            &mut headless,
-            "role:button[View status] >> nth=0",
-            width,
-            height,
-            "support conversation",
-        )?;
-
         headless.press("role:button[History]")?;
-        headless.wait_for("role:button[Add note…]")?;
-        check_dialog_fits(
-            &mut headless,
-            "role:button[Add note…] >> nth=0",
-            width,
-            height,
-            "history note",
-        )?;
+        headless.wait_for("Version History Catalog")?;
         // The export flow is a history sub-view, not a modal: it must fit like any pane and
         // return to the list through its Cancel action.
         headless.press("role:button[Export…] >> nth=0")?;

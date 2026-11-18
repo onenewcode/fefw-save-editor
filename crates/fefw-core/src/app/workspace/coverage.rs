@@ -1,7 +1,6 @@
 //! Coverage policy and exclusion evidence definitions.
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::app::workspace::identity::PathKey;
 
@@ -28,15 +27,6 @@ impl CoveragePolicy {
             policy_id: MANAGED_FILES_V2_POLICY_ID.to_string(),
             description: MANAGED_FILES_V2_DESCRIPTION.to_string(),
         }
-    }
-
-    /// Compute canonical SHA-256 digest of this policy.
-    pub fn policy_hash(&self) -> [u8; 32] {
-        let mut hasher = Sha256::new();
-        hasher.update(self.policy_id.as_bytes());
-        hasher.update(b":");
-        hasher.update(self.description.as_bytes());
-        hasher.finalize().into()
     }
 
     /// Return the policy reason that excludes a relative path, if any.
@@ -83,7 +73,6 @@ pub struct ExcludedObservation {
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct VersionCoverage {
     pub policy_id: String,
-    pub policy_hash: [u8; 32],
     pub exclusion_rule_description: String,
     pub excluded_observations: Vec<ExcludedObservation>,
     pub managed_file_count: usize,

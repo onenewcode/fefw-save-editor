@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, HashSet};
 use crate::app::commands::{
     Command, MaxAllConvoyCommand, RepairConvoyCommand, ReplaceConvoySlotCommand, SetFlagCommand,
     SetGameSettingsCommand, SetGoldCommand, SetKarmaCommand, SetRenownCommand,
-    SetSupportPairPointsCommand, SetUnitClassCommand, SetUnitHpCommand, SetUnitLevelExpCommand,
-    SetUnitMasteryCommand, SetUnitSkillCommand, SetUnitStatsCommand,
+    SetSupportPairPointsCommand, SetUnitClassCommand, SetUnitHpCommand, SetUnitItemsCommand,
+    SetUnitLevelExpCommand, SetUnitMasteryCommand, SetUnitSkillCommand, SetUnitSkillListCommand,
+    SetUnitStatsCommand,
 };
 use crate::app::workspace::document::{DocumentBuffer, DocumentRevision, RecordIndex};
 use crate::app::workspace::identity::{FieldId, FileId, OpaqueRecordId};
@@ -86,6 +87,39 @@ pub enum EditIntent {
         entry_idx: usize,
         skill_id: u32,
     },
+    /// Append a combat art or passive skill to a unit record's list.
+    AddUnitSkill {
+        file_id: FileId,
+        record_id: OpaqueRecordId,
+        list_idx: usize,
+        skill_id: u32,
+    },
+    /// Remove one entry from a unit record's skill list.
+    RemoveUnitSkill {
+        file_id: FileId,
+        record_id: OpaqueRecordId,
+        list_idx: usize,
+        entry_idx: usize,
+    },
+    /// Append a carried item to a unit record.
+    AddUnitItem {
+        file_id: FileId,
+        record_id: OpaqueRecordId,
+        item_id: u32,
+    },
+    /// Remove one carried item from a unit record.
+    RemoveUnitItem {
+        file_id: FileId,
+        record_id: OpaqueRecordId,
+        entry_idx: usize,
+    },
+    /// Replace one carried item of a unit record.
+    ReplaceUnitItem {
+        file_id: FileId,
+        record_id: OpaqueRecordId,
+        entry_idx: usize,
+        item_id: u32,
+    },
     SetUnitHp {
         file_id: FileId,
         record_id: OpaqueRecordId,
@@ -148,6 +182,11 @@ impl EditIntent {
             EditIntent::SetUnitMastery { file_id, .. } => *file_id,
             EditIntent::SetUnitClass { file_id, .. } => *file_id,
             EditIntent::SetUnitSkill { file_id, .. } => *file_id,
+            EditIntent::AddUnitSkill { file_id, .. } => *file_id,
+            EditIntent::RemoveUnitSkill { file_id, .. } => *file_id,
+            EditIntent::AddUnitItem { file_id, .. } => *file_id,
+            EditIntent::RemoveUnitItem { file_id, .. } => *file_id,
+            EditIntent::ReplaceUnitItem { file_id, .. } => *file_id,
             EditIntent::SetUnitHp { file_id, .. } => *file_id,
             EditIntent::SetConvoySlotQuantities { file_id, .. } => *file_id,
             EditIntent::ReplaceConvoySlot { file_id, .. } => *file_id,
@@ -178,6 +217,21 @@ impl EditIntent {
                 entry_idx,
                 ..
             } => FieldId::new(format!("unit.skill.{list_idx}.{entry_idx}")),
+            EditIntent::AddUnitSkill { list_idx, .. } => {
+                FieldId::new(format!("unit.skill_list.{list_idx}"))
+            }
+            EditIntent::RemoveUnitSkill {
+                list_idx,
+                entry_idx,
+                ..
+            } => FieldId::new(format!("unit.skill.{list_idx}.{entry_idx}")),
+            EditIntent::AddUnitItem { .. } => FieldId::new("unit.item"),
+            EditIntent::RemoveUnitItem { entry_idx, .. } => {
+                FieldId::new(format!("unit.item.{entry_idx}"))
+            }
+            EditIntent::ReplaceUnitItem { entry_idx, .. } => {
+                FieldId::new(format!("unit.item.{entry_idx}"))
+            }
             EditIntent::SetUnitHp { .. } => FieldId::new("unit.hp"),
             EditIntent::SetConvoySlotQuantities { quantities, .. } => {
                 match quantities.keys().next() {
@@ -216,6 +270,11 @@ impl EditIntent {
             EditIntent::SetUnitMastery { record_id, .. } => Some(*record_id),
             EditIntent::SetUnitClass { record_id, .. } => Some(*record_id),
             EditIntent::SetUnitHp { record_id, .. } => Some(*record_id),
+            EditIntent::AddUnitSkill { record_id, .. } => Some(*record_id),
+            EditIntent::RemoveUnitSkill { record_id, .. } => Some(*record_id),
+            EditIntent::AddUnitItem { record_id, .. } => Some(*record_id),
+            EditIntent::RemoveUnitItem { record_id, .. } => Some(*record_id),
+            EditIntent::ReplaceUnitItem { record_id, .. } => Some(*record_id),
             EditIntent::DeleteUnit { record_id, .. } => Some(*record_id),
             _ => None,
         }
@@ -341,6 +400,114 @@ impl EditIntent {
                         )));
                     }
                 }
+            }
+            EditIntent::AddUnitSkill {
+                record_id,
+                list_idx,
+                skill_id,
+                ..
+            } => {
+                let idx = candidate_index.get_idx(*record_id).ok_or_else(|| {
+                    SaveError::Corrupted(format!("Record {} not found in index", record_id))
+                })?;
+                let units = candidate_save.units()?;
+                let current = units
+                    .get(idx)
+                    .and_then(|unit| unit.skill_lists.get(*list_idx))
+                    .cloned()
+                    .ok_or_else(|| {
+                        SaveError::Corrupted(format!(
+                            "skill list {list_idx} does not exist on the target record"
+                        ))
+                    })?;
+                if !current.contains(skill_id) {
+                    let mut entries = current;
+                    entries.push(*skill_id);
+                    SetUnitSkillListCommand::new(idx, *list_idx, entries)
+                        .execute(candidate_save)?;
+                }
+            }
+            EditIntent::RemoveUnitSkill {
+                record_id,
+                list_idx,
+                entry_idx,
+                ..
+            } => {
+                let idx = candidate_index.get_idx(*record_id).ok_or_else(|| {
+                    SaveError::Corrupted(format!("Record {} not found in index", record_id))
+                })?;
+                let units = candidate_save.units()?;
+                let current = units
+                    .get(idx)
+                    .and_then(|unit| unit.skill_lists.get(*list_idx))
+                    .cloned()
+                    .ok_or_else(|| {
+                        SaveError::Corrupted(format!(
+                            "skill list {list_idx} does not exist on the target record"
+                        ))
+                    })?;
+                if *entry_idx >= current.len() {
+                    return Err(SaveError::Corrupted(format!(
+                        "skill entry {entry_idx} of list {list_idx} does not exist on the target record"
+                    )));
+                }
+                let mut entries = current;
+                entries.remove(*entry_idx);
+                SetUnitSkillListCommand::new(idx, *list_idx, entries).execute(candidate_save)?;
+            }
+            EditIntent::AddUnitItem {
+                record_id, item_id, ..
+            } => {
+                let idx = candidate_index.get_idx(*record_id).ok_or_else(|| {
+                    SaveError::Corrupted(format!("Record {} not found in index", record_id))
+                })?;
+                let mut items = candidate_save.unit_at(idx)?.items;
+                if items.len() >= 6 {
+                    return Err(SaveError::Corrupted(
+                        "the carried-items section already holds six entries".to_string(),
+                    ));
+                }
+                if !items.iter().any(|item| item.id == *item_id) {
+                    items.push(crate::domain::unit::CarriedItem::normal(*item_id));
+                    SetUnitItemsCommand::new(idx, items).execute(candidate_save)?;
+                }
+            }
+            EditIntent::ReplaceUnitItem {
+                record_id,
+                entry_idx,
+                item_id,
+                ..
+            } => {
+                let idx = candidate_index.get_idx(*record_id).ok_or_else(|| {
+                    SaveError::Corrupted(format!("Record {} not found in index", record_id))
+                })?;
+                let mut items = candidate_save.unit_at(idx)?.items;
+                let Some(slot) = items.get_mut(*entry_idx) else {
+                    return Err(SaveError::Corrupted(format!(
+                        "carried item {entry_idx} does not exist on the target record"
+                    )));
+                };
+                if slot.id != *item_id {
+                    *slot = crate::domain::unit::CarriedItem::normal(*item_id);
+                    SetUnitItemsCommand::new(idx, items).execute(candidate_save)?;
+                }
+            }
+            EditIntent::RemoveUnitItem {
+                record_id,
+                entry_idx,
+                ..
+            } => {
+                let idx = candidate_index.get_idx(*record_id).ok_or_else(|| {
+                    SaveError::Corrupted(format!("Record {} not found in index", record_id))
+                })?;
+                let mut items = candidate_save.unit_at(idx)?.items;
+                if *entry_idx >= items.len() {
+                    return Err(SaveError::Corrupted(format!(
+                        "carried item {entry_idx} does not exist on the target record"
+                    )));
+                }
+                items.remove(*entry_idx);
+                SetUnitItemsCommand::new(idx, items).execute(candidate_save)?;
             }
             EditIntent::SetUnitClass { record_id, jid, .. } => {
                 let idx = candidate_index.get_idx(*record_id).ok_or_else(|| {

@@ -191,7 +191,6 @@ def _validate_workspace_write(name: str, action: dict) -> None:
         not isinstance(path, str)
         or not re.fullmatch(r"[^/\\\0]+", path)
         or path in {".", "..", "Global"}
-        or path.casefold().endswith(".bak")
     ):
         raise VerificationError(
             f"{name}: write_workspace_file path must be one safe managed filename"

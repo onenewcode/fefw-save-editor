@@ -1,6 +1,6 @@
 //! CQRS Mutation Commands with transactional Memento undo/redo capabilities.
 
-use crate::domain::{ConvoySlot, GameSettings, SaveFile, UnitStats};
+use crate::domain::{CarriedItem, ConvoySlot, GameSettings, SaveFile, UnitStats};
 use crate::error::{Result, SaveError};
 
 /// Common trait for all state-mutating commands.
@@ -288,6 +288,97 @@ impl Command for SetUnitMasteryCommand {
         format!(
             "Set Unit #{} Mastery #{} EXP to {}",
             self.unit_idx, self.entry_idx, self.new_exp
+        )
+    }
+}
+
+/// Command to replace a unit's carried-items section, adding or removing entries.
+#[derive(Debug, Clone)]
+pub struct SetUnitItemsCommand {
+    pub unit_idx: usize,
+    pub items: Vec<CarriedItem>,
+    old_items: Option<Vec<CarriedItem>>,
+}
+
+impl SetUnitItemsCommand {
+    pub fn new(unit_idx: usize, items: Vec<CarriedItem>) -> Self {
+        Self {
+            unit_idx,
+            items,
+            old_items: None,
+        }
+    }
+}
+
+impl Command for SetUnitItemsCommand {
+    fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
+        if self.old_items.is_none() {
+            self.old_items = Some(save.unit_at(self.unit_idx)?.items);
+        }
+        save.write_carried_items(self.unit_idx, &self.items)
+    }
+
+    fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
+        if let Some(old) = self.old_items.clone() {
+            save.write_carried_items(self.unit_idx, &old)?;
+        }
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "Set Unit #{} carried items to {} entries",
+            self.unit_idx,
+            self.items.len()
+        )
+    }
+}
+
+/// Command to replace a unit's whole skill list, adding or removing entries.
+///
+/// Resizing changes the record length, so the command goes through the splice engine and keeps
+/// the previous entries for undo.
+#[derive(Debug, Clone)]
+pub struct SetUnitSkillListCommand {
+    pub unit_idx: usize,
+    pub list_idx: usize,
+    pub entries: Vec<u32>,
+    old_entries: Option<Vec<u32>>,
+}
+
+impl SetUnitSkillListCommand {
+    pub fn new(unit_idx: usize, list_idx: usize, entries: Vec<u32>) -> Self {
+        Self {
+            unit_idx,
+            list_idx,
+            entries,
+            old_entries: None,
+        }
+    }
+}
+
+impl Command for SetUnitSkillListCommand {
+    fn execute(&mut self, save: &mut SaveFile) -> Result<()> {
+        if self.old_entries.is_none() {
+            let unit = save.unit_at(self.unit_idx)?;
+            self.old_entries = unit.skill_lists.get(self.list_idx).cloned();
+        }
+        save.write_skill_list(self.unit_idx, self.list_idx, &self.entries)
+    }
+
+    fn undo(&mut self, save: &mut SaveFile) -> Result<()> {
+        if let Some(old) = self.old_entries.clone() {
+            save.write_skill_list(self.unit_idx, self.list_idx, &old)?;
+        }
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "Set Unit #{} Skill list {} to {} entries",
+            self.unit_idx,
+            self.list_idx,
+            self.entries.len()
         )
     }
 }
@@ -979,7 +1070,6 @@ impl Command for BatchUnlockSupportConversationsCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::SaveFile;
     use crate::infra::endian::{write_u16_le, write_u32_le};
     use crate::infra::hash::fnv1_32;
     use crate::infra::pointer::encode_ptr;

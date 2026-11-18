@@ -74,6 +74,28 @@ def _matching_words(
     return []
 
 
+def _match_quality(
+    visual_line: list[dict],
+    normalized_words: list[str],
+    query: str,
+    match: str,
+    target_words: list[dict],
+) -> int:
+    """Rank a matched line: exact word sequence (0), prefix (1), substring (2)."""
+    start = next(
+        index
+        for index, word in enumerate(visual_line)
+        if word is target_words[0]
+    )
+    end = start + len(target_words)
+    candidate = " ".join(normalized_words[start:end])
+    if candidate == query:
+        return 0
+    if candidate.startswith(query):
+        return 1
+    return 2
+
+
 def locate_text_matches(
     output: str,
     value: str,
@@ -95,6 +117,12 @@ def locate_text_matches(
         )
         if not target_words:
             continue
+        # Prefer the most specific line: an exact target word sequence beats a prefix, which
+        # beats a substring, and a short line beats a long toolbar row that merely mentions the
+        # same word ("Refresh Files" before the "Files" tab).
+        quality = _match_quality(
+            visual_line, normalized_words, query, match, target_words
+        )
         line_left = min(word["left"] for word in visual_line)
         line_top = min(word["top"] for word in visual_line)
         line_right = max(
@@ -118,10 +146,19 @@ def locate_text_matches(
                     line_bottom - line_top,
                 ],
                 "words": visual_line,
+                "quality": quality,
+                "line_words": len(visual_line),
             }
         )
 
-    matches.sort(key=lambda item: (item["bounds"][1], item["bounds"][0]))
+    matches.sort(
+        key=lambda item: (
+            item["quality"],
+            item["line_words"],
+            item["bounds"][1],
+            item["bounds"][0],
+        )
+    )
     if occurrence >= len(matches):
         raise VerificationError(
             f"click_text target {value!r} matched {len(matches)} line(s), "
@@ -134,3 +171,81 @@ def locate_text_matches(
         "match_count": len(matches),
         "chosen": matches[occurrence],
     }
+
+# Complementary layouts: sparse text (11) and page-like blocks (3).
+OCR_PAGE_SEGMENTATION_MODES = ("11", "3")
+
+
+def prepare_image(path: Path) -> Path:
+    """Write a grayscale, contrast-normalized copy for OCR.
+
+    Colored controls (white text on a primary fill) are invisible to Tesseract on the raw
+    capture; autocontrasted grayscale reads them without changing the geometry the TSV
+    coordinates refer to.
+    """
+    from PIL import Image, ImageOps
+
+    target = path.with_name(path.stem + ".ocr.png")
+    try:
+        with Image.open(path) as image:
+            ImageOps.autocontrast(image.convert("L")).save(target)
+    except (OSError, ValueError):
+        return path
+    return target
+
+
+def read_text(invoke, path: Path, language: str) -> str:
+    """Read visible text with complementary sparse and page layouts."""
+    prepared = prepare_image(path)
+    try:
+        return "\n".join(
+            invoke(
+                "tesseract",
+                [str(prepared), "stdout", "-l", language, "--psm", psm],
+            )
+            for psm in OCR_PAGE_SEGMENTATION_MODES
+        )
+    finally:
+        if prepared != path:
+            prepared.unlink(missing_ok=True)
+
+
+def locate_text(
+    invoke,
+    path: Path,
+    language: str,
+    value: str,
+    match: str,
+    occurrence: int,
+) -> dict:
+    """Locate an OCR target in one native screenshot."""
+    from .native_ocr import locate_text_matches
+
+    prepared = prepare_image(path)
+    try:
+        last_error = None
+        for psm in OCR_PAGE_SEGMENTATION_MODES:
+            output = invoke(
+                "tesseract",
+                [
+                    str(prepared),
+                    "stdout",
+                    "-l",
+                    language,
+                    "--psm",
+                    psm,
+                    "tsv",
+                ],
+            )
+            try:
+                location = locate_text_matches(output, value, match, occurrence)
+            except VerificationError as error:
+                last_error = error
+                continue
+            location["psm"] = psm
+            return location
+        assert last_error is not None
+        raise last_error
+    finally:
+        if prepared != path:
+            prepared.unlink(missing_ok=True)

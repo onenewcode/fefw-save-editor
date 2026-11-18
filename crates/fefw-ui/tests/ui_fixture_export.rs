@@ -30,10 +30,9 @@ fn export_manual_review_fixture_when_requested() {
     }
     fs::create_dir_all(destination.join("nested")).expect("create nested directory");
     fs::write(destination.join("nested/Route_Ism"), &save).expect("write nested save");
-    // Root `Global` is excluded from the managed workspace and `Auto.bak` is a protected backup;
-    // both are present so the running app shows the same exclusions the automated suites assert.
+    // Root `Global` is excluded from the managed workspace; it is present so the running app
+    // shows the same exclusion the automated suites assert.
     fs::write(destination.join("Global"), b"excluded root catalog").expect("write root Global");
-    fs::write(destination.join("Auto.bak"), &save).expect("write backup");
 
     println!("exported UI fixture to {}", destination.display());
 }

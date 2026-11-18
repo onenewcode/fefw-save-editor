@@ -1,67 +1,67 @@
-# Cross-Platform Desktop Testing Driver
+# Cross-Platform Desktop Verification Driver
 
-The external desktop testing probe launches the target binary without instrumenting it.
-Its platform adapters have different levels of implementation: Linux/X11 includes native
-capture and input paths, while Windows and macOS still contain placeholder behavior.
+`tools/verify_ui.py` runs on Linux/X11, macOS, and Windows through one driver and three small
+platform adapters. The driver owns everything that does not differ between clients; an adapter
+supplies only window discovery, input, capture, and tool preflight.
 
-## 1. Platform Drivers
+## 1. Architecture
 
-| Platform | Window Discovery | Framebuffer Capture | Synthetic Pointer Input |
-| :--- | :--- | :--- | :--- |
-| **Linux (GTK4/X11)** | `xwininfo -root -tree` title and class matching | ImageMagick `import -window <id>`; failure can produce a synthetic fallback | Pure-Python `python-xlib` (`XTEST`) pointer events |
-| **Windows (Win32/D2D)** | `EnumWindows`-based window enumeration | Fixed-color PIL image; no native capture implementation | Placeholder success messages; no input injection |
-| **macOS (AppKit/Metal)** | Fixed window ID `1` and default 1280 × 840 geometry; no native discovery | Attempts `screencapture` with the fixed ID; synthetic fallback on failure | Placeholder success messages; no input injection |
-| **Mock Simulator** | In-memory synthetic state tracker | PIL dynamic frame renderer | Synthetic event dispatcher |
+```text
+verify_ui.py
+  └── ui_verification.driver.NativeDriver        process lifecycle, actions, OCR, reporting
+        └── adapter (one of three)                platform primitives only
+              adapter_x11.py      xdotool + ImageMagick import
+              adapter_macos.py    compiled Swift probe + screencapture
+              adapter_windows.py  user32/SendInput + PowerShell capture
+```
 
-## 2. Abstraction Interface Contract
+- `driver.py` — `NativeDriver`, `create_driver()`, `platform_backend()`, and the
+  `NativeX11Driver` alias used by regression tests. It launches exactly one child process,
+  resolves a window by PID and title, maps normalized coordinates, runs actions, captures
+  frames, reads text with Tesseract, and cleans up only that child.
+- `adapter_base.py` — `PlatformAdapter`: the primitive contract (find/inspect/resize/activate,
+  pointer/keyboard/text/scroll, capture, preflight) plus shared action semantics and verified
+  pointer movement.
+- `adapter_x11.py` — xdotool for windows and input, `import -window` for capture.
+- `adapter_macos.py` — a compiled Swift probe (`macos_probe.swift`) for CoreGraphics window
+  discovery, accessibility resizing, activation, and CGEvent input; `screencapture -l` for
+  pixels; Retina captures are normalized to the window's point size.
+- `adapter_windows.py` — user32 window enumeration/geometry/activation, `SendInput` for pointer,
+  keys, text, and wheel, PowerShell `CopyFromScreen` for capture.
+- `native_ocr.py` — Tesseract reading, TSV target location, line grouping, and grayscale
+  contrast normalization so white-on-primary button labels are readable.
+- `visual_oracle.py` — per-frame render/geometry/contrast/density heuristics.
 
-Platform adapters expose the `DesktopProbe` methods declared in `tools/probe/base.py`.
-The method names describe operations, not a guarantee that every platform implements
-their native effects:
+Adding or fixing a client means touching one adapter. No driver stack is duplicated per OS.
 
-- `launch(binary_path, args, env)`: Spawns the production binary as a standalone child process.
-- `find_window(title_pattern, timeout_sec)`: Window-discovery entry; actual discovery or placeholder behavior depends on the adapter.
-- `get_window_geometry()`: Returns window bounds (`x`, `y`, `width`, `height`), which may be defaults.
-- `capture_screenshot(output_path)`: Produces an image through the adapter's native or synthetic path.
-- `click_relative(rel_x, rel_y)`: Requests a pointer click at normalized canvas positions ($0.0 \dots 1.0$).
-- `type_text(text)`: Requests text input through the adapter; Windows and macOS currently return placeholder success messages.
+## 2. Requirements per client
 
-The base class has no absolute `click(x, y)` method. A successful method return or an
-image file alone does not establish native interaction. In particular, Windows output
-and macOS's fixed-ID capture cannot establish that the intended application window was
-captured or operated; Linux fallback and mock frames are also synthetic evidence.
+| Client | Window control | Capture | Input | Required tools |
+| --- | --- | --- | --- | --- |
+| Linux/X11 | `xdotool search/getwindowgeometry` | ImageMagick `import -window` | `xdotool` mouse/key/type | `xdotool`, `import`, `tesseract`, `DISPLAY` |
+| macOS | compiled Swift probe (CoreGraphics + Accessibility) | `screencapture -l` | CGEvent through the probe | `swiftc` (Xcode CLT), `screencapture`, `tesseract`, Accessibility permission |
+| Windows | user32 (`EnumWindows`, `SetWindowPos`, `SetForegroundWindow`) | PowerShell `System.Drawing.CopyFromScreen` | `SendInput` / `SetCursorPos` | `powershell`, `tesseract` |
 
-## 3. Strict Linux/X11 verification path
+The backend is chosen from `sys.platform`; an unknown platform reports `not_verified` before
+launch. Preflight records each tool's path, SHA-256, version, and OCR language packs. Missing
+tools or permissions produce exit 2 with the concrete requirement.
 
-`tools/verify_ui.py::NativeX11Driver` is a separate command adapter. It does not use
-`DesktopProbe`, mock drivers, platform placeholders, or synthetic-capture fallback.
-It requires Linux, an X11 `DISPLAY`, `xdotool`, ImageMagick `import`, and Tesseract.
-The active X11 session must support window activation; a headless run also needs a
-window manager, not just Xvfb. Unsupported environments produce `not_verified` and
-exit 2 before application launch.
+## 3. What a checked observation proves
 
-The adapter launches only the supplied binary with the prepared session environment.
-`xdotool search --all` must find exactly one visible window matching both the child PID
-and requested title. Each observation reads the PID, title, and geometry from that
-window; there are no default coordinates or dimensions when discovery fails. Actions
-activate the owned window and confirm its active ID before issuing checked input
-commands. Relative click coordinates still depend on the current layout, so successful
-injection alone cannot prove that the intended control acted.
+Window discovery must return exactly one visible window owned by the launched PID whose title
+contains the requested title. Each action re-reads that window, activates it, and confirms
+activation before input. Pointer moves are verified through the platform's own pointer readback.
+Captures must be new regular images matching the observed window dimensions; the window must keep
+the same identity and dimensions after the observation.
 
-Capture uses a new PNG path and checked `import -window`; missing images, reused paths,
-and dimensions that disagree with the observed window fail. Tesseract reads that same
-capture and every requested scene marker must be present after case and whitespace
-normalization. The window must still have the same identity and dimensions after the
-observation. These checks establish a bounded visible-state observation, not domain
-mutation, save-file persistence, full keyboard access, or screen-reader behavior.
+These checks establish a bounded visible-state observation. They do not prove domain mutation,
+save-file persistence, full keyboard access, IME behavior, screen-reader behavior, or the
+complete design acceptance matrix. Reports keep every command, capture, OCR text, and heuristic
+result so a claim can be audited against what actually ran.
 
-Every subprocess invocation retains its argument list, result, output, and error in
-the report. A nonzero result fails except for `xdotool search` returning 1 with no
-stderr while waiting for a match. A lookup timeout or ambiguous match fails. Application
-output goes to a session log inside the private run directory.
+## 4. Cleanup
 
-Cleanup only targets the child process this adapter launched. It records unexpected
-pre-cleanup exits separately from requested termination, and retains the observed exit
-code. An unexpected exit, an abnormal exit during termination, or the need to kill the
-process after its termination deadline fails the run. Runner termination is not a
-test of the application's window-close or LeaveIntent flow.
+The driver terminates only the child it launched and records the requested termination, any
+forced kill, and the observed exit code. An unexpected exit before cleanup or an abnormal exit
+during termination fails the run. Runner termination is not a test of the application's window
+close or LeaveIntent flow.

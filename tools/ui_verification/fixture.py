@@ -16,6 +16,15 @@ def absolute(path: Path) -> Path:
     return Path(os.path.abspath(os.path.expanduser(path)))
 
 
+def canonical_root(path: Path) -> Path:
+    """Resolve a caller-supplied root once.
+
+    Platform prefixes are symlinks (`/var` and `/tmp` on macOS); resolving the root keeps the
+    no-follow walk below it meaningful. Every descendant is still opened with O_NOFOLLOW.
+    """
+    return Path(os.path.realpath(path))
+
+
 @contextmanager
 def open_directory_without_links(path: Path):
     if not HAS_SAFE_DIR_FD:
@@ -49,20 +58,18 @@ def fixture_exclusion_reason(relative: Path, name: str) -> str | None:
     """Return a policy exclusion before inspecting a fixture entry."""
     if not relative.parts and name == "Global":
         return "omitted before entry inspection"
-    if name.casefold().endswith(".bak"):
-        return "backup omitted before entry inspection"
     return None
 
 
 def copy_fixture(source: Path, destination: Path) -> dict:
     """Copy regular fixture entries without opening root Global or following links.
 
-    Root Global and case-insensitive `.bak` entries are discarded by name before
-    stat, open or recursion, regardless of their type. Other links/special entries
-    fail the preparation. Partial output stays private for inspection.
+    Root Global is discarded by name before stat, open or recursion, regardless of its
+    type. Other links/special entries fail the preparation. Partial output stays private
+    for inspection.
     """
-    source = absolute(source)
-    destination = absolute(destination)
+    source = canonical_root(absolute(source))
+    destination = canonical_root(absolute(destination))
     if destination.is_relative_to(source):
         raise VerificationError(
             "fixture destination must not be inside the fixture source"
@@ -195,6 +202,7 @@ def write_workspace_file(root: Path, name: str, content: str) -> dict:
     if Path(name).name != name:
         raise VerificationError("dynamic workspace files must be created at the root")
     data = content.encode("utf-8")
+    root = canonical_root(absolute(root))
     with open_directory_without_links(root) as directory:
         descriptor = os.open(
             name,

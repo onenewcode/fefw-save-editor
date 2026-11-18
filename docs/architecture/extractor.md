@@ -1,6 +1,8 @@
 # Architecture — Asset Extraction Tool (`crates/fefw-extractor`)
 
-`fefw-extractor` is an offline extraction and packaging CLI tool. It inspects dumped Nintendo Switch RomFS assets, parses message catalogs, extracts GameData identifiers, and compiles localized catalog data into zero-copy binary archives (`catalog.rkyv`) and optional inspection YAML files consumed by `fefw-assets`. It has three subcommand groups: `extract` groups entities by canonical identifier prefixes and writes `data/<lang>/` only, `common` compiles the tracked language-free topology source into `data/common/common.rkyv`, and `data` packs, verifies, fetches, uploads, and re-exports the released catalog archive. `extract` also decodes native `GameData/Item.bin` records to supply item kinds; when that table is missing or unreadable, the binary exporter falls back to `ItemKind::Other`.
+`fefw-extractor` is an offline extraction and packaging CLI tool. It inspects dumped Nintendo Switch RomFS assets, parses message catalogs, extracts GameData identifiers, and compiles localized catalog data into zero-copy binary archives (`catalog.rkyv`) consumed by `fefw-assets`. It has two subcommand groups: `extract` groups entities by canonical identifier prefixes and writes `data/<lang>/` only, and `data` packs, verifies, fetches, and uploads the released catalog archive. `extract` also decodes native `GameData/Item.bin` records to supply item kinds; when that table is missing or unreadable, the binary exporter falls back to `ItemKind::Other`.
+
+The tool emits no textual catalog format: every extracted artifact is an `rkyv` archive. The language-free topology archive (`data/common/common.rkyv`) is not generated here; it is published as part of the same fetched catalog release asset.
 
 ---
 
@@ -12,13 +14,12 @@ flowchart TD
     Traversal --> MSBT["MSBT message parsing<br/>(Msg/<lang>/*.msbt)"]
     Traversal --> Identifiers["GameData strings and canonical identifiers"]
     Traversal --> ItemTable["Native GameData/Item.bin<br/>item kinds"]
-    MSBT --> Bundler["export::DualCatalogExporter"]
+    MSBT --> Bundler["export::CatalogExporter"]
     Identifiers --> Grouping["Group entities by canonical identifier prefix"]
     Grouping --> Bundler
     ItemTable --> Bundler
     Bundler --> Diag["diagnostics::ExtractionReport<br/>(Field-level warnings & summary)"]
     Bundler --> Rkyv["data/<lang>/catalog.rkyv<br/>(Zero-copy production archive)"]
-    Bundler --> Yaml["data/<lang>/*.yml<br/>(Optional inspection format)"]
 ```
 
 ---
@@ -50,15 +51,20 @@ unreadable, or empty:
 - Identifiers without a native record keep `kind: None`, so the binary exporter falls back to
   `ItemKind::Other`.
 
-### Dual-Pipeline Catalog Exporter (`export.rs`)
+### Zero-Copy Catalog Exporter (`export.rs`)
 
-The exporter processes parsed entities and outputs artifacts in the desired format:
-- **Zero-Copy Production Archive (`catalog.rkyv`)**:
-  Serializes entity definitions (`units`, `jobs`, `items`, `skills`, `flags`) into zero-copy binary archives using `rkyv`. This allows `fefw-assets::CatalogResolver` to load and query localized data on-demand with minimal startup time and zero runtime deserialization overhead.
-- **Human-Readable Inspection Format (`*.yml`)**:
-  When requested via `--format yaml` or `--format all`, generates entity YAML files (`flags.yml`, `items.yml`, `jobs.yml`, `skills.yml`, `units.yml`) keyed by 8-character lowercase hexadecimal FNV-1 hashes for debugging and inspection. The exporter writes `supports.yml` only for nonempty support character input; the current CLI passes an empty map, so it does not generate that file.
-- **Tracked Common Catalog Source (`crates/fefw-assets/catalog-source/support_topology.yml`)**:
-  The language-free source of truth holds support pairs with their rank flag hashes, the 32-bit support point hashes, and the canonical support id to unit PID hash mapping. `fefw-extractor common` compiles it into `data/common/common.rkyv` (layout version `COMMON_CATALOG_FORMAT_VERSION`); `data/common/` itself is fetched from the release asset, not tracked. The `extract` command never writes `common.rkyv`; only `common` does, and it refuses to write an archive whose topology or character mapping is empty. When a mapping records the `pid` its hash came from, `common` re-derives and verifies the hash, so a hand edit cannot silently bind a bond to the wrong unit; regenerated sources omit `pid` because the compiled archive stores only the hash.
+`export::CatalogExporter::export_language_bundle` serializes one language bundle into
+`data/<lang>/catalog.rkyv` with `rkyv`:
+- Builds `LanguageCatalogArchive` tables (`units`, `jobs`, `items`, `skills`, `flags`, and
+  `support_chars`) from the parsed entity maps, then sorts their indices so binary-search queries
+  work without runtime deserialization. `fefw-assets::CatalogResolver` loads these archives
+  directly and with minimal startup cost.
+- Rejects an unsafe language code before creating any directory, so an extracted catalog can never
+  escape the output root or collide with the reserved `common/` topology directory.
+- Records a diagnostic for every entity whose hash or identifier cannot be turned into a valid
+  archive entry instead of aborting the whole language: an invalid hash is skipped, while a missing
+  identifier or kind falls back to an empty identifier or the table's default kind.
+- Writes only the archive; the command has no textual inspection output.
 
 ### Catalog Data Release Tooling (`data.rs`)
 
@@ -75,7 +81,6 @@ not tracked by Git, so the tool is the only supported way to publish and install
   directory that is renamed into place.
 - `upload` creates the release when needed and publishes both assets, replacing a previous
   asset of the same name.
-- `export-topology` regenerates the tracked topology source from a compiled `common.rkyv`.
 
 HTTP is delegated to the system `curl` binary and credentials come from `GITHUB_TOKEN`,
 `GH_TOKEN`, or `gh auth token`, so the tool adds no TLS or HTTP crate to the workspace.
@@ -101,12 +106,12 @@ nonzero status.
 
 ## 3. CLI Commands & Options
 
-The extractor exposes two subcommands.
+The extractor exposes the `extract` and `data` subcommand groups.
 
 ### `extract`
 
 ```bash
-fefw-extractor extract --rom <ROMFS_DIR> [--out <OUTPUT_DIR>] [--lang <LANG>] [--format <rkyv|yaml|all>]
+fefw-extractor extract --rom <ROMFS_DIR> [--out <OUTPUT_DIR>] [--lang <LANG>]
 ```
 
 | Argument | Description | Default |
@@ -114,20 +119,14 @@ fefw-extractor extract --rom <ROMFS_DIR> [--out <OUTPUT_DIR>] [--lang <LANG>] [-
 | `-r, --rom <PATH>` | Path to dumped RomFS folder containing `Msg/` and `GameData/` | *(Required)* |
 | `-o, --out <PATH>` | Destination output root directory | `crates/fefw-assets/data` |
 | `-l, --lang <LANG>` | Target language code (`en`, `ja`, `zh`, etc.). Extracts all if omitted | All languages |
-| `-f, --format <FMT>` | Output format: `rkyv` (binary archive), `yaml` (inspection YAML), or `all` | `rkyv` |
 
-### `common`
+Each run writes one `catalog.rkyv` archive per selected language. It never writes `data/common/`
+and has no output-format switch: the zero-copy archive is the only catalog artifact.
 
-```bash
-fefw-extractor common [--source <DIR>] [--out <DIR>]
-```
+### `data`
 
-| Argument | Description | Default |
-| :--- | :--- | :--- |
-| `--source <PATH>` | Directory holding `support_topology.yml` | `crates/fefw-assets/data/common` |
-| `--out <PATH>` | Archive output directory | The `--source` directory |
-
-Relative defaults resolve against the current directory, so run it from the workspace root. The command writes `common.rkyv` through a unique temporary file + rename and fails instead of writing an archive whose pairs, support points, or character mapping came out empty.
+`data` has the `pack`, `verify`, `fetch`, and `upload` subcommands described above. Relative
+defaults resolve against the current directory, so run it from the workspace root.
 
 ---
 
@@ -152,8 +151,7 @@ fefw-extractor → fefw-core (Result, errors, hashing)
 | `src/romfs.rs` | RomFS directory layout validation and path resolution |
 | `src/msbt.rs` | Nintendo MSBT binary message catalog parser (UTF-16 LE, label tables) |
 | `src/item_table.rs` | Bounded `GameData/Item.bin` identifier/kind scan used by the extraction command |
-| `src/export.rs` | Dual-pipeline catalog generator (`catalog.rkyv` archives & YAML inspection files) and `compile_common_catalog` (`support_topology.yml` → `common.rkyv`) |
-| `src/data.rs` | Catalog release archive: manifest, pack/verify/install, GitHub Release fetch/upload via `curl`, and topology-source export |
+| `src/export.rs` | Zero-copy `catalog.rkyv` archive generator for one language bundle |
+| `src/data.rs` | Catalog release archive: manifest, pack/verify/install, and GitHub Release fetch/upload via `curl` |
 | `src/diagnostics.rs` | `ExtractionReport` structured field diagnostics and final count summary |
-| `tests/extraction_logging.rs` | CLI regression test validating diagnostic logging for missing and fallback fields |
-| `tests/catalog_source_roundtrip.rs` | Proves the tracked topology source rebuilds the shipped `common.rkyv` byte for byte |
+| `tests/extraction_logging.rs` | CLI regression test validating diagnostic logging, native item kinds, and language guards |

@@ -6,12 +6,12 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use uuid::Uuid;
 
 use crate::app::workspace::coverage::{CoveragePolicy, ExcludedObservation, VersionCoverage};
 use crate::app::workspace::identity::{FileId, FolderGeneration, PathKey, WorkspaceId};
 use crate::error::SaveError;
 use crate::infra::container::SaveContainer;
+use crate::infra::id::next_id;
 use crate::infra::workspace_reader::capture::{
     CapturedFile, CapturedWorkspace, compute_canonical_manifest_hash,
 };
@@ -383,7 +383,6 @@ impl WorkspaceReader {
 
             let coverage = VersionCoverage {
                 policy_id: policy.policy_id.clone(),
-                policy_hash: policy.policy_hash(),
                 exclusion_rule_description: policy.description.clone(),
                 excluded_observations: enum_e0.excluded.clone(),
                 managed_file_count: captured_files.len(),
@@ -394,7 +393,7 @@ impl WorkspaceReader {
             };
 
             return Ok(CapturedWorkspace {
-                capture_id: Uuid::new_v4(),
+                capture_id: next_id(),
                 workspace_id,
                 root_path: root.to_path_buf(),
                 folder_generation,

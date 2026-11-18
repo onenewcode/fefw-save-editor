@@ -1,6 +1,6 @@
 # fefw-extractor: Nintendo Switch RomFS Game Asset Extractor and Catalog Generator
 
-`fefw-extractor` is a high-performance CLI utility designed for *Fire Emblem: Fortune's Weave* and Nintendo Switch RomFS asset parsing and metadata extraction. It inspects dumped Switch game directories, decodes localized binary text (`MSBT` / `Zstandard`) alongside data tables, and emits decoupled, language-partitioned `catalog.rkyv` archives with optional YAML inspection catalogs.
+`fefw-extractor` is a high-performance CLI utility designed for *Fire Emblem: Fortune's Weave* and Nintendo Switch RomFS asset parsing and metadata extraction. It inspects dumped Switch game directories, decodes localized binary text (`MSBT` / `Zstandard`) alongside data tables, and emits decoupled, language-partitioned `catalog.rkyv` zero-copy archives consumed by `fefw-assets`.
 
 ---
 
@@ -13,7 +13,7 @@
    - Strictly follows Nintendo Switch MSBT binary specifications and the runtime entity ID hash (low 32 bits of FNV-1 64), ensuring generated keys match the IDs stored in save files.
 3. **Strict Language Decoupling**:
    - Extracted datasets are organized into language-specific folders (e.g., `data/en/`, `data/ja/`, `data/zh/`).
-   - Language-free relationship topology is maintained as tracked text: `crates/fefw-assets/catalog-source/support_topology.yml` is the source of truth, and the `common` subcommand compiles it into `data/common/common.rkyv`; `extract` writes only the language bundles. The compiled `data/` tree itself is published as a GitHub Release asset instead of being tracked.
+   - `extract` writes only `data/<lang>/catalog.rkyv`; it never writes `data/common/`. The language-free support topology archive (`data/common/common.rkyv`) ships inside the same published `data/` tree. The whole `data/` tree is a GitHub Release asset instead of tracked content, and this tool only packs, verifies, fetches, and uploads it.
 
 ---
 
@@ -95,54 +95,40 @@ lowercase 8-character hexadecimal keys using the same function:
 $$H = \text{low32}(\text{FNV-1}_{64}(\text{Identifier}))$$
 
 - Example: `IID_鉄の剣` $\to$ `0xcac4f645`
-- Prefix-based entity classification:
-  - `IID_*` $\to$ `items.yml`
-  - `PID_*` $\to$ `units.yml`
-  - `JID_*` $\to$ `jobs.yml`
-  - `SID_*` $\to$ `skills.yml`
-  - Others $\to$ `flags.yml`
+- Prefix-based entity classification inside `catalog.rkyv`:
+  - `IID_*` / `MIID_*` $\to$ `items`
+  - `PID_*` / `MPID_*` $\to$ `units`
+  - `JID_*` / `MJID_*` $\to$ `jobs`
+  - `SID_*` / `MSID_*` $\to$ `skills`
+  - Others $\to$ `flags`
 
 ---
 
-## 4. Output YAML Schema & Decoupled Architecture
+## 4. Output Catalog Layout & Decoupled Architecture
 
 Extracted assets are organized into a strict, decoupled directory structure:
 
 ```text
 crates/fefw-assets/data/
-├── en/                     # English localized catalogs
-│   ├── catalog.rkyv        # Runtime zero-copy archive
-│   ├── items.yml           # Item / weapon dictionary
-│   ├── jobs.yml            # Class / job dictionary
-│   ├── skills.yml          # Skill dictionary
-│   ├── units.yml           # Unit / character dictionary
-│   ├── flags.yml           # Global save flags dictionary
-│   └── supports.yml        # Localized character names (only if present in MSBT)
-├── ja/                     # Japanese localized catalogs
-│   ├── catalog.rkyv
-│   ├── items.yml
-│   ├── jobs.yml
-│   ├── skills.yml
-│   ├── units.yml
-│   └── flags.yml
-└── common/                 # Language-free topology (not written by `extract`)
-    └── common.rkyv            # Compiled by `fefw-extractor common`
+├── en/                     # English localized catalog
+│   └── catalog.rkyv        # Runtime zero-copy archive
+├── ja/                     # Japanese localized catalog
+│   └── catalog.rkyv
+├── ...                     # One directory per discovered language
+└── common/                 # Language-free support topology (not written by `extract`)
+    └── common.rkyv         # Published with the rest of the fetched catalog
 ```
 
 `crates/fefw-assets/data/` is a fetched artifact: it is not tracked by Git, ships as the
 `fefw-assets-data.tar.zst` release asset, and `crates/fefw-assets/build.rs` fails the build when
-it is missing. The tracked topology source lives at
-`crates/fefw-assets/catalog-source/support_topology.yml`.
+it is missing.
 
-### Localized Entity Specification
-Each entity uses its 8-character lowercase hexadecimal hash as key:
-```yaml
-# en/items.yml
-cac4f645:
-  name: "Iron Sword"        # Localized string from game text pool
-  id_tag: "IID_IronSword"   # Optional game internal identifier
-  kind: "Sword"             # Optional category tag
-```
+### Localized Entity Schema
+Each `catalog.rkyv` archive is a zero-copy `rkyv` root (`LanguageCatalogArchive`) holding sorted
+`units`, `jobs`, `items`, `skills`, `flags`, and `support_chars` tables. Every entity is keyed by
+its 8-character lowercase hexadecimal runtime id hash and carries the localized display name, the
+game-internal identifier (`pid` / `jid` / `sid`) where the table requires one, and an optional
+category tag (for example the native item kind `Sword`).
 
 ---
 
@@ -161,22 +147,7 @@ cargo run -p fefw-extractor -- extract --rom /path/to/extracted/romfs --out crat
 1. Enumerates language directories under `Msg/`.
 2. Decompresses (`zstd`) and parses `*.msbt` and `*.msbt.zst` message archives.
 3. Scans top-level `GameData/*.bin` files for identifiers and computes runtime entity ID hashes; `GameData/Item.bin` supplies native item kinds when present.
-4. Serializes one runtime archive and, with `--format yaml` or `--format all`, one YAML bundle per discovered language into `data/<lang>/`. `data/common/` is not regenerated by this command.
-
-**Common topology**:
-
-```bash
-# Recompile data/common/common.rkyv from the tracked support topology source
-cargo run -p fefw-extractor -- common
-```
-
-`common` reads `crates/fefw-assets/catalog-source/support_topology.yml` (pairs, support point
-hashes, and the canonical support id to unit PID hash mapping) and writes
-`crates/fefw-assets/data/common/common.rkyv`. When a mapping records the `pid` its hash came from,
-the hash is re-derived and verified; regenerated sources omit `pid` because the compiled archive
-stores only the hash. The command refuses to write an archive whose topology or character mapping
-is empty. `--source` and `--out` override the directories; relative defaults resolve against the
-current directory.
+4. Serializes one zero-copy `catalog.rkyv` archive per discovered language into `data/<lang>/`. `data/common/` is not written by this command; the language-free topology archive is part of the published catalog release asset.
 
 **Catalog data release**:
 
@@ -194,9 +165,6 @@ cargo run -p fefw-extractor -- data verify
 
 # Publish the archive and checksum to a GitHub release (creates the release when needed)
 cargo run -p fefw-extractor -- data upload --tag data-v1
-
-# Regenerate the tracked topology source from a fetched common.rkyv
-cargo run -p fefw-extractor -- data export-topology
 ```
 
 `data fetch` resolves an explicit `--tag`, `FEFW_DATA_RELEASE_TAG`, or the newest release that

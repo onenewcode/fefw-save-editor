@@ -23,7 +23,6 @@ pub enum ActiveView {
     FileContent,
     PendingChanges,
     History,
-    Recovery,
 }
 
 /// State preserved per document when switching files.

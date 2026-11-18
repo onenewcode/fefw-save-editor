@@ -14,7 +14,7 @@ def default_ocr_language(language: str) -> str:
 def default_scenarios() -> list[Scenario]:
     """Read-only navigation stimuli; each heading must actually be observed."""
     return [
-        Scenario("welcome", "welcome", ("No Save File Loaded", "Open Folder")),
+        Scenario("welcome", "welcome", ("No Save File Loaded", "Open Game Folder")),
         Scenario("units_studio", "loaded", ("Characters", "Unit Studio")),
         Scenario(
             "files_registry",
@@ -25,7 +25,7 @@ def default_scenarios() -> list[Scenario]:
         Scenario(
             "pending_changes",
             "loaded",
-            ("Pending Changes", "Discard All"),
+            ("Pending Changes", "No Pending Changes"),
             actions=(click_text("Changes", match="contains"),),
         ),
         Scenario(
@@ -33,12 +33,6 @@ def default_scenarios() -> list[Scenario]:
             "loaded",
             ("Version History Catalog",),
             actions=(click_text("History", match="contains"),),
-        ),
-        Scenario(
-            "recovery",
-            "loaded",
-            ("Crash Recovery", "Transactions Are Consistent"),
-            actions=(click_text("Recovery", match="contains"),),
         ),
         Scenario(
             "convoy",

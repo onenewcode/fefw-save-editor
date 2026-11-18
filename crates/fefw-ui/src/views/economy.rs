@@ -12,8 +12,8 @@ use nsh_core::prelude::*;
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    ButtonSize, ButtonVariant, DraftCallback, NumberInputProps, card_panel, choice_chip,
-    format_integer, ui_button, ui_number_input,
+    ButtonSize, ButtonVariant, DraftCallback, NumberInputProps, card_panel, choice_chip, ui_button,
+    ui_number_input,
 };
 use crate::views::number_input_labels;
 
@@ -103,12 +103,10 @@ pub fn economy_pane(
                     9_999_999,
                     1000,
                     gold_suffix,
-                    &[50_000, 500_000],
                     gold_reset,
                     state,
                     status_text,
                     is_dirty,
-                    |s| s.current_gold(),
                 ))
                 // Renown
                 .child(currency_control_row(
@@ -119,12 +117,10 @@ pub fn economy_pane(
                     999_999,
                     500,
                     points_suffix,
-                    &[10_000],
                     renown_reset,
                     state,
                     status_text,
                     is_dirty,
-                    |s| s.current_renown(),
                 ))
                 // Karma Shards
                 .child(currency_control_row(
@@ -135,12 +131,10 @@ pub fn economy_pane(
                     999_999,
                     100,
                     shards_suffix,
-                    &[5_000],
                     karma_reset,
                     state,
                     status_text,
                     is_dirty,
-                    |s| s.current_karma(),
                 ))
                 // Quick Max All Preset
                 .child(view().flex_row().justify_end().pt(px(6.0)).child(ui_button(
@@ -305,12 +299,10 @@ fn currency_control_row(
     max_val: u32,
     step: u32,
     suffix: String,
-    presets: &[u32],
     reset_token: Signal<u64>,
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
-    query_fn: impl Fn(&AppState) -> u32 + Copy + 'static,
 ) -> impl IntoElement {
     let setting_label = label.into();
     let input_label = setting_label.clone();
@@ -341,7 +333,7 @@ fn currency_control_row(
 
     // Fixed lane for the numeric field: the range hint inside it changes width with the
     // value, and without a lane the preset buttons start at a different x in every row.
-    let mut row_view = view().flex_row().items_center().gap(px(8.0)).child(
+    let row_view = view().flex_row().items_center().gap(px(8.0)).child(
         view().w(px(260.0)).child(ui_number_input(
             NumberInputProps::new(
                 sig,
@@ -366,65 +358,6 @@ fn currency_control_row(
             .on_draft(on_draft),
         )),
     );
-
-    for &add_amount in presets {
-        let btn_label = format!("+{}", format_integer(i64::from(add_amount)));
-        let draft_key_preset = draft_key.clone();
-        row_view = row_view.child(ui_button(
-            btn_label,
-            ButtonVariant::Secondary,
-            ButtonSize::Sm,
-            move || {
-                let next = state.with(|s| (query_fn(s) + add_amount).min(max_val));
-                let success_message = state.with(|s| s.t("status.command_succeeded"));
-                if publish_numeric_edits(
-                    state,
-                    status_text,
-                    is_dirty,
-                    &[(field, i64::from(next))],
-                    &success_message,
-                ) {
-                    state.with(|s| {
-                        s.drafts.remove(&draft_key_preset);
-                    });
-                    is_dirty.set(state.with(|s| s.is_dirty()));
-                    state.with(|s| s.refresh_pending_change_count());
-                    sig.set(next);
-                    reset_token.update(|revision| *revision = revision.wrapping_add(1));
-                }
-            },
-        ));
-    }
-
-    let draft_key_max = draft_key;
-    let max_label = state.with(|s| {
-        s.t("economy.set_max")
-            .replace("{max}", &format_integer(i64::from(max_val)))
-            .replace("{suffix}", &suffix)
-    });
-    row_view = row_view.child(ui_button(
-        max_label,
-        ButtonVariant::Secondary,
-        ButtonSize::Sm,
-        move || {
-            let success_message = state.with(|s| s.t("status.command_succeeded"));
-            if publish_numeric_edits(
-                state,
-                status_text,
-                is_dirty,
-                &[(field, i64::from(max_val))],
-                &success_message,
-            ) {
-                state.with(|s| {
-                    s.drafts.remove(&draft_key_max);
-                });
-                is_dirty.set(state.with(|s| s.is_dirty()));
-                state.with(|s| s.refresh_pending_change_count());
-                sig.set(max_val);
-                reset_token.update(|revision| *revision = revision.wrapping_add(1));
-            }
-        },
-    ));
 
     setting_row(setting_label, row_view)
 }

@@ -64,7 +64,9 @@ The save format uses three distinct FNV hashing variants across different struct
 | Embedded Save Checksum | Inner Save | **FNV-1 32** | `0x811C9DC5` | `0x01000193` | $h = ((h \times P) \pmod{2^{32}}) \oplus b$ |
 | Entity IDs (PID / JID / IID / SID / Flags) | Domain Entities | **FNV-1 64 (low 32)** | `0xCBF29CE484222325` | `0x100000001B3` | $h = ((h \times P) \oplus b)$; $(h \ \& \ \text{0xFFFF\_FFFF})$ |
 
-`hash.rs` provides `fnv1a_32`, `fnv1_32`, `fnv1_64`, and `id_hash`.
+`hash.rs` provides `fnv1a_32`, `fnv1_32`, `fnv1_64`, and `id_hash` for the save format, plus
+`content_sha256`, the SHA-256 used by history objects and workspace capture. SHA-256 never
+appears in save-format fields.
 
 ---
 
@@ -161,10 +163,10 @@ Persistence uses temporary files, rename, one-time backups, and snapshot APIs:
   `<slot_file_name>.bak`. Different save folders with equal slot filenames therefore
   share that external backup key, and an existing backup prevents another from being
   created for the same key.
-- **Unified versioned snapshots (`catalog.redb`)**: All historical milestone snapshots,
-  user-defined labels, and rollback checkpoints are unified under the database-backed
-  `HistoryRepository` (`catalog.redb` + `ObjectStore`). Dispersed `.snap` binaries and
-  loose `.meta.json` sidecar files in the user save directory are eliminated.
+- **Unified versioned snapshots (`history.redb`)**: Historical milestone snapshots and
+  rollback checkpoints live under the database-backed `HistoryRepository`
+  (`history.redb` + `ObjectStore`). Dispersed `.snap` binaries and loose `.meta.json`
+  sidecar files in the user save directory are eliminated.
 - **Shared persistence helpers**: `save_atomic` and rollback restoration share the exact same unique temporary file + rename and one-time `.bak` helpers in `snapshot.rs`.
 - **Embedded sub-save healing**: Deepest-first recursive scan detects embedded chapter-start saves (magic `0xCDEFBCDD`, type marker `1`) and recalculates FNV-1 32 checksums over `payload[at + 32 .. at + 32 + size]` on every serialization.
 
@@ -197,37 +199,24 @@ The workspace reader recursively enumerates save directories and captures file b
 
 ---
 
-## 9. History Storage & redb Catalog (`history/`)
+## 9. History Storage (`history/`)
 
-The history infrastructure provides bulk snapshot versioning, content-addressed immutable storage, and a pure-Rust transactional catalog:
-- **redb Catalog (`catalog.rs`)**: ACID-compliant, single-file pure-Rust `catalog.redb` database tracking `WORKSPACES`, `VERSIONS`, `MANIFEST_ENTRIES`, `ANNOTATIONS`, and `GC_QUEUE`. Version rows, manifest references, the current pointer, and committed-operation receipts are published in one atomic transaction. Version comparison rejects different workspaces.
-- **Content-addressed Object Store (`objects.rs`)**: Storage organized by `objects/sha256/xx/xxxx...`. New bytes are hashed, staged and file-synced before rename. Reads verify SHA-256. Reusing an existing object checks its length and content integrity.
-- **Publication and collection coordination (`mod.rs`, `catalog.rs`)**: Each repository acquires the operating-system lock on `.history-write.lock` across object publication/reuse and the redb version commit, and across physical GC. Publishing a new manifest cancels queued collection of its objects in the same transaction. Before each physical rename/delete, GC starts a redb write transaction and rechecks the exact queue token, live manifest references, and pins.
-- **Version Lifecycle & Recycle Bin (`version.rs`, `catalog.rs`)**: Versions transition through `Active -> Trash -> Purged`. Purging is protected against dangling references: a version that serves as a `RestoreSource` for another Active or Trash version cannot be purged.
-- **Annotations & CAS Revision Control (`annotation.rs`, `catalog.rs`)**: Version notes enforce a 1,000 Unicode scalar limit. The catalog obtains a redb write transaction before reading the version, operation receipt or expected revision. Notes, annotation events, and catalog revision commit together; failures roll all of them back.
+The history layer keeps a plain version catalog and a content-addressed object store:
+
+- **Version catalog (`mod.rs`)**: A pure-Rust `redb` database at `<history_dir>/history.redb` with two tables: `meta` (schema marker and next display number) and `versions` (version id -> `VersionRecord` JSON). Each record embeds its file entries (`path_key`, `display_path`, `content_sha256`, `byte_len`), so comparison needs no separate manifest table. Opening a database whose schema marker is missing or different deletes it and rebuilds an empty catalog; the previous engine's `catalog.redb` is never read and is removed.
+- **Content-addressed object store (`objects.rs`)**: Storage organized by `objects/sha256/xx/xxxx...`. New bytes are hashed with `hash::content_sha256`, staged and file-synced before rename. Reads verify SHA-256. Reusing an object checks its length.
+- **Collection (`mod.rs`)**: `delete_versions` removes records and then collects every object that no remaining version references. Deletion is permanent; there is no trash state.
 
 ---
 
-## 10. Save Transactions, Crash Recovery & Clean Export (`transactions/`)
+## 10. Save Persistence, Recovery & Clean Export (`persist.rs`, `export.rs`)
 
-The transaction coordinator provides phased save/restore execution, journal-based recovery entry points, and clean native exports:
+Saves replace managed files individually; the folder is not one atomic filesystem update.
 
-Source files are replaced individually; the folder is not one atomic filesystem update. Some detected conflicts call reverse compensation, while other I/O failures return with a journal for later recovery. A failed call does not prove that every source file was restored or that no metadata commit occurred.
-- **Immutable SavePlan (`plan.rs`)**: Computes deterministic cryptographic `plan_hash` covering transaction ID, workspace identity, expected version, coverage policy, composite freeze token, and sorted file actions (`Replace`, `Create`, `Remove`, `Preserve`, `Exclude`).
-- **Transaction Journal (`journal.rs`)**: Append-only log located at `<history_dir>/journal/<tx_id>/`. Emits hash-chained phase and action events. Before a source temporary is created it records `TemporaryFileIntent`; after exclusive creation, content verification and file synchronization it records `TemporaryFileReady` with the fixed plan hash, action index, exact lossless path, parent-directory identities, file identity, change timestamps, length and SHA-256. This ownership event is synced before rename. Proofs missing the required timestamp observation fail closed. The journal reader handles a truncated tail while rejecting corrupted intermediate records.
-- **Phased Execution & Protection Rules (`coordinator.rs`)**:
-  - Enforces strict invariants: root `Global` is strictly `Exclude` and cannot be modified or deleted; `.bak` files are protected against replacement or deletion.
-  - Pre-image and post-image SHA-256 verification with same-directory temporary writes (`.<name>.tx-<tx_id>-<idx>.tmp`), exclusive `create_new`, file `sync_all`, rename and calls to the existing directory-sync helper. A collision fails the fixed plan and preserves the existing file.
-  - Full-set verification in `FilesVerified` confirms that the re-scanned managed files match the planned active actions and payload files exactly, aborting and compensating if any file is unaccounted for or unexpectedly added. Published history versions receive the verified managed file set.
-- **Reverse compensation and temporary cleanup (`compensation.rs`)**: Compensation checks known pre/post content and reverts actions in reverse order. It validates each managed parent and terminal file against symbolic links before reading, hashes an opened regular-file handle with before/after timestamp checks, and rechecks directory identities and target content before mutation. A missing Replace target or third-party content is a conflict. Restoring a missing Remove target uses exclusive staging and a non-overwriting hard-link publication. Unresolved compensation temporaries are detected by their exact plan-derived paths and retain the journal for inspection; they do not yet have an automated ownership-based recovery protocol.
-- **Cleanup observations (`compensation.rs`)**: Cleanup does not enumerate or recursively search the source tree. It consumes exact plan-bound records and checks parent identity, file identity, change timestamps and content before removing a matching regular file. The lexical root `Global` subtree is rejected before resolution; static parent/terminal symbolic links are rejected. Similar user filenames are untouched. Replaced instances, changed content/metadata, changed parents and missing proof return an error and retain evidence. Unix device/inode pairs and Windows handle volume/file indices identify files; creation/modification timestamps and Unix ctime further detect identity reuse. This observation is bounded by filesystem timestamp resolution and is not permanent file identity. Repeated path checks still have a TOCTOU boundary: the full handle-relative adapter and source-directory writer lease remain unimplemented. The existing directory-sync helper also ignores some platform errors, so these changes do not establish the complete crash/power-loss protocol.
-- **Dual-Authority Crash Recovery (`recovery.rs`)**: Resolves interrupted transactions by consulting redb `committed_operations` against journal plans:
-  - If committed with matching `plan_hash`: preserves the committed version, cleans only proven temporary instances, and returns the completed version.
-  - If not committed: executes reverse compensation followed by the same ownership-checked cleanup. An unproven temporary is retained with its journal rather than guessed to belong to the transaction.
-  - If conflicting `plan_hash`: flags a protocol error and preserves evidence for inspection.
-- **Clean Native Export (`export.rs`)**: Atomically exports versions into the specified destination folder with clean native save files only. Extraneous metadata files (`manifest.json`, `coverage.json`, `export.json`) are completely eliminated.
-
-`tests/history_integrity_regressions.rs` covers queued-object reuse, object/manifest/version pins, and concurrent publication/GC through separate repository handles. `tests/history_annotation_concurrency.rs` covers concurrent CAS, receipt binding and retries, NoChange, cross-workspace rejection and complete rollback on a forced transaction failure. `tests/transaction_cleanup_regressions.rs` covers excluded `Global` directories and links, similar user filenames, exact-name collisions, instance/content/timestamp changes, parent/terminal links during recovery, external deletion, and journals retained for unproven forward or compensation temporaries. These are isolated synthetic filesystem tests, not proof of the full transaction fault matrix or native behavior on all three platforms.
+- **Plan and validation (`persist.rs`)**: `SavePlan` carries the workspace identity and a path-sorted list of `Replace`, `Create`, `Remove`, and `Preserve` actions. Before writing, every action verifies the current on-disk bytes against its expected hash (pre-image for replace/remove, content for preserve), and `Create` targets must not exist.
+- **Marker transaction (`persist.rs`)**: Before touching the workspace, `pending.json` is written under the history directory naming each target's temporary path and pre-image copy. Files are written to same-directory temporaries, fsynced, renamed, and read back. The first rewrite of a managed file keeps one sibling `.bak` (never overwriting an existing backup). The version is published, then the marker and its pending copies are removed.
+- **Crash recovery (`persist.rs`)**: Opening a workspace checks for `pending.json`; if present, the pre-image copies are restored, temporary files removed, and the marker cleared. An interrupted save therefore rolls back instead of leaving a torn folder.
+- **Clean native export (`export.rs`)**: Atomically exports a version into the destination folder with clean native save files only; no metadata files are written.
 
 ---
 
@@ -239,24 +228,18 @@ Source files are replaced individually; the folder is not one atomic filesystem 
 | `ast.rs` | `SaveTree`, `Block`, `BlockTable`, `Node`, `Ref`, payload AST parser |
 | `pointer.rs` | `decode_ptr` / `encode_ptr` (24-bit biased pointer arithmetic) |
 | `splice.rs` | `splice` atomic resize engine, `copy_object` AST cloning |
-| `hash.rs` | `fnv1_32`, `fnv1a_32`, `fnv1_64`, `id_hash` implementations |
+| `hash.rs` | `fnv1_32`, `fnv1a_32`, `fnv1_64`, `id_hash`, and `content_sha256` implementations |
+| `id.rs` | Process-unique 64-bit identifier generation |
 | `endian.rs` | Little-endian read and write helpers (`read_u16_le`, `read_u32_le`, etc.) |
 | `snapshot.rs` | Shared atomic filesystem and safe persistence helpers |
 | `sniffer.rs` | Cross-platform emulator save discovery (Eden, Ryujinx, Yuzu) |
 | `workspace_reader/mod.rs` | Workspace reader entry point and re-exports |
 | `workspace_reader/entry.rs` | Registered entry models and `FileCapability` classification |
-| `workspace_reader/capture.rs` | `CapturedFile`, `CapturedWorkspace`, deterministic manifest hash, and `BaselineToken` |
+| `workspace_reader/capture.rs` | `CapturedFile`, `CapturedWorkspace`, and the deterministic manifest hash |
 | `workspace_reader/reader.rs` | Recursive enumeration, root `Global` exclusion, and multi-round verification |
-| `history/mod.rs` | `HistoryRepository`, catalog/object-store composition, and repository writer lease |
-| `history/catalog.rs` | Pure-Rust `redb` catalog operations, publication/GC queue cancellation, transactional reference rechecks, and serialized annotation CAS/receipts |
+| `history/mod.rs` | `HistoryRepository`: two-table redb catalog (`meta`, `versions`), publication, comparison, deletion, and object collection |
 | `history/objects.rs` | Content-addressed SHA-256 immutable object store |
-| `history/version.rs` | Version records, diff models, and lifecycle states |
-| `history/annotation.rs` | Annotation validation (1,000 Unicode scalars) and CAS revisions |
-| `transactions/mod.rs` | Transactions module facade and re-exports |
-| `transactions/plan.rs` | `SavePlan`, `PlanAction`, `PlanActionKind`, and deterministic `plan_hash` |
-| `transactions/journal.rs` | Append-only journal, temporary ownership evidence, hash-chained events and tail recovery |
-| `transactions/coordinator.rs` | Multi-phase `Save` and `Restore` coordinator |
-| `transactions/compensation.rs` | Reverse compensation, exact plan-bound temporary observations, no-follow path checks, instance/timestamp/content validation and conservative cleanup |
-| `transactions/recovery.rs` | Dual-authority crash recovery resolver |
-| `transactions/export.rs` | Clean native save export |
+| `history/version.rs` | `VersionRecord`, embedded file entries, and diff models |
+| `persist.rs` | `SavePlan`, plan validation, marker-based atomic writes, sibling backups, and crash recovery |
+| `export.rs` | Clean native save export |
 | `mod.rs` | Infrastructure module definitions and exports |

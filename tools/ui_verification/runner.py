@@ -10,8 +10,8 @@ from pathlib import Path
 import tempfile
 
 from .commands import Commands
-from .driver import NativeX11Driver
 from .environment import isolated_environment, session_environment_key
+from .driver import create_driver
 from .filesystem import workspace_file_snapshot
 from .fixture import absolute, copy_fixture
 from .models import (
@@ -40,11 +40,11 @@ from .scenario_plan import load_scenarios
 
 
 def run_verification(
-    options: Options, *, driver_factory=NativeX11Driver, oracle_factory=load_oracle
+    options: Options, *, driver_factory=None, oracle_factory=load_oracle
 ) -> dict:
     output_dir = options.output_dir.expanduser().resolve()
     source = absolute(options.fixture_dir)
-    if output_dir.is_relative_to(source):
+    if output_dir.is_relative_to(Path(os.path.realpath(source))):
         raise VerificationError(
             "output directory must not be inside the fixture source"
         )
@@ -58,7 +58,7 @@ def run_verification(
     driver = None
     report = new_report(commands, run_dir, workspace, snapshots_dir, report_path)
     try:
-        driver = driver_factory(commands)
+        driver = (driver_factory or create_driver)(commands)
         report["backend"] = driver.backend
         if hasattr(driver, "configure_tools"):
             driver.configure_tools(options)
@@ -153,7 +153,7 @@ def run_verification(
         report["requested_configuration"] = {
             "default_language": options.language,
             "default_theme": options.theme,
-            "backend": "x11",
+            "backend": driver.backend,
             "scenario_configurations": sorted(
                 {
                     (scenario.language, scenario.theme) for scenario in scenarios

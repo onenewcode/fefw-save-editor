@@ -19,6 +19,13 @@ from verify_ui_cases.test_orchestration_lifecycle import (
 )
 from verify_ui_cases.test_orchestration_sessions import OrchestrationSessionTests
 from verify_ui_cases.test_orchestration_visual import OrchestrationVisualTests
+from verify_ui_cases.test_platform_drivers import (
+    MacOSCaptureNormalizationTests,
+    MacOSWindowTests,
+    PlatformSelectionTests,
+    WindowsInputMappingTests,
+    WindowsWindowTests,
+)
 from verify_ui_cases.test_process import (
     NativeDriverTests,
     NativeProcessExitTests,

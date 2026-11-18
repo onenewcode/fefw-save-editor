@@ -14,13 +14,13 @@ fn welcome_screen_is_rendered_headlessly() -> Result<(), String> {
     let mut headless = start_headless();
 
     headless.wait_for("No Save File Loaded")?;
-    headless.press("role:button >> text:/Open Game Folder/")?;
+    headless.press("role:button >> text:/Open (Game )?Folder/")?;
     headless.wait_for("Open Save Folder")?;
     assert!(headless.screen().matches("label:Folder path")?);
     headless.back()?;
     headless.wait_for_gone("Open Save Folder", std::time::Duration::from_secs(1))?;
 
-    headless.press("role:button >> text:/Open Game Folder/")?;
+    headless.press("role:button >> text:/Open (Game )?Folder/")?;
     headless.type_text(
         "label:Folder path",
         app.workspace()
@@ -60,7 +60,6 @@ fn workspace_navigation_and_settings_are_headless_accessible() -> Result<(), Str
     }
     assert!(files.contains("Global"));
     assert!(files.contains("Excluded"));
-    assert!(!files.contains("Auto.bak"));
 
     headless.press("role:button[Studio]")?;
     headless.wait_for("Characters & Unit Studio")?;
@@ -75,9 +74,6 @@ fn workspace_navigation_and_settings_are_headless_accessible() -> Result<(), Str
 
     headless.press("role:button[History]")?;
     headless.wait_for("Version History Catalog")?;
-    headless.press("role:button[Recovery]")?;
-    headless.wait_for("Crash Recovery")?;
-    headless.wait_for("Transactions Are Consistent")?;
 
     headless.press("role:button[Settings]")?;
     headless.wait_for("role:dialog[Settings]")?;

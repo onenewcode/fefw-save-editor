@@ -112,10 +112,8 @@ The desktop adapter returns `SaveOutcome::NoChange` without creating a new versi
 reconciling byte-equivalent record identities and advancing the session revision if needed.
 Successful save paths clear the adapter's legacy dirty flag after the session owns no
 pending changes. The adapter rejects unsettled entries in `DraftTable` and never clears
-that table on completion. The field-input settlement protocol and actual joint freeze
-are not implemented by this guard; many current controls still keep their input
-locally. `try_freeze` still constructs a token without enforcing the full
-input/admission contract.
+that table on completion. The field-input settlement protocol is not implemented by this
+guard; many current controls still keep their input locally.
 
 ## Verification scope
 

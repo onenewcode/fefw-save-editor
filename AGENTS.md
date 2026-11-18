@@ -26,9 +26,9 @@
   entity ids low 32 bits of FNV-1 64.
 - Preserve atomic write (`.tmp` + rename), one-time `.bak`, and unified `redb` history.
 - `crates/fefw-assets/data/` is a fetched GitHub Release asset (`tools/fetch_data.sh`), never
-  committed; the build fails without it. `data/common/` stays language-free and its tracked
-  source is `crates/fefw-assets/catalog-source/support_topology.yml`; `fefw-extractor extract`
-  regenerates only `data/<lang>/`.
+  committed; the build fails without it. `data/common/` stays language-free and ships in the same
+  release asset; `fefw-extractor extract` regenerates only `data/<lang>/` as zero-copy
+  `catalog.rkyv` archives. The extractor has no textual (YAML) catalog format.
 - **NSH Design Guides Compliance**: Use semantic theme tokens (`theme().*`, `AdaptiveColor`),
   maintain WCAG 2.1 AAA contrast, preserve stable window layout shells, and ensure zero
   frame paint starvation on high-density data tables.

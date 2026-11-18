@@ -1,6 +1,6 @@
 # Visual Oracle: Implemented Screenshot Heuristics
 
-`tools/probe/visual_oracle.py` evaluates saved `audit_*.png` files. Its checks help flag
+`tools/ui_verification/visual_oracle.py` evaluates each fresh native capture. Its checks help flag
 blank-looking frames, unusual geometry, and repeated images. They do not establish
 semantic correctness, successful interaction, NSH design compliance, or WCAG conformance.
 The following describes implemented calculations rather than the broader claims in the
@@ -31,7 +31,7 @@ For a single frame, `rational` is true only when no check produced a finding; it
 70% score threshold. When there are no findings, the serialized report inserts a generic
 success sentence into the `findings` list.
 
-`audit_all_snapshots` sorts and loads only files matching `audit_*.png`. It hashes decoded
+`audit_all_snapshots` sorts and loads only files matching `audit_*.png` when used directly. It hashes decoded
 RGB bytes with **MD5**. If more than two files have the same hash, each matching frame gets
 `distinct_view_rendered: false`, a duplicate-image finding, and `rational: false`.
 This later check does **not** recompute the numeric score, so a frame can retain a 100%
@@ -57,24 +57,14 @@ screen-reader names and states, text scaling, and reduced motion require separat
 A high-variance table can satisfy the oracle while containing inaccessible text or broken
 controls.
 
-Native frame provenance must also be checked. Mock probe images are synthetic, and the
-Linux driver can return a synthetic fallback frame when capture fails. A nonempty image
-or passing score is not evidence the production window was captured.
+Native frame provenance must also be checked. `tools/verify_ui.py` has no mock or synthetic
+capture path: a capture must be a new regular image whose dimensions match the observed native
+window, taken from the window owned by the launched PID. A nonempty image or passing score is not
+evidence the production window was captured.
 
 ## 4. Runner behavior
 
-`run_agent.py --mode visual-audit` audits existing `audit_*.png` files and returns exit
-code 0 only for aggregate `RATIONAL`, otherwise 1. If no matching files exist, it first
-runs the full coordinate audit. Existing screenshots are not tied to the current binary
-revision, so their freshness must be established by the person running the check.
-
-`--mode full-audit` saves its trace and exits 0 after the scripted sequence completes;
-that exit code does not assert the screenshots passed this oracle. Full-audit phase
-records use `PASSED` without semantic assertions on the intended UI result. Inspect
-captured states and use independent domain checks when a claim depends on a value change
-or persisted file.
-
-`tools/verify_ui.py` instead calls `audit_image` on each fresh native capture. A passed
+`tools/verify_ui.py` calls `audit_image` on each fresh native capture. A passed
 scene requires `rational: true` and true values for all five named per-frame checks;
 missing checks, false checks, non-boolean truthy values, or oracle errors cannot pass.
 The runner separately checks native window identity and dimensions and requires
@@ -82,7 +72,7 @@ nonempty OCR expectations whose text is actually found in that same image. Scene
 assertions are text-fragment observations, not assertions over application model or
 saved-file contents.
 
-This runner does not call `audit_all_snapshots` or apply its duplicate-MD5 failure rule.
+The runner does not call `audit_all_snapshots` or apply its duplicate-MD5 failure rule.
 It records decoded-pixel SHA-256 groups as diagnostics only. Neither identical nor
 different pixels establish a page transition or mutation; the named assertions must
 be evaluated. A visual heuristic failure returns exit 1, and missing observable

@@ -65,8 +65,8 @@ flowchart TD
         Container["SaveContainer (magic / FNV / Zstandard)"]
         AST["SaveTree AST + 24-bit biased pointers"]
         Splice["splice / copy_object"]
-        Hash["FNV-1 / FNV-1a / FNV-1 64"]
-        IO["atomic write + .bak + redb history"]
+        Hash["FNV checksums + SHA-256 content addressing"]
+        IO["atomic write + .bak + marker rollback + redb version history"]
         Sniffer["emulator save sniffer"]
     end
 
@@ -75,7 +75,7 @@ flowchart TD
         MSBT["MSBT parser"]
         Identifiers["GameData identifiers + prefix-based entity grouping"]
         ItemTable["native Item.bin item kinds"]
-        Export["Dual-pipeline exporter (rkyv & YAML)"]
+        Export["Zero-copy rkyv catalog exporter"]
         Diagnostics["Structured field diagnostics"]
     end
 
@@ -85,24 +85,24 @@ flowchart TD
     Cli --> Assets
     Application --> Domain
     Domain --> Infrastructure
-    Extractor -.->|"generates data/<lang>/ catalog.rkyv & YAML"| Assets
+    Extractor -.->|"generates data/<lang>/ catalog.rkyv"| Assets
 ```
 
 ### Dependency boundaries
 
-- `fefw-core` has no dependency on any GUI, CLI, or YAML asset crate. It is a pure library
+- `fefw-core` has no dependency on any GUI, CLI, or game-catalog crate. It is a pure library
   handling binary codecs, AST, domain aggregates, and application commands; adapters consume it.
 - `fefw-assets` provides on-demand game catalog resolution (`data/`) extracted from game RomFS,
   consumed by `fefw-ui` and `fefw-cli`. It does not store or manage UI-layer resources or strings.
   The generated `data/` tree is fetched from the `fefw-assets-data.tar.zst` GitHub Release asset
-  instead of being tracked; `build.rs` fails the build when it is missing, and the tracked
-  language-free topology source in `catalog-source/` regenerates `data/common/common.rkyv`.
+  instead of being tracked; `build.rs` fails the build when it is missing. The fetched tree also
+  carries the language-free topology archive (`data/common/common.rkyv`).
 - `fefw-ui` owns UI localization (`crates/fefw-ui/locales/` and `src/i18n/`) and static presentation
   assets (`assets/icons/`), and consumes `fefw-core` and `fefw-assets`. Edits go through domain aggregates
   and application commands, while display names are resolved via `fefw-assets`'s `CatalogResolver`.
 - `fefw-cli` depends on `fefw-core`, `fefw-assets`, and `clap`; it exposes `detect`, `inspect`,
   `verify`, `repair-convoy`, and `locales` (catalog language archive discovery).
-- `fefw-extractor` depends on `fefw-core` and `fefw-assets`; its `extract` subcommand produces localized YAML datasets and zero-copy `catalog.rkyv` archives under `crates/fefw-assets/data/<lang>/`, groups entities by canonical identifier prefixes, and scans `GameData/Item.bin` identifiers for native item kinds. Its `common` subcommand compiles the tracked language-free topology source (`crates/fefw-assets/catalog-source/support_topology.yml`) into `data/common/common.rkyv`; `extract` never writes `data/common/`. Its `data` subcommand packs, verifies, fetches, uploads, and re-exports the catalog release archive, so `crates/fefw-assets/data/` stays a fetched artifact rather than tracked content. Every skipped, failed, or fallback field is recorded through `diagnostics::ExtractionReport`; the CLI emits bounded per-field examples and a final severity/count summary. Fatal conditions produce one `ExtractionReport` error diagnostic and yield a nonzero exit status.
+- `fefw-extractor` depends on `fefw-core` and `fefw-assets`; its `extract` subcommand produces zero-copy `catalog.rkyv` archives under `crates/fefw-assets/data/<lang>/`, groups entities by canonical identifier prefixes, and scans `GameData/Item.bin` identifiers for native item kinds. It writes only `data/<lang>/` and never touches `data/common/`. Its `data` subcommand packs, verifies, fetches, and uploads the catalog release archive, so `crates/fefw-assets/data/` stays a fetched artifact rather than tracked content. Every skipped, failed, or fallback field is recorded through `diagnostics::ExtractionReport`; the CLI emits bounded per-field examples and a final severity/count summary. Fatal conditions produce one `ExtractionReport` error diagnostic and yield a nonzero exit status.
 
 ## 2. Workspace decomposition
 
@@ -116,12 +116,11 @@ fefw-save-editor/
 │   │   │   ├── domain/             # save_file, unit, convoy, support_matrix,
 │   │   │   │                       # flag_registry, economy, mounts, preset
 │   │   │   └── infra/              # ast, container, endian, hash, pointer,
-│   │   │                           # snapshot, sniffer, splice, workspace_reader/,
-│   │   │                           # history/, transactions/
-│   │   └── tests/                  # domain, workspace, history and transaction tests
+│   │   │                           # snapshot, sniffer, splice, persist, export,
+│   │   │                           # workspace_reader/, history/
+│   │   └── tests/                  # domain, workspace, history and persistence tests
 │   ├── fefw-assets/                # game catalog data crate (extracted from RomFS)
 │   │   ├── build.rs                # fails the build when the fetched catalog is missing
-│   │   ├── catalog-source/         # tracked language-free support topology source (YAML)
 │   │   ├── data/                   # fetched release asset: zero-copy rkyv archives (common/, <lang>/)
 │   │   └── src/                    # catalog resolver, model, common enums, locator
 │   ├── fefw-cli/                   # headless CLI binary `fefw-editor` (clap)
@@ -135,9 +134,9 @@ fefw-save-editor/
 │   │   ├── locales/                # runtime UI locale packs (en-US, ja-JP, zh-CN, ...)
 │   │   ├── src/                    # app, state/, theme, i18n/, components/, views/, main
 │   │   └── tests/                  # headless workflow, interaction, and layout regressions
-│   └── fefw-extractor/             # RomFS unpacker + YAML & rkyv generator
+│   └── fefw-extractor/             # RomFS unpacker + zero-copy rkyv catalog generator
 │       ├── src/                    # main, data, diagnostics, romfs, msbt, item_table, export
-│       └── tests/                  # CLI extraction logging and topology roundtrip regressions
+│       └── tests/                  # CLI extraction logging and native item-kind regressions
 ├── tools/                          # UI verification and test tools (verify_ui, probe)
 └── docs/
     ├── architecture/               # architectural specifications & save format
@@ -146,9 +145,17 @@ fefw-save-editor/
 ```
 
 Shared dependencies (workspace-level): `clap`, `nucleo-matcher`, `rkyv`, `serde`, `serde_json`,
-`serde_yaml`, `thiserror`, `tracing`, `tracing-subscriber`, `zstd`, `tar`, `uuid`, `sha2`, `redb`; UI adds `nsh-core`, `nsh-base`, `nsh-macros`,
-`rfd`, and the per-OS `nsh-platform-{macos,windows,linux}` backend selected with
-`cfg(target_os)`. `clap` is used by `fefw-cli` and `fefw-extractor`, not by `fefw-core`.
+`serde_yaml`, `thiserror`, `tracing`, `tracing-subscriber`, `zstd`, `tar`, `sha2`, `redb`.
+`fefw-ui` adds `nsh-core` with the `svg` feature (inline SVG icon rendering), `nsh-base`, and the
+per-OS `nsh-platform-{macos,windows,linux}` backend selected with `cfg(target_os)`. NSH default
+features stay off: the editor composes base widgets only, so the platform crates and `nsh-base`
+are declared with `default-features = false` and the JS engine, syntax highlighter, rich-text
+editor, terminal, math, plot, emoji-picker, and shader stacks are not compiled in. `clap` is
+used by `fefw-cli` and `fefw-extractor`, not by `fefw-core`. `sha2` belongs to `fefw-core`:
+adapters hash file bytes through `infra::hash::content_sha256` instead of depending on it
+directly. Identities are plain `u64` values (`infra::id::next_id` for minted ids,
+`WorkspaceId::from_folder_path` for the deterministic folder id), so the workspace has no
+UUID dependency.
 
 ## 3. Architecture & format documents
 
@@ -157,7 +164,7 @@ Shared dependencies (workspace-level): `clap`, `nucleo-matcher`, `rkyv`, `serde`
 - [Workspace editing](workspace-editing.md) — accepted baselines, working documents, stable record identities, typed edit intents, and scoped discard
 - [Infrastructure layer](infrastructure.md) — binary container, AST, pointer relocation, atomic persistence
 - [Game catalog data](data.md) — language-free topology, on-demand catalogs, No-Fallback
-- [Asset extraction tool](extractor.md) — RomFS/MSBT asset extractor, dual-pipeline catalog generator, structured diagnostics
+- [Asset extraction tool](extractor.md) — RomFS/MSBT asset extractor, zero-copy catalog generator, structured diagnostics
 - [Presentation layer](presentation.md) — NSH shell, reactive state, views
 - [CLI adapter](cli.md) — `fefw-editor` commands and dependency boundary
 - [Save file format](save-format.md) — game save container, block tree, and domain field specifications

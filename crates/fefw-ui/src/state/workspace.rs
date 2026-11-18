@@ -274,7 +274,6 @@ impl AppState {
         let key = match kind {
             VersionSourceKind::InitialBaseline => "history.source_initial_baseline",
             VersionSourceKind::Save => "history.source_save",
-            VersionSourceKind::ExternalObservation => "history.source_external_observation",
             VersionSourceKind::Restore => "history.source_restore",
         };
         self.t(key)
@@ -323,13 +322,20 @@ impl AppState {
     }
 
     pub fn flag_display_name(&self, hash: u32, name: &str, label: &str) -> String {
-        let display = if label.is_empty() || name == label {
-            name
+        // Flag names have no per-language alternative in the catalog: every language archive
+        // carries the same source strings. Showing that name is more useful than a hex
+        // placeholder even when its script differs from the UI language, so only an empty name
+        // falls back to the hash.
+        let display = if label.trim().is_empty() || name == label {
+            name.trim()
         } else {
-            &format!("{name} ({label})")
+            return format!("{} ({})", name.trim(), label.trim());
         };
-        let fallback = format!("Flag 0x{hash:08X}");
-        self.catalog_text_or(display, &fallback)
+        if display.is_empty() {
+            format!("Flag 0x{hash:08X}")
+        } else {
+            display.to_string()
+        }
     }
 
     pub fn flag_display_info(&self, hash: u32) -> (String, FlagCategory) {
@@ -392,49 +398,6 @@ impl AppState {
             Err(e) => {
                 error!(error = %e, "failed to open save folder");
                 self.status_message = Some((self.t("status.open_failed"), true));
-                false
-            }
-        }
-    }
-
-    /// Rescan the current save folder while preserving a clean session's file selection.
-    pub fn refresh_workspace(&mut self) -> bool {
-        if self.is_dirty() {
-            self.status_message = Some((self.t("status.refresh_dirty"), true));
-            return false;
-        }
-        let Some(root) = self.workspace_root.clone() else {
-            self.status_message = Some((self.t("status.no_workspace"), true));
-            return false;
-        };
-        let selected_path = self
-            .session
-            .as_ref()
-            .zip(self.current_file_id)
-            .and_then(|(session, file_id)| session.get_document(file_id))
-            .map(|document| document.entry.path_key.clone());
-
-        match WorkspaceCoordinator::open_folder(self, root) {
-            Ok(()) => {
-                if let Some(path_key) = selected_path
-                    && let Some((index, document)) = self.session.as_ref().and_then(|session| {
-                        session
-                            .documents
-                            .iter()
-                            .enumerate()
-                            .find(|(_, document)| document.entry.path_key == path_key)
-                    })
-                {
-                    self.active_slot_idx = index;
-                    self.current_file_id = Some(document.entry.file_id);
-                    self.sync_active_save_file();
-                }
-                self.status_message = Some((self.t("status.refresh_succeeded"), false));
-                true
-            }
-            Err(error) => {
-                error!(%error, "failed to rescan save folder");
-                self.status_message = Some((self.t("status.refresh_failed"), true));
                 false
             }
         }
@@ -645,6 +608,114 @@ impl AppState {
         )
         .map(|_| ())
         .map_err(|error| error.to_string())
+    }
+
+    /// Appends one combat art or passive skill to a unit record's learned list.
+    pub fn add_unit_skill(
+        &mut self,
+        record_id: OpaqueRecordId,
+        list_idx: usize,
+        skill_id: u32,
+    ) -> Result<(), String> {
+        let file_id = self.active_file_id()?;
+        WorkspaceCoordinator::apply_intent(
+            self,
+            EditIntent::AddUnitSkill {
+                file_id,
+                record_id,
+                list_idx,
+                skill_id,
+            },
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    }
+
+    /// Removes one entry from a unit record's learned skill list.
+    pub fn remove_unit_skill(
+        &mut self,
+        record_id: OpaqueRecordId,
+        list_idx: usize,
+        entry_idx: usize,
+    ) -> Result<(), String> {
+        let file_id = self.active_file_id()?;
+        WorkspaceCoordinator::apply_intent(
+            self,
+            EditIntent::RemoveUnitSkill {
+                file_id,
+                record_id,
+                list_idx,
+                entry_idx,
+            },
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    }
+
+    /// Appends one carried item to a unit record's inventory.
+    pub fn add_unit_item(&mut self, record_id: OpaqueRecordId, item_id: u32) -> Result<(), String> {
+        let file_id = self.active_file_id()?;
+        WorkspaceCoordinator::apply_intent(
+            self,
+            EditIntent::AddUnitItem {
+                file_id,
+                record_id,
+                item_id,
+            },
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    }
+
+    /// Replaces one carried item of a unit record's inventory.
+    pub fn replace_unit_item(
+        &mut self,
+        record_id: OpaqueRecordId,
+        entry_idx: usize,
+        item_id: u32,
+    ) -> Result<(), String> {
+        let file_id = self.active_file_id()?;
+        WorkspaceCoordinator::apply_intent(
+            self,
+            EditIntent::ReplaceUnitItem {
+                file_id,
+                record_id,
+                entry_idx,
+                item_id,
+            },
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    }
+
+    /// Removes one carried item from a unit record's inventory.
+    pub fn remove_unit_item(
+        &mut self,
+        record_id: OpaqueRecordId,
+        entry_idx: usize,
+    ) -> Result<(), String> {
+        let file_id = self.active_file_id()?;
+        WorkspaceCoordinator::apply_intent(
+            self,
+            EditIntent::RemoveUnitItem {
+                file_id,
+                record_id,
+                entry_idx,
+            },
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    }
+
+    /// All item IID hashes the active language catalog knows, for the inventory picker.
+    pub fn known_item_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = self
+            .catalog
+            .read()
+            .map(|catalog| catalog.known_item_ids().iter().copied().collect())
+            .unwrap_or_default();
+        ids.sort_unstable();
+        ids
     }
 
     /// All skill / combat art ids the active language catalog knows, for the picker.
