@@ -314,7 +314,9 @@ pub fn render_roster_list(
         filter_ph,
         filter_label,
         new_unit_lbl,
+        new_unit_accessible,
         del_unit_lbl,
+        delete_accessible,
         del_dlg_title,
         del_dlg_desc,
         cancel_lbl,
@@ -338,7 +340,9 @@ pub fn render_roster_list(
             s.t("units.filter_placeholder"),
             s.t("units.filter_label"),
             s.t("units.new_unit"),
+            s.t("units.new_unit_dialog_title"),
             s.t("units.delete_unit"),
+            s.t("units.delete_dialog_title"),
             s.t("units.delete_dialog_title"),
             s.t("units.delete_dialog_desc"),
             s.t("action.cancel"),
@@ -523,6 +527,7 @@ pub fn render_roster_list(
                                 filter_ph.clone(),
                                 filter_label.clone(),
                                 search_text,
+                                true,
                             )),
                     )
                     .into_element()
@@ -638,25 +643,30 @@ pub fn render_roster_list(
                         .flex_row()
                         .items_center()
                         .w_full()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(
-                            ui_button(
-                                new_unit_lbl.clone(),
-                                ButtonVariant::Secondary,
-                                ButtonSize::Sm,
-                                move || new_unit_action(),
-                            )
-                            .element_ref(&add_ref)
-                            .flex_1(),
+                            view().flex_none().test_id("roster-add").child(
+                                ui_button(
+                                    new_unit_lbl.clone(),
+                                    ButtonVariant::Secondary,
+                                    ButtonSize::Sm,
+                                    move || new_unit_action(),
+                                )
+                                .element_ref(&add_ref)
+                                .accessibility_label(new_unit_accessible.clone()),
+                            ),
                         )
                         .child(
-                            ui_button(
-                                delete_label.clone(),
-                                ButtonVariant::DangerGhost,
-                                ButtonSize::Sm,
-                                move || delete_unit_action(),
-                            )
-                            .element_ref(&delete_ref),
+                            view().flex_none().test_id("roster-delete").child(
+                                ui_button(
+                                    delete_label.clone(),
+                                    ButtonVariant::DangerGhost,
+                                    ButtonSize::Sm,
+                                    move || delete_unit_action(),
+                                )
+                                .element_ref(&delete_ref)
+                                .accessibility_label(delete_accessible.clone()),
+                            ),
                         )
                 }
             }),

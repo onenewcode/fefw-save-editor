@@ -321,9 +321,9 @@ units:
   filtered_out: 現在のキャラクターは絞り込み結果にありません。
   sort_label: 並び順
   clear_filter: 絞り込みを解除
-  new_unit: "キャラ追加…"
+  new_unit: "追加"
   delete_inspected: "#{index} を削除…"
-  delete_unit: "ユニット削除…"
+  delete_unit: "削除"
   delete_dialog_title: "ユニット削除の確認"
   delete_dialog_desc: "{file} から「{unit}」を削除します。保存前なら「未保存の変更」で破棄できます。"
   empty_roster_title: "このファイルにはユニット記録がありません"

@@ -321,9 +321,9 @@ units:
   filtered_out: "Current character is not in the filtered results."
   sort_label: Sort
   clear_filter: Clear filter
-  new_unit: "Add Character…"
+  new_unit: "Add"
   delete_inspected: "Delete #{index}…"
-  delete_unit: "Delete Unit…"
+  delete_unit: "Delete"
   delete_dialog_title: "Delete Unit Confirmation"
   delete_dialog_desc: "Remove {unit} from {file}. You can discard the change from Pending Changes before saving."
   empty_roster_title: "No character records in this file"

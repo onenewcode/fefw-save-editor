@@ -91,11 +91,13 @@ pub fn search_input_box(
 
 /// A search box that fills its parent and separates the visible placeholder from the
 /// accessible name: narrow side panels show a short hint while assistive technology still
-/// hears the full field name.
+/// hears the full field name. `compact` uses the small control height and type step so the
+/// field matches `ButtonSize::Sm` controls in the same column.
 pub fn search_input_box_fluid(
     placeholder_text: impl Into<String>,
     accessible_label: impl Into<String>,
     val_signal: Signal<String>,
+    compact: bool,
 ) -> impl IntoElement {
     search_input_box_impl(
         placeholder_text.into(),
@@ -103,6 +105,7 @@ pub fn search_input_box_fluid(
         val_signal,
         false,
         true,
+        compact,
         |_| {},
     )
 }
@@ -125,7 +128,7 @@ pub fn search_input_box_auto_focus_fluid(
     val_signal: Signal<String>,
 ) -> impl IntoElement {
     let label = placeholder_text.into();
-    search_input_box_impl(label.clone(), None, val_signal, true, true, |_| {})
+    search_input_box_impl(label.clone(), None, val_signal, true, true, false, |_| {})
 }
 
 pub fn search_input_box_auto_focus(
@@ -147,6 +150,7 @@ fn search_input_box_with_focus(
         val_signal,
         focus_on_appear,
         false,
+        false,
         on_change,
     )
 }
@@ -157,6 +161,7 @@ fn search_input_box_impl(
     val_signal: Signal<String>,
     focus_on_appear: bool,
     fluid: bool,
+    compact: bool,
     on_change: impl Fn(&str) + 'static,
 ) -> impl IntoElement {
     let label = accessible_label.unwrap_or_else(|| ph.clone());
@@ -166,7 +171,6 @@ fn search_input_box_impl(
         .flex_1()
         .label(label)
         .placeholder(ph)
-        .text_sm()
         .text_color(colors::TEXT_PRIMARY)
         .value(move || val_signal.get())
         .on_change(move |new_val: &str| {
@@ -174,6 +178,11 @@ fn search_input_box_impl(
             on_change(new_val);
         })
         .element_ref(&field_ref);
+    let field = if compact {
+        field.text_xs()
+    } else {
+        field.text_sm()
+    };
     // `auto_focus` is a native-window hint the headless surface ignores; the layout callback
     // focuses the field once after it appears so the inline picker's keyboard path starts live
     // on every platform.
@@ -193,19 +202,27 @@ fn search_input_box_impl(
     } else {
         container.w(px(260.0))
     };
+    let (px_val, py_val) = if compact {
+        (px(8.0), px(3.0))
+    } else {
+        (px(10.0), px(5.0))
+    };
+    let icon = text("⌕")
+        .font_weight(FontWeight::BOLD)
+        .text_color(colors::TEXT_MUTED);
+    let icon = if compact {
+        icon.text_xs()
+    } else {
+        icon.text_sm()
+    };
     container
-        .px(px(10.0))
-        .py(px(5.0))
+        .px(px_val)
+        .py(py_val)
         .bg(colors::BG_INPUT)
         .rounded_md()
         .border(px(1.0))
         .border_color(colors::BORDER_DEFAULT)
         .gap(px(6.0))
-        .child(
-            text("⌕")
-                .text_sm()
-                .font_weight(FontWeight::BOLD)
-                .text_color(colors::TEXT_MUTED),
-        )
+        .child(icon)
         .child(field)
 }

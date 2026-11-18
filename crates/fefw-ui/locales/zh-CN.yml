@@ -321,9 +321,9 @@ units:
   filtered_out: 当前角色不在筛选结果中。
   sort_label: 排序
   clear_filter: 清除筛选
-  new_unit: "新增角色…"
+  new_unit: "新增"
   delete_inspected: "删除 #{index}…"
-  delete_unit: "删除角色…"
+  delete_unit: "删除"
   delete_dialog_title: "确认删除角色"
   delete_dialog_desc: "将从 {file} 中移除角色“{unit}”。保存前可在“待保存变更”中放弃这次修改。"
   empty_roster_title: "此文件没有角色记录"

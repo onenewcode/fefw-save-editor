@@ -91,7 +91,7 @@ fn unit_lifecycle_numeric_stats_and_mastery_actions_publish() -> Result<(), Stri
     headless.wait_for("Unit Studio")?;
     // The add flow only offers characters that exist in the game catalog: open the dialog,
     // narrow the playable cast, pick a real character and a real class, then confirm.
-    headless.press("role:button[Add Character…]")?;
+    headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
     headless.type_text("Search character name…", "Leda")?;
     headless.press("role:button[Leda]")?;
@@ -110,7 +110,7 @@ fn unit_lifecycle_numeric_stats_and_mastery_actions_publish() -> Result<(), Stri
     );
 
     // A character identity is unique: once Leda exists, the picker no longer offers her.
-    headless.press("role:button[Add Character…]")?;
+    headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
     headless.type_text("Search character name…", "Leda")?;
     assert!(
@@ -143,8 +143,8 @@ fn unit_lifecycle_numeric_stats_and_mastery_actions_publish() -> Result<(), Stri
     headless.press("role:button[Max All (S+)]")?;
     headless.wait_for("text:/All masteries were set to maximum/")?;
 
-    headless.press("role:button[Delete Unit…]")?;
-    headless.wait_for("Delete Unit Confirmation")?;
+    headless.press("id:roster-delete >> role:button")?;
+    headless.wait_for("role:dialog[Delete Unit Confirmation]")?;
     headless.press("role:dialog[Delete Unit Confirmation] >> role:button[Cancel] >> nth=0")?;
     headless.wait_for("3 units")?;
     Ok(())
@@ -1634,9 +1634,8 @@ fn deleting_a_unit_removes_its_unsettled_drafts() -> Result<(), String> {
     headless.type_text("label:Level", "150")?;
     headless.wait_for(r"text:/Changes \(1\)/")?;
 
-    headless.press("role:button[Delete Unit…]")?;
-    headless
-        .press("role:dialog[Delete Unit Confirmation] >> role:button[Delete Unit…] >> nth=0")?;
+    headless.press("id:roster-delete >> role:button")?;
+    headless.press("role:dialog[Delete Unit Confirmation] >> role:button[Delete] >> nth=0")?;
     headless.wait_for("1 units")?;
 
     headless.press("role:button >> text:/^Changes/")?;
@@ -2091,13 +2090,13 @@ fn empty_character_file_shows_an_empty_roster_instead_of_placeholders() -> Resul
     }
 
     // Both lifecycle actions explain why they cannot run instead of failing generically later.
-    headless.press("role:button[Add Character…]")?;
+    headless.press("id:roster-add >> role:button")?;
     headless.wait_for("text:/no character records to base/")?;
     assert!(
         !headless.screen().matches("label:Search character name…")?,
         "the add dialog must not open for a file with no template record"
     );
-    headless.press("role:button[Delete Unit…]")?;
+    headless.press("id:roster-delete >> role:button")?;
     headless.wait_for("text:/no character records to delete/")?;
     Ok(())
 }
@@ -2109,10 +2108,9 @@ fn deleting_the_last_unit_enters_the_empty_roster_state() -> Result<(), String> 
 
     headless.wait_for("2 units")?;
     for remaining in ["1 units", "0 units"] {
-        headless.press("role:button[Delete Unit…]")?;
-        headless.wait_for("Delete Unit Confirmation")?;
-        headless
-            .press("role:dialog[Delete Unit Confirmation] >> role:button[Delete Unit…] >> nth=0")?;
+        headless.press("id:roster-delete >> role:button")?;
+        headless.wait_for("role:dialog[Delete Unit Confirmation]")?;
+        headless.press("role:dialog[Delete Unit Confirmation] >> role:button[Delete] >> nth=0")?;
         headless.wait_for(remaining)?;
     }
     headless.wait_for("No character records in this file")?;
@@ -2181,7 +2179,7 @@ fn new_unit_dialog_supports_keyboard_choice_navigation() -> Result<(), String> {
     let mut headless = start_headless();
 
     headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Add Character…]")?;
+    headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
     headless.type_text("Search character name…", "Leda")?;
 
@@ -2452,7 +2450,7 @@ fn roster_multi_select_clears_when_the_roster_changes() -> Result<(), String> {
     let mut headless = start_headless();
     headless.wait_for("Unit Studio")?;
 
-    headless.press("role:button[Add Character…]")?;
+    headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
     headless.type_text("Search character name…", "Leda")?;
     headless.press("role:button[Leda]")?;
@@ -2476,8 +2474,7 @@ fn roster_multi_select_clears_when_the_roster_changes() -> Result<(), String> {
     headless.press("role:button[Delete #03…]")?;
     headless.wait_for("role:dialog[Delete Unit Confirmation]")?;
     let before_confirm = headless.screen().commands().len();
-    headless
-        .press("role:dialog[Delete Unit Confirmation] >> role:button[Delete Unit…] >> nth=0")?;
+    headless.press("role:dialog[Delete Unit Confirmation] >> role:button[Delete] >> nth=0")?;
     headless.wait_for("text:/0 selected/")?;
     assert!(
         headless.screen().commands()[before_confirm..]
@@ -2931,7 +2928,7 @@ fn new_unit_reveals_the_created_row() -> Result<(), String> {
     let mut headless = start_headless();
     headless.wait_for("Unit Studio")?;
     headless.wait_for("14 units")?;
-    headless.press("role:button[Add Character…]")?;
+    headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
     headless.type_text("Search character name…", "Leda")?;
     headless.press("role:button[Leda]")?;
@@ -2967,7 +2964,7 @@ fn filtered_creation_reveals_when_its_filter_clears() -> Result<(), String> {
     headless.wait_for("Unit Studio")?;
     headless.wait_for("14 units")?;
     headless.type_text("label:Search character name", "Unknown")?;
-    headless.press("role:button[Add Character…]")?;
+    headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
     headless.type_text("Search character name…", "Leda")?;
     headless.press("role:button[Leda]")?;
@@ -3008,7 +3005,7 @@ fn stale_reveal_request_does_not_scroll_a_later_selected_row() -> Result<(), Str
     // Hide the record that is about to be created, so its row never lays out and cannot
     // consume the reveal request.
     headless.type_text("label:Search character name", "Unknown")?;
-    headless.press("role:button[Add Character…]")?;
+    headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
     headless.type_text("Search character name…", "Leda")?;
     headless.press("role:button[Leda]")?;
@@ -3103,7 +3100,7 @@ fn real_save_roster_flow_smoke() -> Result<(), String> {
     headless.wait_for_gone("role:dialog[Raw Unit Record]", Duration::from_secs(3))?;
 
     // Opening and cancelling the creation dialog exercises real catalog names without writing.
-    headless.press("role:button[Add Character…]")?;
+    headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
     headless.press("role:dialog[Add Character] >> role:button[Cancel]")?;
     headless.wait_for_gone("role:dialog[Add Character]", Duration::from_secs(3))?;
@@ -3241,39 +3238,45 @@ fn dialogs_return_focus_to_their_trigger_button() -> Result<(), String> {
     headless.wait_for("Unit Studio")?;
 
     // Close with Cancel, wait for the trigger's Focus command, then Return reopens it.
-    headless.press("role:button[Add Character…]")?;
+    headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
     let before = headless.screen().commands().len();
     headless.press("role:dialog[Add Character] >> role:button[Cancel]")?;
     headless.wait_for_gone("role:dialog[Add Character]", Duration::from_secs(3))?;
-    wait_for_focus_after(&mut headless, "role:button[Add Character…]", before)?;
+    wait_for_focus_after(&mut headless, "id:roster-add >> role:button", before)?;
     headless.press_key("return")?;
     headless.wait_for("role:dialog[Add Character]")?;
     // Escape uses the dialog's own binding; it must close once and return focus too.
     let before = headless.screen().commands().len();
     headless.press_key("escape")?;
     headless.wait_for_gone("role:dialog[Add Character]", Duration::from_secs(3))?;
-    wait_for_focus_after(&mut headless, "role:button[Add Character…]", before)?;
+    wait_for_focus_after(&mut headless, "id:roster-add >> role:button", before)?;
     headless.press_key("return")?;
     headless.wait_for("role:dialog[Add Character]")?;
     headless.press("role:dialog[Add Character] >> role:button[Cancel]")?;
     headless.wait_for_gone("role:dialog[Add Character]", Duration::from_secs(3))?;
 
     // Same for the delete confirmation.
-    headless.press("role:button[Delete Unit…]")?;
-    headless.wait_for("Delete Unit Confirmation")?;
+    headless.press("id:roster-delete >> role:button")?;
+    headless.wait_for("role:dialog[Delete Unit Confirmation]")?;
     let before = headless.screen().commands().len();
     headless.press("role:dialog[Delete Unit Confirmation] >> role:button[Cancel] >> nth=0")?;
-    headless.wait_for_gone("Delete Unit Confirmation", Duration::from_secs(3))?;
-    wait_for_focus_after(&mut headless, "role:button[Delete Unit…]", before)?;
+    headless.wait_for_gone(
+        "role:dialog[Delete Unit Confirmation]",
+        Duration::from_secs(3),
+    )?;
+    wait_for_focus_after(&mut headless, "id:roster-delete >> role:button", before)?;
     headless.press_key("return")?;
-    headless.wait_for("Delete Unit Confirmation")?;
+    headless.wait_for("role:dialog[Delete Unit Confirmation]")?;
     let before = headless.screen().commands().len();
     headless.press_key("escape")?;
-    headless.wait_for_gone("Delete Unit Confirmation", Duration::from_secs(3))?;
-    wait_for_focus_after(&mut headless, "role:button[Delete Unit…]", before)?;
+    headless.wait_for_gone(
+        "role:dialog[Delete Unit Confirmation]",
+        Duration::from_secs(3),
+    )?;
+    wait_for_focus_after(&mut headless, "id:roster-delete >> role:button", before)?;
     headless.press_key("return")?;
-    headless.wait_for("Delete Unit Confirmation")?;
+    headless.wait_for("role:dialog[Delete Unit Confirmation]")?;
     headless.press("role:dialog[Delete Unit Confirmation] >> role:button[Cancel] >> nth=0")?;
     Ok(())
 }
@@ -3284,7 +3287,7 @@ fn new_unit_keyboard_tab_scopes_return_to_the_focused_button() -> Result<(), Str
     let mut headless = support::start_headless_desktop();
 
     let select_keyboard_choices = |headless: &mut nsh_testing::Headless| -> Result<(), String> {
-        headless.press("role:button[Add Character…]")?;
+        headless.press("id:roster-add >> role:button")?;
         headless.wait_for("role:dialog[Add Character]")?;
         headless.type_text("Search character name…", "Leda")?;
         headless.press_key("down")?;
@@ -3346,7 +3349,7 @@ fn new_unit_keyboard_tab_wraps_without_the_header_close() -> Result<(), String> 
     let mut headless = support::start_headless_desktop();
 
     headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Add Character…]")?;
+    headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
     headless.type_text("Search character name…", "Leda")?;
     headless.press_key("down")?;
@@ -3386,7 +3389,7 @@ fn new_unit_dialog_offers_only_real_catalog_characters() -> Result<(), String> {
     let mut headless = start_headless();
 
     headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Add Character…]")?;
+    headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
 
     // The playable cast comes from the catalog: real characters, not invented sample ids and

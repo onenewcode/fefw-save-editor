@@ -171,7 +171,7 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
         let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
         let mut headless = start_headless_at(width, height);
         headless.wait_for("Unit Studio")?;
-        headless.wait_for("role:button[Add Character…]")?;
+        headless.wait_for("id:roster-add >> role:button")?;
         headless.wait_for("Level")?;
         // The field states its own range next to the value, and the dense grids state theirs.
         headless.wait_for("1–99")?;
@@ -179,8 +179,8 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
         headless.wait_for("text:/Range 0–50/")?;
 
         for selector in [
-            "role:button[Add Character…]",
-            "role:button[Delete Unit…]",
+            "id:roster-add >> role:button",
+            "id:roster-delete >> role:button",
             "role:button[Save File]",
             "role:button[Files]",
             "role:button[Changes]",
@@ -195,7 +195,7 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
         assert_visible_text_fits(&headless, width, height);
 
         // The new-record dialog must also fit the minimum supported window.
-        headless.press("role:button[Add Character…]")?;
+        headless.press("id:roster-add >> role:button")?;
         headless.wait_for("role:dialog[Add Character]")?;
         headless.wait_for("role:dialog[Add Character] >> role:button[Add Character]")?;
         headless.wait_for("role:dialog[Add Character] >> role:button[Cancel]")?;
@@ -683,6 +683,74 @@ fn roster_header_and_filter_row_stay_inside_the_roster_card() -> Result<(), Stri
     Ok(())
 }
 
+/// The roster lifecycle actions stay short and share one row: the visible labels are the
+/// compact `Add` / `Delete` pair, stable test ids keep the selectors unambiguous, and the
+/// compact search field matches the action height.
+#[test]
+fn roster_lifecycle_actions_share_one_short_row() -> Result<(), String> {
+    for lang in ["en-US", "ja-JP", "zh-CN"] {
+        let (add_short, del_short) = match lang {
+            "en-US" => ("Add", "Delete"),
+            "ja-JP" => ("追加", "削除"),
+            "zh-CN" => ("新增", "删除"),
+            _ => unreachable!(),
+        };
+        for (width, height) in [(1280.0, 840.0), (800.0, 600.0)] {
+            let _app = IsolatedApp::new(lang, "dark", WorkspaceMode::AutoLoad);
+            let mut headless = start_headless_at(width, height);
+            headless.wait_for("#01")?;
+            for selector in [
+                "id:roster-add >> role:button",
+                "id:roster-delete >> role:button",
+            ] {
+                assert!(
+                    headless.screen().matches(selector)?,
+                    "{lang} at {width}x{height}: missing action {selector}"
+                );
+            }
+            let nodes = headless.screen().layout_nodes();
+            let add = text_node(&nodes, add_short)
+                .ok_or_else(|| format!("{lang} at {width}x{height}: no visible {add_short}"))?;
+            let del = text_node(&nodes, del_short)
+                .ok_or_else(|| format!("{lang} at {width}x{height}: no visible {del_short}"))?;
+            assert!(
+                (add.bounds.origin.y.0 - del.bounds.origin.y.0).abs() < 0.5
+                    && (add.bounds.size.height.0 - del.bounds.size.height.0).abs() < 0.5,
+                "{lang} at {width}x{height}: lifecycle actions are not on one row"
+            );
+            let icon = text_node(&nodes, "⌕")
+                .ok_or_else(|| format!("{lang} at {width}x{height}: no search icon"))?;
+            let panel = text_common_ancestor(&nodes, &["⌕", add_short])
+                .map(|(panel, _)| panel)
+                .ok_or_else(|| format!("{lang} at {width}x{height}: no roster panel"))?;
+            for node in [add, del] {
+                let left = node.bounds.origin.x.0;
+                let right = left + node.bounds.size.width.0;
+                assert!(
+                    left >= panel.bounds.origin.x.0 - 0.5
+                        && right <= panel.bounds.origin.x.0 + panel.bounds.size.width.0 + 0.5,
+                    "{lang} at {width}x{height}: action label escapes the roster panel"
+                );
+            }
+            let search = nodes
+                .iter()
+                .find(|node| node.id == icon.parent)
+                .ok_or_else(|| format!("{lang} at {width}x{height}: no search container"))?;
+            let action = nodes
+                .iter()
+                .find(|node| node.id == add.parent)
+                .ok_or_else(|| format!("{lang} at {width}x{height}: no action button"))?;
+            assert!(
+                (search.bounds.size.height.0 - action.bounds.size.height.0).abs() < 0.5,
+                "{lang} at {width}x{height}: search height {:.1} != action height {:.1}",
+                search.bounds.size.height.0,
+                action.bounds.size.height.0
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn mastery_rows_keep_the_name_rank_stepper_and_max_on_one_line() -> Result<(), String> {
     for (width, height) in [(1280.0, 840.0), (800.0, 600.0)] {
@@ -1140,7 +1208,7 @@ fn dialog_surfaces_fit_supported_windows() -> Result<(), String> {
         )?;
         check_dialog_fits(
             &mut headless,
-            "role:button[Delete Unit…]",
+            "id:roster-delete >> role:button",
             width,
             height,
             "delete unit",
