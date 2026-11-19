@@ -92,10 +92,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: sh tools/fetch_data.sh
 
-      - name: Build with the Declared MSRV
-        run: cargo build --locked --workspace
-
-      - name: Run Test Suite with the Declared MSRV
+      # `cargo test --workspace` compiles and links every library and binary of the workspace,
+      # so one invocation verifies the declared MSRV. Building the workspace first as well
+      # compiled the whole graph twice and the second link exhausted a ubuntu-latest runner's
+      # disk: rust-lld died with a SIGBUS while linking the `fefw-ui` test binary.
+      - name: Build and Test with the Declared MSRV
         shell: bash
         run: |
           export FEFW_APP_DIR="$(mktemp -d)"
