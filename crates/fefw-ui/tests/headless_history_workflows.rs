@@ -19,7 +19,7 @@ fn save_level(
     headless.wait_for(&format!("text:/version #{version}/"))
 }
 
-fn open_history_with_versions() -> Result<(IsolatedApp, support::Headless), String> {
+fn open_history_with_versions() -> Result<(IsolatedApp, nsh_testing::Headless), String> {
     let app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
     headless.wait_for("Unit Studio")?;
