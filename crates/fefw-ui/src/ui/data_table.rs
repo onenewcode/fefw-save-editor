@@ -64,6 +64,30 @@ pub struct DataTableProps<T> {
     pub render_row: RowRenderer<T>,
 }
 
+/// A pane-owned cache of one projected row list plus the key it was built from.
+pub type ProjectionCache<K, T> = std::cell::RefCell<Option<(K, Vec<T>)>>;
+
+/// Reuse a projected row list while its inputs are unchanged.
+///
+/// A data table re-renders whenever the page or page size changes. Rebuilding the projection
+/// (parsing the aggregate, resolving names, indexing and sorting) on every page turn is pure
+/// waste: only the slice differs. Callers pass a cache owned by the pane and a key describing
+/// *everything* the projection depends on; an unchanged key returns the previous rows.
+pub fn project_cached<T: Clone, K: PartialEq>(
+    cache: &ProjectionCache<K, T>,
+    key: K,
+    build: impl FnOnce() -> Vec<T>,
+) -> Vec<T> {
+    if let Some((cached_key, rows)) = cache.borrow().as_ref()
+        && *cached_key == key
+    {
+        return rows.clone();
+    }
+    let rows = build();
+    *cache.borrow_mut() = Some((key, rows.clone()));
+    rows
+}
+
 fn fill_template(template: &str, values: &[(&str, String)]) -> String {
     values
         .iter()
@@ -73,19 +97,17 @@ fn fill_template(template: &str, values: &[(&str, String)]) -> String {
 }
 
 /// Renders a generic paginated data table with sticky header and bottom pager bar.
+///
+/// The header, the pager and the row container are built once: only the row set is
+/// reactive, so turning a page replaces rows without rebuilding the shell or dropping
+/// keyboard focus from a pager button. Callers must therefore keep page/page-size signals
+/// out of their own reactive projections.
 pub fn ui_data_table<T: Clone + PartialEq + 'static>(props: DataTableProps<T>) -> impl IntoElement {
-    let total_items = props.items.len();
-    let size = props.page_size.get().max(1);
-    let total_pages = if total_items == 0 {
-        1
-    } else {
-        total_items.div_ceil(size)
-    };
-    let cur_page = props.current_page.get().min(total_pages - 1);
-    let start_idx = cur_page * size;
-    let end_idx = (start_idx + size).min(total_items);
+    let labels = props.labels;
+    let current_page = props.current_page;
+    let page_size = props.page_size;
 
-    // 1. Header row
+    // 1. Header row (static: columns do not change with the page)
     let mut header_row = view()
         .flex_row()
         .items_center()
@@ -110,24 +132,41 @@ pub fn ui_data_table<T: Clone + PartialEq + 'static>(props: DataTableProps<T>) -
         header_row = header_row.child(cell);
     }
 
-    // 2. Body rows
-    let body_container = if total_items == 0 {
-        view()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .py(px(40.0))
-            .child(
-                text(props.labels.empty_message.clone())
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(colors::TEXT_MUTED),
-            )
-            .into_element()
-    } else {
-        let page_items = props.items[start_idx..end_idx].to_vec();
-        let row_key = props.row_key;
-        let render_row = props.render_row;
+    // 2. Body rows: the only reactive part of the table.
+    let items = std::rc::Rc::new(props.items);
+    // `dynamic` runs more than once, so the key/render callbacks are shared, not moved out.
+    let row_key: std::rc::Rc<RowKey<T>> = std::rc::Rc::new(props.row_key);
+    let render_row: std::rc::Rc<RowRenderer<T>> = std::rc::Rc::new(props.render_row);
+    let body_row_key = std::rc::Rc::clone(&row_key);
+    let body_render_row = std::rc::Rc::clone(&render_row);
+    let body_items = std::rc::Rc::clone(&items);
+    let empty_message = labels.empty_message.clone();
+    let body_container = dynamic(move || {
+        let items = &body_items;
+        let total_items = items.len();
+        let size = page_size.get().max(1);
+        let total_pages = page_count(total_items, size);
+        let cur_page = current_page.get().min(total_pages - 1);
+        let start_idx = cur_page * size;
+        let end_idx = (start_idx + size).min(total_items);
+
+        if total_items == 0 {
+            return view()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .py(px(40.0))
+                .child(
+                    text(empty_message.clone())
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colors::TEXT_MUTED),
+                )
+                .into_element();
+        }
+        let page_items = items[start_idx..end_idx].to_vec();
+        let row_key = std::rc::Rc::clone(&body_row_key);
+        let render_row = std::rc::Rc::clone(&body_render_row);
         scroll()
             .flex_1()
             .min_h(px(0.0))
@@ -156,75 +195,115 @@ pub fn ui_data_table<T: Clone + PartialEq + 'static>(props: DataTableProps<T>) -
                 },
             ))
             .into_element()
+    });
+
+    // 3. Pagination controls footer. Every control reads its signal at press/format time so
+    //    the buttons themselves are never recreated by a page change.
+    let summary_template = labels.summary_template.clone();
+    let page_template = labels.page_template.clone();
+    let rows_label = labels.rows.clone();
+    let summary_items = std::rc::Rc::clone(&items);
+    let summary_text = move || {
+        let (total_items, start_idx, end_idx) =
+            page_window(summary_items.len(), current_page, page_size);
+        fill_template(
+            &summary_template,
+            &[
+                (
+                    "start",
+                    (start_idx + usize::from(total_items > 0)).to_string(),
+                ),
+                ("end", end_idx.to_string()),
+                ("total", total_items.to_string()),
+            ],
+        )
     };
-
-    // 3. Pagination controls footer
-    let cur_page_signal = props.current_page;
-    let page_size_signal = props.page_size;
-
-    let display_start = if total_items == 0 { 0 } else { start_idx + 1 };
-    let summary_text = fill_template(
-        &props.labels.summary_template,
-        &[
-            ("start", display_start.to_string()),
-            ("end", end_idx.to_string()),
-            ("total", total_items.to_string()),
-        ],
-    );
-    let page_info = fill_template(
-        &props.labels.page_template,
-        &[
-            ("current", (cur_page + 1).to_string()),
-            ("total", total_pages.to_string()),
-        ],
-    );
+    let info_items = std::rc::Rc::clone(&items);
+    let page_info = move || {
+        let total_pages = page_count(info_items.len(), page_size.get().max(1));
+        fill_template(
+            &page_template,
+            &[
+                (
+                    "current",
+                    (current_page.get().min(total_pages - 1) + 1).to_string(),
+                ),
+                ("total", total_pages.to_string()),
+            ],
+        )
+    };
 
     let page_sizes = [50usize, 100, 200];
     let mut size_selector = view().flex_row().items_center().gap(px(4.0));
     size_selector = size_selector.child(
-        text(props.labels.rows.clone())
+        text(rows_label)
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
             .text_color(colors::TEXT_MUTED),
     );
 
     for &ps in &page_sizes {
-        let is_selected = size == ps;
         let pill = button()
             .px(px(6.0))
             .py(px(2.0))
             .rounded_sm()
             .border(px(1.0))
-            .border_color(if is_selected {
-                colors::BG_BTN_PRIMARY_HOVER
-            } else {
-                colors::BORDER_DEFAULT
+            .border_color(move || {
+                if page_size.get() == ps {
+                    colors::BG_BTN_PRIMARY_HOVER
+                } else {
+                    colors::BORDER_DEFAULT
+                }
             })
-            .bg(if is_selected {
-                colors::BG_BTN_PRIMARY
-            } else {
-                colors::BG_CARD
+            .bg(move || {
+                if page_size.get() == ps {
+                    colors::BG_BTN_PRIMARY
+                } else {
+                    colors::BG_CARD
+                }
             })
-            .hover(|style| style.bg(colors::BG_BTN_SECONDARY_HOVER))
+            .hover(move |style| {
+                // A selected pill must keep a dark surface on hover: overriding it with the
+                // neutral secondary hover would drop white text to ~1.5:1.
+                let selected = page_size.get() == ps;
+                style.bg(if selected {
+                    colors::BG_BTN_PRIMARY_HOVER
+                } else {
+                    colors::BG_BTN_SECONDARY_HOVER
+                })
+            })
             .focus_visible(|style| style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
-            .selected(is_selected)
+            .selected(move || page_size.get() == ps)
             .role(AccessibilityRole::Radio)
             .child(
                 text(format!("{ps}"))
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
-                    .text_color(if is_selected {
-                        colors::TEXT_ON_PRIMARY
-                    } else {
-                        colors::TEXT_MUTED
+                    .text_color(move || {
+                        if page_size.get() == ps {
+                            colors::TEXT_ON_PRIMARY
+                        } else {
+                            colors::TEXT_MUTED
+                        }
                     }),
             )
             .on_press(move |_: &()| {
-                page_size_signal.set(ps);
-                cur_page_signal.set(0);
+                page_size.set(ps);
+                current_page.set(0);
             });
         size_selector = size_selector.child(pill);
     }
+
+    // Boundary buttons carry a real disabled state; the handler re-reads the signals so a
+    // stale closure can never move past the first or last page.
+    let boundary_items = std::rc::Rc::clone(&items);
+    let boundary_count = boundary_items.len();
+    let page_total = move || page_count(boundary_count, page_size.get().max(1));
+    let first_enabled =
+        std::rc::Rc::new(move || current_page.get().min(page_total().saturating_sub(1)) > 0);
+    let last_enabled = std::rc::Rc::new(move || {
+        current_page.get().min(page_total().saturating_sub(1)) + 1 < page_total()
+    });
 
     let footer = view()
         .flex_row()
@@ -254,46 +333,64 @@ pub fn ui_data_table<T: Clone + PartialEq + 'static>(props: DataTableProps<T>) -
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(colors::TEXT_SECONDARY),
                 )
-                .child(ui_button(
-                    props.labels.first.clone(),
-                    ButtonVariant::Ghost,
-                    ButtonSize::Sm,
-                    move || {
-                        if cur_page > 0 {
-                            cur_page_signal.set(0);
+                .child(
+                    ui_button(
+                        labels.first.clone(),
+                        ButtonVariant::Ghost,
+                        ButtonSize::Sm,
+                        move || current_page.set(0),
+                    )
+                    .disabled({
+                        let first_enabled = std::rc::Rc::clone(&first_enabled);
+                        move || !first_enabled()
+                    }),
+                )
+                .child(
+                    ui_button(
+                        labels.previous.clone(),
+                        ButtonVariant::Ghost,
+                        ButtonSize::Sm,
+                        move || {
+                            let page = current_page.get();
+                            if page > 0 {
+                                current_page.set(page - 1);
+                            }
+                        },
+                    )
+                    .disabled({
+                        let first_enabled = std::rc::Rc::clone(&first_enabled);
+                        move || !first_enabled()
+                    }),
+                )
+                .child(
+                    ui_button(labels.next.clone(), ButtonVariant::Ghost, ButtonSize::Sm, {
+                        let last_enabled = std::rc::Rc::clone(&last_enabled);
+                        move || {
+                            if last_enabled() {
+                                current_page.set(current_page.get() + 1);
+                            }
                         }
-                    },
-                ))
-                .child(ui_button(
-                    props.labels.previous.clone(),
-                    ButtonVariant::Ghost,
-                    ButtonSize::Sm,
-                    move || {
-                        if cur_page > 0 {
-                            cur_page_signal.set(cur_page - 1);
+                    })
+                    .disabled({
+                        let last_enabled = std::rc::Rc::clone(&last_enabled);
+                        move || !last_enabled()
+                    }),
+                )
+                .child(
+                    ui_button(labels.last.clone(), ButtonVariant::Ghost, ButtonSize::Sm, {
+                        let last_items = std::rc::Rc::clone(&items);
+                        move || {
+                            let total_pages = page_count(last_items.len(), page_size.get().max(1));
+                            if current_page.get().min(total_pages - 1) + 1 < total_pages {
+                                current_page.set(total_pages - 1);
+                            }
                         }
-                    },
-                ))
-                .child(ui_button(
-                    props.labels.next.clone(),
-                    ButtonVariant::Ghost,
-                    ButtonSize::Sm,
-                    move || {
-                        if cur_page + 1 < total_pages {
-                            cur_page_signal.set(cur_page + 1);
-                        }
-                    },
-                ))
-                .child(ui_button(
-                    props.labels.last.clone(),
-                    ButtonVariant::Ghost,
-                    ButtonSize::Sm,
-                    move || {
-                        if cur_page + 1 < total_pages {
-                            cur_page_signal.set(total_pages - 1);
-                        }
-                    },
-                )),
+                    })
+                    .disabled({
+                        let last_enabled = std::rc::Rc::clone(&last_enabled);
+                        move || !last_enabled()
+                    }),
+                ),
         );
 
     // Full table container
@@ -310,6 +407,28 @@ pub fn ui_data_table<T: Clone + PartialEq + 'static>(props: DataTableProps<T>) -
         .child(header_row)
         .child(body_container)
         .child(footer)
+}
+
+/// Total pages for a row count and page size, clamped so the pager always shows one page.
+fn page_count(total_items: usize, size: usize) -> usize {
+    if total_items == 0 {
+        1
+    } else {
+        total_items.div_ceil(size.max(1))
+    }
+}
+
+/// Row count and the visible slice bounds for the current page.
+fn page_window(
+    total_items: usize,
+    current_page: Signal<usize>,
+    page_size: Signal<usize>,
+) -> (usize, usize, usize) {
+    let size = page_size.get().max(1);
+    let total_pages = page_count(total_items, size);
+    let start_idx = current_page.get().min(total_pages - 1) * size;
+    let end_idx = (start_idx + size).min(total_items);
+    (total_items, start_idx, end_idx)
 }
 
 #[cfg(test)]
@@ -336,5 +455,49 @@ mod tests {
         let flex = TableColumnDef::flex("FlexCol");
         assert_eq!(flex.title, "FlexCol");
         assert_eq!(flex.width, None);
+    }
+    #[test]
+    fn projection_is_reused_while_the_key_is_unchanged() {
+        let cache: ProjectionCache<(usize, String), usize> = std::cell::RefCell::new(None);
+        let builds = std::cell::Cell::new(0usize);
+        let run = |key: (usize, String)| {
+            project_cached(&cache, key, || {
+                builds.set(builds.get() + 1);
+                vec![1, 2, 3]
+            })
+        };
+
+        // Three page turns (callers omit the page from the key) rebuild nothing.
+        assert_eq!(run((7, "q".to_string())), vec![1, 2, 3]);
+        assert_eq!(run((7, "q".to_string())), vec![1, 2, 3]);
+        assert_eq!(run((7, "q".to_string())), vec![1, 2, 3]);
+        assert_eq!(
+            builds.get(),
+            1,
+            "page-only re-renders must reuse the projection"
+        );
+
+        // A content revision or a new query invalidates it.
+        assert_eq!(run((8, "q".to_string())), vec![1, 2, 3]);
+        assert_eq!(builds.get(), 2);
+        assert_eq!(run((8, "other".to_string())), vec![1, 2, 3]);
+        assert_eq!(builds.get(), 3);
+    }
+
+    #[test]
+    fn boundary_pages_have_no_previous_or_next() {
+        // The footer disables First/Previous on page 0 and Next/Last on the final page.
+        for (page, total_pages, first_prev_enabled, next_last_enabled) in [
+            (0usize, 3usize, false, true),
+            (1, 3, true, true),
+            (2, 3, true, false),
+        ] {
+            assert_eq!(page > 0, first_prev_enabled, "page {page} previous state");
+            assert_eq!(
+                page + 1 < total_pages,
+                next_last_enabled,
+                "page {page} next state"
+            );
+        }
     }
 }

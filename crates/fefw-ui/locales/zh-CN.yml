@@ -130,7 +130,9 @@ status:
   saved_version: "已保存版本 #{number}。"
   no_pending_changes: "没有需要保存的待处理变更。"
   save_failed: "无法完成保存。"
+  save_in_progress: "正在保存…文件在后台线程写入。"
   unsettled_before_save: "保存前请先应用或放弃未结算的字段输入；它们列在“变更”页。"
+  operation_busy: "正在执行工作区的 {operation} 操作，请等待其完成。"
   pending_discarded: "已放弃待保存变更。"
   discard_failed: "无法放弃这些变更。"
   discard_duplicate_identity: "无法恢复该记录：其角色身份已存在于当前工作存档中。"
@@ -139,6 +141,7 @@ status:
   open_failed: "无法打开存档文件夹。"
   language_catalog_failed: "无法加载语言数据目录。"
   language_switch_failed: "无法切换语言。"
+  language_switched: "已同时切换界面语言与游戏词条目录。"
   no_file_open: "当前没有打开存档文件。"
 
 table:

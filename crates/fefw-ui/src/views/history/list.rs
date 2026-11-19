@@ -6,6 +6,7 @@ use fefw_core::infra::history::version::{VersionRecord, VersionSourceKind};
 
 use crate::state::AppState;
 use crate::state::history::HistorySubMode;
+use crate::state::operations::WorkspaceCoordinator;
 use crate::theme::colors;
 use crate::ui::{
     BadgeVariant, ButtonSize, ButtonVariant, card_panel, search_input_box_with_change, ui_badge,
@@ -25,6 +26,9 @@ pub fn history_list_pane(
 ) -> impl IntoElement {
     let revision = signal(state.with(|s| s.history_view.catalog_revision));
     let pending_delete = signal(None::<u64>);
+    // Set while a delete is on the blocking worker. The confirm buttons stay mounted (the
+    // task's owner must outlive the spawn) and a second press is ignored until it clears.
+    let deleting = signal(false);
     let bump = move || revision.update(|value| *value = value.wrapping_add(1));
 
     view()
@@ -214,37 +218,85 @@ pub fn history_list_pane(
                                 ButtonVariant::Danger,
                                 ButtonSize::Sm,
                                 move || {
-                                    let outcome = state.with(|s| {
-                                        s.history_repo
-                                            .as_mut()
-                                            .ok_or_else(|| "No history folder is open.".to_string())
-                                            .and_then(|repo| {
-                                                repo.delete_versions(&[version_id])
-                                                    .map_err(|error| error.to_string())
-                                            })
+                                    // Build the delete on the engine, run the redb write + object
+                                    // GC on a blocking worker, then install the result. The
+                                    // catalog is bumped only after the write lands.
+                                    if deleting.get() {
+                                        return;
+                                    }
+                                    let job = state.with(|s| {
+                                        WorkspaceCoordinator::prepare_history_delete(
+                                            s,
+                                            vec![version_id],
+                                        )
                                     });
-                                    pending_delete.set(None);
-                                    match outcome {
-                                        Ok(_) => status_text.set(Some((
-                                            state.with(|s| {
-                                                s.t("history.deleted")
-                                                    .replace("{version}", &number.to_string())
-                                            }),
-                                            false,
-                                        ))),
+                                    deleting.set(true);
+                                    match job {
+                                        Ok(job) => {
+                                            let slot: std::sync::Arc<
+                                                std::sync::Mutex<Option<Result<usize, String>>>,
+                                            > = std::sync::Arc::new(std::sync::Mutex::new(None));
+                                            {
+                                                let slot = std::sync::Arc::clone(&slot);
+                                                blocking(move || {
+                                                    let outcome =
+                                                        job.execute().map_err(|e| e.to_string());
+                                                    if let Ok(mut slot) = slot.lock() {
+                                                        *slot = Some(outcome);
+                                                    }
+                                                });
+                                            }
+                                            spawn(async move {
+                                                let outcome = loop {
+                                                    let taken = slot
+                                                        .lock()
+                                                        .ok()
+                                                        .and_then(|mut slot| slot.take());
+                                                    if let Some(outcome) = taken {
+                                                        break outcome;
+                                                    }
+                                                    timer(std::time::Duration::from_millis(10))
+                                                        .await;
+                                                };
+                                                match outcome {
+                                                    Ok(_) => {
+                                                        let message = state.with(|s| {
+                                                            s.history_view.catalog_revision = s
+                                                                .history_view
+                                                                .catalog_revision
+                                                                .wrapping_add(1);
+                                                            s.t("history.deleted").replace(
+                                                                "{version}",
+                                                                &number.to_string(),
+                                                            )
+                                                        });
+                                                        status_text.set(Some((message, false)));
+                                                        deleting.set(false);
+                                                        pending_delete.set(None);
+                                                    }
+                                                    Err(error) => {
+                                                        tracing::warn!(
+                                                            %error,
+                                                            "history delete failed"
+                                                        );
+                                                        let message = state
+                                                            .with(|s| s.t("history.action_failed"));
+                                                        status_text.set(Some((message, true)));
+                                                        deleting.set(false);
+                                                    }
+                                                }
+                                                bump();
+                                            });
+                                        }
                                         Err(error) => {
-                                            tracing::warn!(%error, "history delete failed");
-                                            status_text.set(Some((
-                                                state.with(|s| s.t("history.action_failed")),
-                                                true,
-                                            )));
+                                            tracing::warn!(%error, "history delete unavailable");
+                                            let message =
+                                                state.with(|s| s.t("history.action_failed"));
+                                            status_text.set(Some((message, true)));
+                                            deleting.set(false);
+                                            bump();
                                         }
                                     }
-                                    state.with(|s| {
-                                        s.history_view.catalog_revision =
-                                            s.history_view.catalog_revision.wrapping_add(1);
-                                    });
-                                    bump();
                                 },
                             ))
                             .child(ui_button(

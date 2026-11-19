@@ -130,7 +130,9 @@ status:
   saved_version: "バージョン #{number} を保存しました。"
   no_pending_changes: "保存する未確定の変更はありません。"
   save_failed: "保存を完了できませんでした。"
+  save_in_progress: "保存中… ファイルはバックグラウンドで書き込まれます。"
   unsettled_before_save: "保存する前に未確定の入力を適用するか破棄してください。変更ページに一覧があります。"
+  operation_busy: "ワークスペースの{operation}を実行中です。完了までお待ちください。"
   pending_discarded: "未保存の変更を破棄しました。"
   discard_failed: "変更を破棄できませんでした。"
   discard_duplicate_identity: "このレコードを復元できません。同じキャラクター識別子が作業中のセーブに既に存在します。"
@@ -139,6 +141,7 @@ status:
   open_failed: "セーブフォルダを開けませんでした。"
   language_catalog_failed: "言語カタログを読み込めませんでした。"
   language_switch_failed: "言語を切り替えられませんでした。"
+  language_switched: "言語とゲームカタログを同時に切り替えました。"
   no_file_open: "セーブファイルが開かれていません。"
 
 table:

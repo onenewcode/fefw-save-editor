@@ -18,8 +18,9 @@ use fefw_core::app::workspace::{
 };
 use fefw_core::domain::preset::UnitPreset;
 use fefw_core::domain::{Difficulty, GameMode, SaveFile};
+use fefw_core::error::SaveError;
 use fefw_core::infra::history::HistoryRepository;
-use fefw_core::infra::history::version::VersionSourceKind;
+use fefw_core::infra::history::version::{VersionId, VersionRecord, VersionSourceKind};
 use fefw_core::infra::sniffer::SlotInfo;
 
 use crate::config::AppConfig;
@@ -51,6 +52,12 @@ pub struct AppState {
     pub history_view: HistoryViewState,
 
     pub status_message: Option<(String, bool)>,
+    /// The workspace operation currently holding the disk/history path, if any.
+    ///
+    /// Save, restore and open mutate the same files, history database and pending marker, so
+    /// they run one at a time. A second request while one is in flight is refused with a
+    /// visible busy status instead of racing the first one's plan.
+    pub busy_operation: Option<WorkspaceOperation>,
     /// Toolbar projection of pending domain changes plus active-file drafts.
     pub pending_change_count: Option<nsh_core::prelude::Signal<usize>>,
     pub i18n: Arc<UiI18n>,
@@ -67,6 +74,47 @@ pub struct AppState {
     pub selected_unit_idx: usize,
     pub convoy_search: String,
     pub flag_search: String,
+}
+
+/// A long-running workspace operation that must not overlap another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceOperation {
+    Open,
+    Save,
+    Restore,
+    Discard,
+}
+
+impl WorkspaceOperation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Save => "save",
+            Self::Restore => "restore",
+            Self::Discard => "discard",
+        }
+    }
+}
+
+/// Runs one workspace operation, publishing a busy status and refusing overlaps.
+///
+/// The guard clears on every exit path, so a failed operation never leaves the editor
+/// permanently "busy". Callers keep their existing result handling; this only serialises.
+pub fn run_exclusive<T>(
+    state: &mut AppState,
+    operation: WorkspaceOperation,
+    body: impl FnOnce(&mut AppState) -> Result<T, SaveError>,
+) -> Result<T, SaveError> {
+    if let Some(current) = state.busy_operation {
+        return Err(SaveError::Corrupted(format!(
+            "a workspace {} is already in progress",
+            current.as_str()
+        )));
+    }
+    state.busy_operation = Some(operation);
+    let result = body(state);
+    state.busy_operation = None;
+    result
 }
 
 impl Default for AppState {
@@ -128,6 +176,7 @@ impl AppState {
             history_view: HistoryViewState::default(),
 
             status_message,
+            busy_operation: None,
             pending_change_count: None,
             i18n,
             catalog: Arc::new(RwLock::new(catalog)),
@@ -154,33 +203,57 @@ impl AppState {
         false
     }
 
+    /// Switch the UI bundle and the game catalog together.
+    ///
+    /// Both sides are validated before anything is committed: a missing or corrupt catalog
+    /// must leave the previous, confirmed language pair (UI strings, catalog, preference and
+    /// the settings selection) untouched instead of persisting a half-switched state.
     pub fn set_app_language(&mut self, code: &str) -> bool {
-        if !self.i18n.set_locale(code) {
+        let Some(locale) = self.i18n.locale_meta(code) else {
+            let message = self.t("status.language_switch_failed");
+            self.status_message = Some((message, true));
+            return false;
+        };
+        // Validate the UI bundle for the requested locale before committing anything.
+        if !self.i18n.bundle_available(code) {
+            let message = self.t("status.language_switch_failed");
+            self.status_message = Some((message, true));
+            return false;
+        }
+        // Validate the catalog for the requested pair in a private resolver before touching
+        // live state, so a failure leaves the current UI/catalog pair intact.
+        let mut probe = CatalogResolver::new();
+        if let Err(error) = probe.load_active_language(locale.catalog_code()) {
+            warn!(
+                locale = %code,
+                catalog = locale.catalog_code(),
+                error = %error,
+                "refusing to switch: catalog for the requested language is unavailable"
+            );
+            let message = self.t("status.language_switch_failed");
+            self.status_message = Some((message, true));
             return false;
         }
 
-        self.current_language = self.i18n.current_locale();
-        if let Some(locale) = self.i18n.active_locale()
-            && let Ok(mut catalog) = self.catalog.write()
-        {
-            if let Err(error) = catalog.load_active_language(locale.catalog_code()) {
-                warn!(
-                    locale = %code,
-                    catalog = locale.catalog_code(),
-                    error = %error,
-                    "failed to switch language catalog"
-                );
-                self.status_message = Some((self.t("status.language_switch_failed"), true));
-            } else {
-                info!(
-                    locale = %code,
-                    catalog = locale.catalog_code(),
-                    "switched UI and catalog language"
-                );
-            }
+        // Commit: UI locale, then the already-validated catalog, then the preference.
+        if !self.i18n.set_locale(code) {
+            let message = self.t("status.language_switch_failed");
+            self.status_message = Some((message, true));
+            return false;
         }
+        if let Ok(mut live) = self.catalog.write() {
+            *live = probe;
+        }
+        self.current_language = self.i18n.current_locale();
         self.config.current_language = Some(self.current_language.clone());
         self.config.save();
+        info!(
+            locale = %code,
+            catalog = locale.catalog_code(),
+            "switched UI and catalog language"
+        );
+        let message = self.t("status.language_switched");
+        self.status_message = Some((message, false));
         true
     }
 
@@ -389,7 +462,16 @@ impl AppState {
     }
 
     pub fn load_folder(&mut self, folder: PathBuf) -> bool {
-        match WorkspaceCoordinator::open_folder(self, folder.clone()) {
+        if let Some(busy) = self.busy_operation {
+            let message = self
+                .t("status.operation_busy")
+                .replace("{operation}", busy.as_str());
+            self.status_message = Some((message, true));
+            return false;
+        }
+        match run_exclusive(self, WorkspaceOperation::Open, |state| {
+            WorkspaceCoordinator::open_folder(state, folder.clone())
+        }) {
             Ok(_) => {
                 self.config.last_game_folder = Some(folder);
                 self.config.save();
@@ -405,25 +487,51 @@ impl AppState {
 
     pub fn switch_file(&mut self, file_id: FileId) {
         self.current_file_id = Some(file_id);
+        // Keep the displayed position derived from the selected identity.
+        if let Some(index) = self
+            .available_slots
+            .iter()
+            .position(|slot| slot.file_id == Some(file_id.0))
+        {
+            self.active_slot_idx = index;
+        }
         self.sync_active_save_file();
     }
 
+    /// Switches to a slot by index, resolving the document through its `FileId` (never
+    /// through the display name, which is not an identity).
     pub fn switch_slot(&mut self, target_idx: usize) -> bool {
-        if target_idx < self.available_slots.len() {
-            let slot = &self.available_slots[target_idx];
-            let matching_id = self.session.as_ref().and_then(|sess| {
-                sess.documents
-                    .iter()
-                    .find(|d| d.entry.display_path == slot.name)
-                    .map(|d| d.entry.file_id)
-            });
-            if let Some(fid) = matching_id {
-                self.active_slot_idx = target_idx;
-                self.switch_file(fid);
-                return true;
-            }
+        let Some(file_id) = self
+            .available_slots
+            .get(target_idx)
+            .and_then(|slot| slot.file_id)
+            .map(FileId)
+        else {
+            return false;
+        };
+        if self
+            .session
+            .as_ref()
+            .and_then(|s| s.get_document(file_id))
+            .is_none()
+        {
+            return false;
         }
-        false
+        self.active_slot_idx = target_idx;
+        self.switch_file(file_id);
+        true
+    }
+
+    /// Publishes one file selection: the id, the derived slot index and the file revision.
+    pub fn select_file(&mut self, file_id: FileId) {
+        self.switch_file(file_id);
+        if let Some(index) = self
+            .available_slots
+            .iter()
+            .position(|slot| slot.file_id == Some(file_id.0))
+        {
+            self.active_slot_idx = index;
+        }
     }
 
     pub fn next_slot(&mut self) -> bool {
@@ -447,6 +555,12 @@ impl AppState {
     }
 
     pub fn active_slot_name(&self) -> String {
+        // The selected document is the source of truth; the slot list only supplies order.
+        if let Some(fid) = self.current_file_id
+            && let Some(doc) = self.session.as_ref().and_then(|s| s.get_document(fid))
+        {
+            return doc.entry.display_path.clone();
+        }
         if let Some(slot) = self.available_slots.get(self.active_slot_idx) {
             slot.name.clone()
         } else if let Some(fid) = self.current_file_id {
@@ -494,7 +608,18 @@ impl AppState {
             self.status_message = Some((self.t("status.unsettled_before_save"), true));
             return;
         }
-        match WorkspaceCoordinator::save_all(self) {
+        if let Some(busy) = self.busy_operation {
+            // A save while another operation holds the disk would build its plan against
+            // bytes the first one is about to replace.
+            let message = self
+                .t("status.operation_busy")
+                .replace("{operation}", busy.as_str());
+            self.status_message = Some((message, true));
+            return;
+        }
+        match run_exclusive(self, WorkspaceOperation::Save, |state| {
+            WorkspaceCoordinator::save_all(state)
+        }) {
             Ok(SaveOutcome::Saved { display_number, .. }) => {
                 self.is_dirty = false;
                 self.status_message = Some((
@@ -512,6 +637,26 @@ impl AppState {
                 self.status_message = Some((self.t("status.save_failed"), true));
             }
         }
+    }
+
+    /// Restores a version through the shared exclusivity guard.
+    ///
+    /// Restore rewrites every managed file and publishes a new version, so it must not
+    /// interleave with a save or another restore.
+    pub fn restore_version(&mut self, version_id: VersionId) -> Result<VersionRecord, SaveError> {
+        if let Some(busy) = self.busy_operation {
+            let message = self
+                .t("status.operation_busy")
+                .replace("{operation}", busy.as_str());
+            self.status_message = Some((message, true));
+            return Err(SaveError::Corrupted(format!(
+                "a workspace {} is already in progress",
+                busy.as_str()
+            )));
+        }
+        run_exclusive(self, WorkspaceOperation::Restore, |state| {
+            WorkspaceCoordinator::restore_version(state, version_id)
+        })
     }
 
     pub fn discard_scope(&mut self, scope: DiscardScope) {
@@ -1084,6 +1229,7 @@ impl AppState {
                 file_id,
                 flag_hash: hash,
                 value,
+                occurrence: None,
             };
             let result = session.apply_intent(intent).map_err(|e| e.to_string())?;
             self.sync_active_save_file();
@@ -1099,6 +1245,35 @@ impl AppState {
             self.status_message = Some((self.t("status.command_succeeded"), false));
             Ok(())
         }
+    }
+
+    /// Set a specific duplicate-hash flag occurrence through the typed intent.
+    pub fn set_flag_at(
+        &mut self,
+        map_index: usize,
+        entry_index: usize,
+        hash: u32,
+        value: i32,
+    ) -> Result<(), String> {
+        let file_id = self.active_file_id()?;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| "No active workspace session".to_string())?;
+        let intent = EditIntent::SetFlag {
+            file_id,
+            flag_hash: hash,
+            value,
+            occurrence: Some((map_index, entry_index)),
+        };
+        let result = session.apply_intent(intent).map_err(|e| e.to_string())?;
+        self.sync_active_save_file();
+        self.is_dirty = self.is_dirty();
+        self.refresh_pending_change_count();
+        if let EditResult::Applied { .. } = result {
+            self.status_message = Some((self.t("status.command_succeeded"), false));
+        }
+        Ok(())
     }
 
     pub fn set_support_points(&mut self, pair_hash: u32, points: u32) -> Result<(), String> {

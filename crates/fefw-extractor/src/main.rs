@@ -7,12 +7,13 @@ mod item_table;
 mod msbt;
 mod romfs;
 
-use std::collections::{BTreeMap, HashMap, btree_map::Entry};
+use std::collections::{BTreeMap, HashMap, btree_map::Entry, hash_map::Entry as HashEntry};
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use diagnostics::{ExtractionReport, is_safe_path_component, preview, sample_debug};
 use export::{CatalogExporter, LanguageCatalogBundle, LocalizedEntity};
+use fefw_assets::ItemKind;
 use fefw_core::{Result, SaveError};
 use tracing::{debug, error, info, warn};
 
@@ -434,10 +435,19 @@ fn extract(
 
             let (table, kind) = if identifier.starts_with("IID_") || identifier.starts_with("MIID_")
             {
-                let kind = item_table
-                    .get(identifier)
-                    .map(|kind| kind.as_str().to_string());
-                ("items", kind)
+                let kind = lookup_item_kind(&item_table, identifier);
+                if kind.is_none() {
+                    report.fallback(
+                        STAGE,
+                        "missing_item_kind",
+                        "item category defaults to Other",
+                        format!(
+                            "language={lang_code}, id={}, hash={hex_hash}",
+                            preview(identifier)
+                        ),
+                    );
+                }
+                ("items", kind.map(|kind| kind.as_str().to_string()))
             } else if identifier.starts_with("JID_") || identifier.starts_with("MJID_") {
                 ("jobs", None)
             } else if identifier.starts_with("SID_") || identifier.starts_with("MSID_") {
@@ -524,6 +534,16 @@ fn extract(
     Ok(())
 }
 
+/// Resolve an item's native category. `Item.bin` records `MIID_` keys, while extraction
+/// derives a canonical `IID_` identifier from them; fall back to the `MIID_` counterpart
+/// so a derived item keeps its native kind instead of defaulting to `Other`.
+fn lookup_item_kind(item_table: &HashMap<String, ItemKind>, identifier: &str) -> Option<ItemKind> {
+    item_table.get(identifier).copied().or_else(|| {
+        let suffix = identifier.strip_prefix("IID_")?;
+        item_table.get(&format!("MIID_{suffix}")).copied()
+    })
+}
+
 fn build_ja_reverse(
     extractor: &romfs::RomFsExtractor,
     report: &mut ExtractionReport,
@@ -551,14 +571,21 @@ fn build_ja_reverse(
     let mut reverse = HashMap::with_capacity(pairs.len());
     let mut duplicates = Vec::new();
     for (key, value) in pairs {
-        if reverse.insert(value.clone(), key.clone()).is_some() {
-            report.ignored(
-                STAGE,
-                "duplicate_ja_message_value",
-                "keeping the first Japanese identifier alias",
-                format!("label={}, value={}", preview(&key), preview(&value)),
-            );
-            duplicates.push(key);
+        // `pairs` is sorted ascending; keep the first identifier for a duplicated
+        // display value so the log line stays truthful ("keeping the first").
+        match reverse.entry(value.clone()) {
+            HashEntry::Vacant(slot) => {
+                slot.insert(key);
+            }
+            HashEntry::Occupied(_) => {
+                report.ignored(
+                    STAGE,
+                    "duplicate_ja_message_value",
+                    "keeping the first Japanese identifier alias",
+                    format!("label={}, value={}", preview(&key), preview(&value)),
+                );
+                duplicates.push(key);
+            }
         }
     }
     if !duplicates.is_empty() {
@@ -577,4 +604,34 @@ fn is_known_entity_id(value: &str) -> bool {
     ]
     .iter()
     .any(|prefix| value.starts_with(prefix))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_lookup_item_kind_prefers_exact_then_miid_alias() {
+        let mut table: HashMap<String, ItemKind> = HashMap::new();
+        table.insert("MIID_PROBE_ITEM".to_string(), ItemKind::Lance);
+        table.insert("IID_SHARED".to_string(), ItemKind::Sword);
+
+        // A derived `IID_` identifier resolves through its `MIID_` counterpart.
+        assert_eq!(
+            lookup_item_kind(&table, "IID_PROBE_ITEM"),
+            Some(ItemKind::Lance)
+        );
+        // An exact key always wins over the alias path.
+        assert_eq!(
+            lookup_item_kind(&table, "IID_SHARED"),
+            Some(ItemKind::Sword)
+        );
+        // `MIID_` keys resolve exactly and are never aliased again.
+        assert_eq!(
+            lookup_item_kind(&table, "MIID_PROBE_ITEM"),
+            Some(ItemKind::Lance)
+        );
+        // Unknown identifiers stay unknown so the caller can diagnose `Other`.
+        assert_eq!(lookup_item_kind(&table, "IID_MISSING"), None);
+    }
 }

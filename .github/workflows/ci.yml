@@ -52,5 +52,52 @@ jobs:
       - name: Clippy Linter Check
         run: cargo clippy --all-targets -- -D warnings
 
+      # The headless UI integration tests each start a full NSH engine and share one
+      # process-wide environment lock; in parallel their engine threads starve later waits and
+      # flake on loaded CI runners. Run the suite single-threaded with an isolated app
+      # directory, exactly as docs/testing/README.md prescribes.
       - name: Run Test Suite
-        run: cargo test --all-targets
+        shell: bash
+        run: |
+          export FEFW_APP_DIR="$(mktemp -d)"
+          cargo test --all-targets -- --test-threads=1
+
+  msrv:
+    name: Minimum Supported Rust Version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      # The workspace declares `rust-version`; build and test with exactly that toolchain so
+      # the declaration is verified instead of only the rolling stable channel.
+      - name: Setup Rust Toolchain (declared MSRV)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97"
+
+      - name: Setup Rust Compilation Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ubuntu-latest-msrv-cargo-cache
+
+      - name: Install Linux System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
+
+      - name: Fetch Game Catalog Data
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: sh tools/fetch_data.sh
+
+      # `cargo test --workspace` compiles and links every library and binary of the workspace,
+      # so one invocation verifies the declared MSRV. Building the workspace first as well
+      # compiled the whole graph twice and the second link exhausted a ubuntu-latest runner's
+      # disk: rust-lld died with a SIGBUS while linking the `fefw-ui` test binary.
+      - name: Build and Test with the Declared MSRV
+        shell: bash
+        run: |
+          export FEFW_APP_DIR="$(mktemp -d)"
+          cargo test --locked --workspace -- --test-threads=1

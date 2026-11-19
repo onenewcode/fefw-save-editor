@@ -324,6 +324,7 @@ fn render_editor_workspace(
                             flags_page,
                             flags_page_size,
                             flags_sort,
+                            is_dirty,
                         )
                         .into_element(),
                     }

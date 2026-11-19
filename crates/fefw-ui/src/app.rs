@@ -10,6 +10,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use nsh_core::desktop::WindowAttributes;
+use nsh_core::element::desktop::current_window;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
@@ -179,6 +181,24 @@ pub fn FefwSaveEditorApp(
     let theme_signal = signal(state.with(|s| s.theme_mode));
     let settings_open = signal(false);
     let close_confirm_open = signal(false);
+    // Confirmation for quitting the whole application (as opposed to closing the current file).
+    let quit_confirm_open = signal(false);
+    // Intercept the window close button: with unsaved work the app keeps the session open
+    // and asks first; a clean workspace closes immediately. `close_on_press: false` stops the
+    // default close until the handler decides.
+    {
+        let window = current_window();
+        let mut attributes = WindowAttributes::default();
+        attributes.close_on_press = Some(false);
+        window.set(attributes);
+        window.on_close_press(move |_reason| {
+            if is_dirty.get() {
+                quit_confirm_open.set(true);
+            } else {
+                current_window().close();
+            }
+        });
+    }
     let folder_dialog_open = signal(false);
     let folder_dialog_path = signal(state.with(|s| {
         s.config
@@ -311,6 +331,7 @@ pub fn FefwSaveEditorApp(
         folder_dialog_open.set(false);
         roster_queries.borrow_mut().clear();
         roster_query_file.set(None);
+        roster_search.set(String::new());
         roster_sorts.borrow_mut().clear();
         roster_sort_file.set(None);
         roster_scrolls.get_untracked().borrow_mut().clear();
@@ -463,6 +484,25 @@ pub fn FefwSaveEditorApp(
             move || {
                 open_folder_after_close.set(false);
             },
+        ))
+        .child(confirm_dialog(
+            quit_confirm_open,
+            move || {
+                let _ = lang_signal.get();
+                ConfirmDialogProps {
+                    title: state.with(|s| s.t("settings.close_confirm_title")),
+                    message: state.with(|s| s.t("settings.close_confirm_desc")),
+                    variant: DialogVariant::Warning,
+                    badge_text: state.with(|s| s.t("dialog.warning")),
+                    confirm_text: state.with(|s| s.t("settings.discard_close")),
+                    cancel_text: state.with(|s| s.t("action.cancel")),
+                }
+            },
+            move || {
+                // Confirmed quitting with unsaved work: close the window for real now.
+                current_window().close();
+            },
+            move || {},
         ))
         .child(directory_dialog(
             folder_dialog_open,

@@ -130,7 +130,9 @@ status:
   saved_version: "Saved version #{number}."
   no_pending_changes: "There are no pending changes to save."
   save_failed: "The save could not be completed."
+  save_in_progress: "Saving… the file is written on a background thread."
   unsettled_before_save: "Apply or discard the unsettled field inputs before saving; they are listed in Changes."
+  operation_busy: "A workspace {operation} is already in progress; wait for it to finish."
   pending_discarded: "Pending changes were discarded."
   discard_failed: "The changes could not be discarded."
   discard_duplicate_identity: "Cannot restore this record: its character identity is already present in the working save."
@@ -139,6 +141,7 @@ status:
   open_failed: "The save folder could not be opened."
   language_catalog_failed: "The language catalog could not be loaded."
   language_switch_failed: "The language could not be changed."
+  language_switched: "Language and game catalog switched together."
   no_file_open: "No save file is open."
 
 table:

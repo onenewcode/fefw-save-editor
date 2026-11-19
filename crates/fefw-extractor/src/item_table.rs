@@ -28,28 +28,51 @@ impl ItemTableReader {
             while end < raw.len() && raw[end] != 0 && raw[end].is_ascii_graphic() {
                 end += 1;
             }
-            let Some(name_end) = (end > start).then_some(end) else {
-                cursor += 1;
-                continue;
-            };
-            let iid = String::from_utf8_lossy(&raw[start..name_end]);
-            if !iid.starts_with("IID_") && !iid.starts_with("MIID_") {
-                cursor = name_end.saturating_add(1);
-                continue;
-            }
-            let Some(type_byte) = raw.get(name_end.saturating_add(1)).copied() else {
+            let iid = String::from_utf8_lossy(&raw[start..end]);
+            if end >= raw.len() {
+                // The identifier runs to the end of the buffer with no terminator.
                 report.failed(
                     STAGE,
                     "truncated_item_kind",
                     "skipping item identifier",
                     format!("offset={start}, id={}", preview(&iid)),
                 );
-                cursor = name_end.saturating_add(1);
+                cursor = end;
+                continue;
+            }
+            if raw[end] != 0 {
+                // A non-NUL, non-graphic byte where the terminator belongs means the
+                // record is malformed; never treat the following byte as a type code.
+                report.failed(
+                    STAGE,
+                    "malformed_item_terminator",
+                    "skipping item identifier",
+                    format!(
+                        "offset={start}, id={}, byte={:#04x}",
+                        preview(&iid),
+                        raw[end]
+                    ),
+                );
+                cursor = end.saturating_add(1);
+                continue;
+            }
+            if !iid.starts_with("IID_") && !iid.starts_with("MIID_") {
+                cursor = end.saturating_add(1);
+                continue;
+            }
+            let Some(type_byte) = raw.get(end.saturating_add(1)).copied() else {
+                report.failed(
+                    STAGE,
+                    "truncated_item_kind",
+                    "skipping item identifier",
+                    format!("offset={start}, id={}", preview(&iid)),
+                );
+                cursor = end.saturating_add(1);
                 continue;
             };
             let kind = ItemKind::from_raw_type(type_byte);
             map.entry(iid.into_owned()).or_insert(kind);
-            cursor = name_end.saturating_add(1);
+            cursor = end.saturating_add(1);
         }
 
         map
@@ -80,6 +103,20 @@ mod tests {
         let map = ItemTableReader::parse_bytes(b"xxxxIID_IRON", &mut report);
         assert!(map.is_empty());
         assert_eq!(report.count_for(STAGE, "truncated_item_kind"), 1);
+    }
+
+    #[test]
+    fn test_parse_malformed_item_terminator_is_diagnosed() {
+        // A non-NUL, non-graphic separator where the terminator belongs must not be
+        // treated as the preceding name followed by a native type code.
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"IID_IRON_SWORD");
+        buf.push(0x01);
+        buf.push(3);
+        let mut report = ExtractionReport::default();
+        let map = ItemTableReader::parse_bytes(&buf, &mut report);
+        assert!(map.is_empty());
+        assert_eq!(report.count_for(STAGE, "malformed_item_terminator"), 1);
     }
 
     #[test]

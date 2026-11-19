@@ -188,8 +188,65 @@ impl CatalogExporter {
             ))
         })?;
 
+        // The lexical language check is not enough: an existing linked directory or target
+        // file must be rejected instead of being followed during export.
+        let lang_meta = fs::symlink_metadata(&lang_dir).map_err(|error| {
+            report.fatal(
+                STAGE,
+                "language_target_invalid",
+                "aborting language export",
+                format!(
+                    "language={lang}, path={}, error={error}",
+                    lang_dir.display()
+                ),
+            );
+            fefw_core::SaveError::Io(error)
+        })?;
+        if !lang_meta.is_dir() {
+            report.fatal(
+                STAGE,
+                "language_target_invalid",
+                "aborting language export",
+                format!(
+                    "language={lang}, path={} is not a plain directory",
+                    lang_dir.display()
+                ),
+            );
+            return Err(fefw_core::SaveError::Corrupted(format!(
+                "language target {lang} is not a plain directory"
+            )));
+        }
         let out_path = lang_dir.join("catalog.rkyv");
-        fs::write(&out_path, bytes).map_err(|error| {
+        if let Ok(meta) = fs::symlink_metadata(&out_path)
+            && (meta.file_type().is_symlink() || !meta.is_file())
+        {
+            report.fatal(
+                STAGE,
+                "language_archive_target_invalid",
+                "aborting language export",
+                format!("language={lang}, path={}", out_path.display()),
+            );
+            return Err(fefw_core::SaveError::Corrupted(format!(
+                "language archive target {lang} is not a plain file"
+            )));
+        }
+        let tmp_path = lang_dir.join(format!(".catalog.rkyv.{}.tmp", std::process::id()));
+        let write_result = (|| -> fefw_core::Result<()> {
+            let mut file = fs::File::create(&tmp_path)?;
+            use std::io::Write;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            if fs::read(&tmp_path)?.as_slice() != bytes.as_slice() {
+                return Err(fefw_core::SaveError::Corrupted(
+                    "catalog archive read-back mismatch".to_string(),
+                ));
+            }
+            fs::rename(&tmp_path, &out_path)?;
+            Ok(())
+        })();
+        if let Err(error) = write_result {
+            let _ = fs::remove_file(&tmp_path);
             report.fatal(
                 STAGE,
                 "rkyv_write_failed",
@@ -199,8 +256,8 @@ impl CatalogExporter {
                     out_path.display()
                 ),
             );
-            fefw_core::SaveError::Io(error)
-        })?;
+            return Err(error);
+        }
         debug!(
             language = lang,
             path = %out_path.display(),

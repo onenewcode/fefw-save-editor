@@ -238,7 +238,7 @@ pub fn files_list_pane(
                                                 ButtonVariant::Secondary,
                                                 ButtonSize::Sm,
                                                 move || {
-                                                    state.with(|s| s.switch_file(fid));
+                                                    state.with(|s| s.select_file(fid));
                                                     status_text.set(Some((
                                                         format!(
                                                             "{button_switched_template} {p_clone}"
@@ -261,9 +261,11 @@ pub fn files_list_pane(
                                                 ButtonVariant::Secondary,
                                                 ButtonSize::Sm,
                                                 move || {
-                                                    state.with(|s| {
-                                                        s.switch_file(fid);
-                                                    });
+                                                    state.with(|s| s.select_file(fid));
+                                                    // The raw preview is a file context change too:
+                                                    // the toolbar and route must update with it.
+                                                    file_revision
+                                                        .update(|v| *v = v.wrapping_add(1));
                                                     active_view.set(ActiveView::FileContent);
                                                 },
                                             )

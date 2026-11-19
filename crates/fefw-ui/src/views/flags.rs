@@ -8,7 +8,9 @@
 //! - Safe state toggles routed through typed workspace flag intents
 //! - Clear semantic badges for flag states and categories
 
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use fefw_assets::FlagCategory;
 use fefw_core::app::search::{SearchEngine, SearchResultType};
@@ -17,9 +19,9 @@ use nsh_core::prelude::*;
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    BadgeVariant, ButtonSize, ButtonVariant, DataTableLabels, DataTableProps, TableColumnDef,
-    card_panel, category_filter_bar, search_input_box_with_change, ui_badge, ui_button,
-    ui_data_table,
+    BadgeVariant, ButtonSize, ButtonVariant, DataTableLabels, DataTableProps, ProjectionCache,
+    TableColumnDef, card_panel, category_filter_bar, project_cached, search_input_box_with_change,
+    ui_badge, ui_button, ui_data_table,
 };
 
 /// Semantic category filter for flag enumeration.
@@ -82,6 +84,8 @@ pub enum FlagValueType {
 pub struct FlagItemDisplay {
     pub row_key: String,
     pub hash: u32,
+    pub map_index: usize,
+    pub entry_index: usize,
     pub hex_str: String,
     pub name: String,
     pub category: FlagCategory,
@@ -128,6 +132,8 @@ fn extract_flags(state: Stored<AppState>) -> Vec<FlagItemDisplay> {
                 items.push(FlagItemDisplay {
                     row_key: format!("flag:{map_idx}:{entry_idx}:{:08X}", entry.hash),
                     hash: entry.hash,
+                    map_index: map_idx,
+                    entry_index: entry_idx,
                     hex_str: format!("0x{:08X}", entry.hash),
                     name,
                     category,
@@ -194,6 +200,7 @@ pub fn flags_pane(
     current_page: Signal<usize>,
     page_size: Signal<usize>,
     sort_mode: Signal<usize>,
+    is_dirty: Signal<bool>,
 ) -> impl IntoElement {
     let flags_rev = signal(0usize);
 
@@ -321,28 +328,37 @@ pub fn flags_pane(
             ),
     );
 
+    // Row projection cache: keyed by everything the projection depends on, never by the page.
+    // Turning a page therefore reuses the parsed rows and only slices them.
+    let projection: Rc<ProjectionCache<(usize, String, usize), FlagItemDisplay>> =
+        Rc::new(RefCell::new(None));
     let data_table_container = dynamic(move || {
         let _ = flags_rev.get();
         let _ = current_page.get();
         let _ = page_size.get();
         let query_str = search_query.get().trim().to_string();
         let cat_filter = FlagCategoryFilter::from_index(active_cat.get());
+        let sort_key = sort_mode.get();
+        let key = (
+            flags_rev.get(),
+            query_str.clone(),
+            cat_filter as usize + sort_key * 1000,
+        );
 
-        let all_flags = extract_flags(state);
-        let mut filtered_flags = filter_flags(all_flags, &query_str, cat_filter);
-        // Hash order is ascending by hash so the list is predictable regardless of how the maps
-        // happen to be laid out; value order puts every set flag first (a negative value is still
-        // "set"), then the largest value, then hash so equal values stay stable.
-        match sort_mode.get() {
-            0 => filtered_flags.sort_by_key(|flag| flag.hash),
-            _ => filtered_flags.sort_by(|a, b| {
-                (a.value == 0)
-                    .cmp(&(b.value == 0))
-                    .then_with(|| b.value.cmp(&a.value))
-                    .then_with(|| a.hash.cmp(&b.hash))
-            }),
-        }
-
+        let filtered_flags = project_cached(&projection, key, || {
+            let all_flags = extract_flags(state);
+            let mut filtered_flags = filter_flags(all_flags, &query_str, cat_filter);
+            match sort_key {
+                0 => filtered_flags.sort_by_key(|flag| flag.hash),
+                _ => filtered_flags.sort_by(|a, b| {
+                    (a.value == 0)
+                        .cmp(&(b.value == 0))
+                        .then_with(|| b.value.cmp(&a.value))
+                        .then_with(|| a.hash.cmp(&b.hash))
+                }),
+            }
+            filtered_flags
+        });
         let (hash_width, name_width, category_width, value_width) = if compact {
             (90.0, 240.0, 90.0, 110.0)
         } else {
@@ -377,6 +393,8 @@ pub fn flags_pane(
             row_key: Box::new(|flag| flag.row_key.clone()),
             render_row: Box::new(move |flag: &FlagItemDisplay, _row_idx: usize| {
                 let hash = flag.hash;
+                let map_index = flag.map_index;
+                let entry_index = flag.entry_index;
                 let current_val = flag.value;
                 let is_active = current_val != 0;
                 let is_numeric = flag.value_type() == FlagValueType::Numeric;
@@ -413,10 +431,17 @@ pub fn flags_pane(
                     move || {
                         let next_val = if is_active { 0 } else { 1 };
                         let status = state.with(|s| {
-                            let _ = s.set_flag(hash, next_val);
-                            s.status_message.clone()
+                            match s.set_flag_at(map_index, entry_index, hash, next_val) {
+                                Ok(()) => s.status_message.clone(),
+                                Err(error) => Some((error, true)),
+                            }
                         });
                         status_text.set(status);
+                        // The root toolbar decides whether leaving needs confirmation from
+                        // this signal; a flag edit must mark the workspace dirty.
+                        // The root toolbar decides whether leaving needs confirmation from
+                        // this signal; a flag edit must mark the workspace dirty.
+                        is_dirty.set(state.with(|s| s.is_dirty()));
                         flags_rev.set(flags_rev.get().wrapping_add(1));
                     },
                 );

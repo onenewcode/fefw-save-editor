@@ -88,6 +88,7 @@ terminates only its own child. Testing window close or LeaveIntent requires a se
 | --- | --- | --- |
 | `--fixture-dir` | Required | Fixture directory to copy; the source is never modified |
 | `--app-bin` | `target/debug/fefw-ui` | Existing executable to launch |
+| `--cli-bin` | `target/debug/fefw-editor` | Production CLI used for `history.redb` assertions (`history_versions_min` / `history_version_delta_min`) |
 | `--output-dir` | `target/test-reports` | Parent for a new retained run directory |
 | `--scenario-plan` | Built-in ten-scene plan | JSON plan with scenes, actions, OCR markers, and a `required_functions` mapping |
 | `--window-title` | `FEFW Save Editor` | Title fragment matched together with the launched PID |
@@ -103,7 +104,7 @@ terminates only its own child. Testing window close or LeaveIntent requires a se
 | `--powershell-path` | PATH lookup | Explicit Windows PowerShell executable |
 | `--tesseract-path` | PATH lookup | Explicit Tesseract executable |
 | `--tesseract-data` | None | Explicit Tesseract `TESSDATA_PREFIX` directory |
-| `--native-library-path` | None | Directory prepended to `LD_LIBRARY_PATH` for native tool commands |
+| `--native-library-path` | None | Directory prepended to `LD_LIBRARY_PATH` for the **native helper tools** (OCR and window probes), not for the application under test |
 
 Default app and output paths are relative to the repository root. Explicit relative paths are
 interpreted from the calling directory. The built-in plan always uses `en-US`, `Dark`, and `eng`

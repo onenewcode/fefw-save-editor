@@ -20,7 +20,9 @@ pub mod theme_switcher;
 pub use badge::{BadgeVariant, ui_badge};
 pub use button::{ButtonSize, ButtonVariant, ui_button, ui_chip, ui_unfocusable_icon_button};
 pub use card::card_panel;
-pub use data_table::{DataTableLabels, DataTableProps, TableColumnDef, ui_data_table};
+pub use data_table::{
+    DataTableLabels, DataTableProps, ProjectionCache, TableColumnDef, project_cached, ui_data_table,
+};
 pub use dialog::{ConfirmDialogProps, DialogVariant, confirm_dialog, editor_dialog, form_dialog};
 pub use directory_dialog::{DirectoryDialogProps, directory_dialog};
 pub use filter_pills::category_filter_bar;

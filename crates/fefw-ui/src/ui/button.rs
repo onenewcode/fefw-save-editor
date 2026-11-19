@@ -49,7 +49,7 @@ pub fn ui_button(
         ButtonVariant::Secondary => colors::BG_BTN_SECONDARY_ACTIVE,
         ButtonVariant::Danger => colors::BG_BTN_DANGER_ACTIVE,
         ButtonVariant::Ghost => colors::BG_BTN_GHOST_HOVER,
-        ButtonVariant::DangerGhost => colors::BG_BTN_SECONDARY_ACTIVE,
+        ButtonVariant::DangerGhost => colors::BG_BTN_DANGER_GHOST_ACTIVE,
     };
 
     let text_col = match variant {
@@ -92,7 +92,7 @@ pub fn ui_button(
                 ButtonVariant::Secondary => colors::BG_BTN_SECONDARY_HOVER,
                 ButtonVariant::Danger => colors::BG_BTN_DANGER_HOVER,
                 ButtonVariant::Ghost => colors::BG_BTN_GHOST_HOVER,
-                ButtonVariant::DangerGhost => colors::BG_BTN_SECONDARY_HOVER,
+                ButtonVariant::DangerGhost => colors::BG_BTN_DANGER_GHOST_HOVER,
             })
         })
         .active(move |s| {

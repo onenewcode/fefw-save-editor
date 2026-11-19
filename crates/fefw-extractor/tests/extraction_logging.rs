@@ -138,6 +138,79 @@ fn test_native_item_table_sets_item_kind() {
 }
 
 #[test]
+fn test_miid_only_item_keeps_native_kind_for_derived_iid() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock before UNIX epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "fefw_extractor_miid_alias_{}_{}",
+        std::process::id(),
+        nonce
+    ));
+    let rom = root.join("romfs");
+    let msg_dir = rom.join("Msg").join("en");
+    let game_data_dir = rom.join("GameData");
+    let out = root.join("out");
+
+    fs::create_dir_all(&msg_dir).expect("create Msg/en");
+    fs::create_dir_all(&game_data_dir).expect("create GameData");
+    fs::create_dir_all(&out).expect("create output directory");
+
+    // Item.bin records only the MIID_ key with native type 1 (Lance). Extraction derives
+    // the canonical IID_ identifier from it; the alias lookup must keep the native kind.
+    let mut item_table = vec![0; 8];
+    item_table.extend_from_slice(b"MIID_PROBE_ITEM\0");
+    item_table.push(1);
+    fs::write(game_data_dir.join("Item.bin"), item_table).expect("write Item.bin");
+    fs::write(game_data_dir.join("tables.bin"), b"MIID_PROBE_ITEM\0")
+        .expect("write GameData table");
+
+    let binary = std::env::var("CARGO_BIN_EXE_fefw-extractor")
+        .expect("cargo should expose the fefw-extractor binary path");
+    let output = Command::new(binary)
+        .arg("extract")
+        .arg("--rom")
+        .arg(&rom)
+        .arg("--out")
+        .arg(&out)
+        .arg("--lang")
+        .arg("en")
+        .env("RUST_LOG", "fefw_extractor=info")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run fefw-extractor");
+
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "extractor failed:\n{log}");
+    let bytes = fs::read(out.join("en").join("catalog.rkyv")).expect("read catalog.rkyv");
+    let archived = rkyv::access::<
+        fefw_assets::catalog::ArchivedLanguageCatalogArchive,
+        rkyv::rancor::Error,
+    >(&bytes)
+    .expect("catalog.rkyv must be a valid language archive");
+
+    for name in ["MIID_PROBE_ITEM", "IID_PROBE_ITEM"] {
+        let item = archived
+            .items
+            .iter()
+            .find(|entry| entry.name.as_str() == name)
+            .unwrap_or_else(|| panic!("{name} must be exported as an item"));
+        assert_eq!(
+            item.kind.as_str(),
+            "Lance",
+            "{name} must keep the native MIID_ item kind"
+        );
+    }
+
+    fs::remove_dir_all(root).expect("clean up test RomFS");
+}
+
+#[test]
 fn test_fatal_language_filter_failure_exits_nonzero() {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)

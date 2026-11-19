@@ -20,13 +20,26 @@ environment variable to a temporary directory before running `cargo test --works
 
 ```bash
 git diff --check
-FEFW_APP_DIR="$(mktemp -d)" cargo test --workspace
+FEFW_APP_DIR="$(mktemp -d)" cargo test --workspace -- --test-threads=1
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
 
-The GitHub workflow runs `cargo test --all-targets` on Linux, macOS, and Windows. Python
-regressions and external desktop verification use separate commands.
+The headless UI integration tests each start a full NSH engine and share one process-wide
+environment lock; their engine threads accumulate across tests, so running them in parallel
+starves later waits and flakes. Run the suite single-threaded (`-- --test-threads=1`).
+
+Serial execution alone is not enough to make an assertion deterministic. The harness's `press`,
+`press_key`, `type_text`, `clear`, and `scroll` return once the input event is dispatched, while
+the state it causes can land in a later batch: a test that reads `screen()` straight afterwards
+races the engine and only passes when the runner happens to be fast enough. An assertion that
+observes a reactive state therefore polls for it — `support::wait_selected`,
+`support::wait_deselected`, and `Headless::wait_for_gone` — instead of reading the screen once.
+
+The GitHub workflow runs the same suite on Linux, macOS, and Windows with the same two
+conditions: `-- --test-threads=1`, and a per-run `FEFW_APP_DIR` under the runner's temporary
+directory. Running it in parallel there reproduces the starvation described above as
+intermittent failures in unrelated tests, so the workflow never does.
 
 ### Manual fixture for screen review
 

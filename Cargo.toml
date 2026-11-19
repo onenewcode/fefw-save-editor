@@ -8,6 +8,11 @@ members = [
     "crates/fefw-extractor",
 ]
 
+[workspace.package]
+# Lowest toolchain this workspace is built and tested with. It is fixed by the locked
+# dependency graph (`nsh-*` 0.5.0 require 1.97), not by the edition floor (1.85).
+rust-version = "1.97"
+
 [workspace.dependencies]
 # Workspace member crates
 fefw-core = { path = "crates/fefw-core" }
@@ -29,11 +34,14 @@ tar = "0.4"
 redb = "4.5.0"
 tempfile = "3"
 
-# NSH (Native Shell) UI dependencies
+# NSH (Native Shell) UI dependencies.
+# `default-features = false` lives here rather than on the member's `workspace = true`
+# lines: cargo 1.97 (the declared MSRV) rejects a member that disables a feature the
+# workspace dependency left enabled, so the opt-out has to be the workspace default.
 nsh-core = "0.5.0"
-nsh-base = "0.5.0"
-nsh-engine = "0.5.0"
+nsh-base = { version = "0.5.0", default-features = false }
+nsh-engine = { version = "0.5.0", default-features = false }
 nsh-testing = { version = "0.5.0", default-features = false }
-nsh-platform-macos = "0.5.0"
-nsh-platform-windows = "0.5.0"
-nsh-platform-linux = "0.5.0"
+nsh-platform-macos = { version = "0.5.0", default-features = false }
+nsh-platform-windows = { version = "0.5.0", default-features = false }
+nsh-platform-linux = { version = "0.5.0", default-features = false }

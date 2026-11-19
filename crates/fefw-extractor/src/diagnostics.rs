@@ -69,28 +69,6 @@ impl ExtractionReport {
         self.record(Severity::Trace, stage, reason, action, 1, detail.into());
     }
 
-    pub(crate) fn ignored_verbose_many(
-        &mut self,
-        stage: &'static str,
-        reason: &'static str,
-        action: &'static str,
-        occurrences: u64,
-        detail: impl Into<String>,
-    ) {
-        if occurrences == 0 {
-            return;
-        }
-        self.ignored += occurrences;
-        self.record(
-            Severity::Trace,
-            stage,
-            reason,
-            action,
-            occurrences,
-            detail.into(),
-        );
-    }
-
     pub(crate) fn ignored_many(
         &mut self,
         stage: &'static str,

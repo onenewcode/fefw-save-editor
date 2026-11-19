@@ -127,7 +127,7 @@ impl MsbtFile {
             error
         })?;
 
-        let Some(lbl_body) = lbl_pos.checked_add(16) else {
+        let Some((lbl_body, lbl_end)) = section_body_start_end(raw, lbl_pos) else {
             let error = SaveError::Corrupted("Malformed LBL1 block".to_string());
             report.failed(
                 "malformed_lbl1",
@@ -139,7 +139,7 @@ impl MsbtFile {
             );
             return Err(error);
         };
-        if lbl_body.checked_add(4).is_none_or(|end| end > raw.len()) {
+        if lbl_body.checked_add(4).is_none_or(|end| end > lbl_end) {
             let error = SaveError::Corrupted("Malformed LBL1 block".to_string());
             report.failed(
                 "malformed_lbl1",
@@ -153,7 +153,7 @@ impl MsbtFile {
         }
 
         let num_buckets = read_u32_le(&raw[lbl_body..lbl_body + 4]) as usize;
-        let max_buckets = raw.len().saturating_sub(lbl_body + 4) / 8;
+        let max_buckets = lbl_end.saturating_sub(lbl_body + 4) / 8;
         let bucket_count = num_buckets.min(max_buckets);
         if bucket_count < num_buckets {
             report.failed(
@@ -166,7 +166,7 @@ impl MsbtFile {
             );
         }
         let mut labels = HashMap::new();
-        let mut label_budget = raw.len().saturating_sub(lbl_body + 4) / 5;
+        let mut label_budget = lbl_end.saturating_sub(lbl_body + 4) / 5;
 
         for bucket in 0..bucket_count {
             let Some(entry_off) = lbl_body
@@ -180,7 +180,7 @@ impl MsbtFile {
                 );
                 break;
             };
-            if entry_off.checked_add(8).is_none_or(|end| end > raw.len()) {
+            if entry_off.checked_add(8).is_none_or(|end| end > lbl_end) {
                 report.failed(
                     "truncated_label_bucket",
                     "skipping remaining label buckets",
@@ -194,7 +194,7 @@ impl MsbtFile {
             let count = read_u32_le(&raw[entry_off..entry_off + 4]) as usize;
             let offset = read_u32_le(&raw[entry_off + 4..entry_off + 8]) as usize;
             let mut at = lbl_body.saturating_add(offset);
-            let readable_members = raw.len().saturating_sub(at) / 5;
+            let readable_members = lbl_end.saturating_sub(at) / 5;
             let member_count = count.min(readable_members).min(label_budget);
             label_budget -= member_count;
             if member_count < count {
@@ -209,7 +209,7 @@ impl MsbtFile {
             }
 
             for member in 0..member_count {
-                if at >= raw.len() {
+                if at >= lbl_end {
                     report.failed(
                         "truncated_label_entry",
                         "skipping remaining labels in bucket",
@@ -222,7 +222,7 @@ impl MsbtFile {
                     .checked_add(1)
                     .and_then(|after_len| after_len.checked_add(str_len))
                     .and_then(|after_name| after_name.checked_add(4))
-                    .is_none_or(|end| end > raw.len())
+                    .is_none_or(|end| end > lbl_end)
                 {
                     report.failed(
                         "truncated_label_string",
@@ -257,7 +257,7 @@ impl MsbtFile {
             }
         }
 
-        let Some(txt_body) = txt_pos.checked_add(16) else {
+        let Some((txt_body, txt_end)) = section_body_start_end(raw, txt_pos) else {
             let error = SaveError::Corrupted("Malformed TXT2 block".to_string());
             report.failed(
                 "malformed_txt2",
@@ -269,7 +269,7 @@ impl MsbtFile {
             );
             return Err(error);
         };
-        if txt_body.checked_add(4).is_none_or(|end| end > raw.len()) {
+        if txt_body.checked_add(4).is_none_or(|end| end > txt_end) {
             let error = SaveError::Corrupted("Malformed TXT2 block".to_string());
             report.failed(
                 "malformed_txt2",
@@ -282,7 +282,7 @@ impl MsbtFile {
             return Err(error);
         }
         let txt_count = read_u32_le(&raw[txt_body..txt_body + 4]) as usize;
-        let max_texts = raw.len().saturating_sub(txt_body + 4) / 4;
+        let max_texts = txt_end.saturating_sub(txt_body + 4) / 4;
         let text_count = txt_count.min(max_texts);
         if text_count < txt_count {
             report.failed(
@@ -309,7 +309,7 @@ impl MsbtFile {
                 texts.push(String::new());
                 continue;
             };
-            if entry_off.checked_add(4).is_none_or(|end| end > raw.len()) {
+            if entry_off.checked_add(4).is_none_or(|end| end > txt_end) {
                 report.failed(
                     "truncated_text_offset",
                     "substituting an empty string",
@@ -331,13 +331,12 @@ impl MsbtFile {
                 texts.push(String::new());
                 continue;
             };
-            if str_start >= raw.len() {
+            if str_start >= txt_end {
                 report.failed(
                     "text_offset_out_of_bounds",
                     "substituting an empty string",
                     format!(
-                        "source={source}, index={index}, offset={str_start}, bytes={}",
-                        raw.len()
+                        "source={source}, index={index}, offset={str_start}, section_end={txt_end}"
                     ),
                 );
                 texts.push(String::new());
@@ -345,13 +344,11 @@ impl MsbtFile {
             }
 
             let text = if is_utf16 {
-                let mut end = str_start;
-                while end + 1 < raw.len() && (raw[end] != 0 || raw[end + 1] != 0) {
-                    end += 2;
-                }
+                // Single forward pass: a 0x0E tag's control sequence is skipped as a whole
+                // before any zero code unit inside it can be mistaken for the terminator.
                 let mut chars = Vec::new();
                 let mut p = str_start;
-                while p + 1 < end {
+                while p + 1 < txt_end {
                     let code = read_u16_le(&raw[p..p + 2]);
                     if code == 0x000E {
                         let payload_end = raw
@@ -359,7 +356,7 @@ impl MsbtFile {
                             .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]) as usize)
                             .and_then(|arg_len| p.checked_add(8)?.checked_add(arg_len));
                         match payload_end {
-                            Some(payload_end) if payload_end <= end => p = payload_end,
+                            Some(payload_end) if payload_end <= txt_end => p = payload_end,
                             _ => {
                                 report.failed(
                                     "truncated_control_header",
@@ -372,6 +369,8 @@ impl MsbtFile {
                                 break;
                             }
                         }
+                    } else if code == 0x0000 {
+                        break;
                     } else {
                         chars.push(code);
                         p += 2;
@@ -379,21 +378,16 @@ impl MsbtFile {
                 }
                 String::from_utf16_lossy(&chars).trim().to_string()
             } else {
-                let end = raw[str_start..]
-                    .iter()
-                    .position(|byte| *byte == 0)
-                    .map(|offset| str_start + offset)
-                    .unwrap_or(raw.len());
                 let mut bytes = Vec::new();
                 let mut p = str_start;
-                while p < end {
+                while p < txt_end {
                     if raw[p] == 0x0E {
                         let payload_end = raw
                             .get(p + 5..p + 7)
                             .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]) as usize)
                             .and_then(|arg_len| p.checked_add(7)?.checked_add(arg_len));
                         match payload_end {
-                            Some(payload_end) if payload_end <= end => p = payload_end,
+                            Some(payload_end) if payload_end <= txt_end => p = payload_end,
                             _ => {
                                 report.failed(
                                     "truncated_control_header",
@@ -406,6 +400,8 @@ impl MsbtFile {
                                 break;
                             }
                         }
+                    } else if raw[p] == 0 {
+                        break;
                     } else {
                         bytes.push(raw[p]);
                         p += 1;
@@ -459,10 +455,36 @@ impl MsbtFile {
     }
 }
 
+/// First byte after the fixed MSBT header, where the section table begins.
+const SECTION_TABLE_START: usize = 0x20;
+
+/// Locates a section magic by scanning the section region, never the header.
+///
+/// Scanning from the header start would let marker-like bytes in the header padding be taken
+/// for a section. Sections begin after the 32-byte file header, so the scan starts there.
 fn find_section(raw: &[u8], marker: &[u8; 4], name: &str) -> Result<usize> {
-    raw.windows(4)
-        .position(|window| window == marker)
+    raw.get(SECTION_TABLE_START..)
+        .and_then(|region| region.windows(4).position(|window| window == marker))
+        .map(|index| SECTION_TABLE_START + index)
         .ok_or_else(|| SaveError::Corrupted(format!("Missing {name} block in MSBT")))
+}
+
+/// Section body bounds from the declared `u32` size at `section_offset + 4`.
+///
+/// A real section header stores its body length there; a zero or out-of-bounds size (as in
+/// some synthetic fixtures or a truncated file) falls back to the file length so parsing can
+/// still proceed. The returned end never exceeds `raw.len()`.
+fn section_body_start_end(raw: &[u8], section_offset: usize) -> Option<(usize, usize)> {
+    let body_start = section_offset.checked_add(16)?;
+    let declared = raw
+        .get(section_offset + 4..section_offset + 8)
+        .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        .map(u32::from_le_bytes)? as usize;
+    let body_end = body_start
+        .checked_add(declared)
+        .filter(|end| *end > body_start && *end <= raw.len())
+        .unwrap_or(raw.len());
+    Some((body_start, body_end))
 }
 
 fn decompress_msbt(
@@ -723,5 +745,175 @@ mod tests {
 
         assert!(result.is_err());
         assert!(!report.entries.is_empty());
+    }
+    fn msbt_with_text(label: &str, text: &[u8], utf16: bool) -> Vec<u8> {
+        let mut raw = Vec::new();
+        if utf16 {
+            raw.extend_from_slice(b"MsgStrt2");
+            raw.extend_from_slice(&[0xFF, 0xFE, 0, 0, 1, 0, 0, 0]);
+        } else {
+            raw.extend_from_slice(b"MsgStdBn");
+        }
+        raw.resize(32, 0);
+
+        raw.extend_from_slice(b"LBL1");
+        raw.extend_from_slice(&[0; 12]);
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&12u32.to_le_bytes());
+        raw.push(label.len() as u8);
+        raw.extend_from_slice(label.as_bytes());
+        raw.extend_from_slice(&0u32.to_le_bytes());
+
+        raw.extend_from_slice(b"TXT2");
+        raw.extend_from_slice(&[0; 12]);
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&8u32.to_le_bytes());
+        raw.extend_from_slice(text);
+        raw
+    }
+
+    /// Builds an MSBT with one LBL1 bucket of `labels`, an explicit declared LBL1 body size,
+    /// and any bytes placed between the declared body end and the TXT2 section.
+    fn msbt_with_declared_lbl1(
+        labels: &[(&str, u32)],
+        declared_lbl_size: u32,
+        trailing: &[u8],
+        text: &[u8],
+    ) -> Vec<u8> {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"MsgStdBn");
+        raw.resize(32, 0);
+
+        // LBL1 header: magic + declared u32 body size + 8 reserved bytes.
+        raw.extend_from_slice(b"LBL1");
+        raw.extend_from_slice(&declared_lbl_size.to_le_bytes());
+        raw.extend_from_slice(&[0; 8]);
+        let body_start = raw.len();
+        // One bucket pointing at offset 12 (after the count/bucket table).
+        raw.extend_from_slice(&1u32.to_le_bytes()); // bucket count
+        raw.extend_from_slice(&(labels.len() as u32).to_le_bytes()); // member count
+        raw.extend_from_slice(&12u32.to_le_bytes()); // label area offset
+        let mut label_bytes = Vec::new();
+        for (name, index) in labels {
+            label_bytes.push(name.len() as u8);
+            label_bytes.extend_from_slice(name.as_bytes());
+            label_bytes.extend_from_slice(&index.to_le_bytes());
+        }
+        raw.extend_from_slice(&label_bytes);
+        let _ = body_start;
+        raw.extend_from_slice(trailing);
+
+        raw.extend_from_slice(b"TXT2");
+        raw.extend_from_slice(&[0; 12]);
+        raw.extend_from_slice(&1u32.to_le_bytes()); // count
+        raw.extend_from_slice(&8u32.to_le_bytes()); // offset of first string
+        raw.extend_from_slice(text);
+        raw
+    }
+
+    #[test]
+    fn header_padding_markers_are_not_mistaken_for_sections() {
+        // "LBL1" and "TXT2" placed inside the 32-byte header padding must be ignored: the
+        // section scan starts after the header, so the real sections are still found.
+        let mut raw = msbt_with_text("MIID_PadMarker", b"Hello\0", false);
+        raw[0x0E..0x12].copy_from_slice(b"LBL1");
+        raw[0x12..0x16].copy_from_slice(b"TXT2");
+
+        let mut report = MsbtReport::default();
+        let msbt = MsbtFile::parse_with_source(&raw, "header-padding", &mut report)
+            .expect("parse must succeed despite marker bytes in the header");
+        assert_eq!(
+            msbt.messages.get("MIID_PadMarker").map(String::as_str),
+            Some("Hello")
+        );
+    }
+
+    #[test]
+    fn declared_lbl1_size_bounds_label_reads() {
+        // First label is inside the declared body; the second sits past the declared end and
+        // must not be read even though it is still within the file.
+        let mut first = Vec::new();
+        first.push("MIID_Inside".len() as u8);
+        first.extend_from_slice(b"MIID_Inside");
+        first.extend_from_slice(&0u32.to_le_bytes());
+        let declared = (12 + first.len()) as u32;
+
+        let mut second = Vec::new();
+        second.push("MIID_Outside".len() as u8);
+        second.extend_from_slice(b"MIID_Outside");
+        second.extend_from_slice(&0u32.to_le_bytes());
+
+        let raw = msbt_with_declared_lbl1(
+            &[("MIID_Inside", 0), ("MIID_Outside", 0)],
+            declared,
+            &second,
+            b"Alpha\0",
+        );
+        let mut report = MsbtReport::default();
+        let msbt = MsbtFile::parse_with_source(&raw, "declared-size", &mut report).expect("parse");
+        assert_eq!(
+            msbt.messages.get("MIID_Inside").map(String::as_str),
+            Some("Alpha")
+        );
+        assert!(
+            !msbt.messages.contains_key("MIID_Outside"),
+            "a label past the declared LBL1 body end must not be read"
+        );
+        assert!(
+            report.entries.iter().any(|(_, reason, _, _)| matches!(
+                *reason,
+                "truncated_label_entry" | "label_member_count_out_of_bounds"
+            )),
+            "skipping the out-of-section label must be reported: {:?}",
+            report.entries
+        );
+    }
+
+    #[test]
+    fn utf16_control_payload_with_zero_code_unit_keeps_the_suffix() {
+        let mut text = Vec::new();
+        for code in "Alpha".encode_utf16() {
+            text.extend_from_slice(&code.to_le_bytes());
+        }
+        text.extend_from_slice(&0x000Eu16.to_le_bytes()); // control tag
+        text.extend_from_slice(&1u16.to_le_bytes());
+        text.extend_from_slice(&2u16.to_le_bytes());
+        text.extend_from_slice(&4u16.to_le_bytes()); // 4 payload bytes
+        text.extend_from_slice(&0x0000u16.to_le_bytes()); // zero code unit inside payload
+        text.extend_from_slice(&0x0001u16.to_le_bytes());
+        for code in "Omega".encode_utf16() {
+            text.extend_from_slice(&code.to_le_bytes());
+        }
+        text.extend_from_slice(&0u16.to_le_bytes());
+
+        let raw = msbt_with_text("MIID_ZeroUtf16", &text, true);
+        let mut report = MsbtReport::default();
+        let msbt =
+            MsbtFile::parse_with_source(&raw, "utf16-zero-payload", &mut report).expect("parse");
+        assert_eq!(
+            msbt.messages.get("MIID_ZeroUtf16").map(String::as_str),
+            Some("AlphaOmega")
+        );
+        assert!(report.entries.is_empty(), "{:?}", report.entries);
+    }
+
+    #[test]
+    fn utf8_control_payload_with_zero_byte_keeps_the_suffix() {
+        let mut text = b"Alpha".to_vec();
+        // 0x0E tag, four header bytes, arg_len = 2, payload = [0x00, 0x41].
+        text.extend_from_slice(&[0x0E, 0x01, 0x02, 0x00, 0x00, 0x02, 0x00, 0x00, 0x41]);
+        text.extend_from_slice(b"Omega");
+        text.push(0);
+
+        let raw = msbt_with_text("MIID_ZeroUtf8", &text, false);
+        let mut report = MsbtReport::default();
+        let msbt =
+            MsbtFile::parse_with_source(&raw, "utf8-zero-payload", &mut report).expect("parse");
+        assert_eq!(
+            msbt.messages.get("MIID_ZeroUtf8").map(String::as_str),
+            Some("AlphaOmega")
+        );
+        assert!(report.entries.is_empty(), "{:?}", report.entries);
     }
 }

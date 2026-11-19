@@ -21,6 +21,8 @@ use crate::views::number_input_labels;
 #[derive(Debug, Clone, PartialEq)]
 struct SupportPairDisplay {
     pair_hash: u32,
+    left_id: u32,
+    right_id: u32,
     left: String,
     right: String,
     title: String,
@@ -99,7 +101,12 @@ pub fn supports_pane(
     let revision = signal(0u64);
     // The partner list is filtered by the selected character; pagination no longer applies.
     let _ = (page, page_size);
-    let selected_index: Signal<Option<usize>> = signal(None);
+    // The viewed character is kept by a language-independent identity (the canonical id's
+    // stable 32-bit hash), never by position in the filtered list, so typing a query cannot
+    // silently switch to another person.
+    let selected_char: Signal<Option<u32>> = signal(None);
+    // Set when the current query hides the viewed character, so the pane can say why.
+    let hidden_selection = signal(false);
     let labels = state.with(|s| SupportLabels::from_state(s));
     let number_labels = number_input_labels(state);
     // Row widgets are reconciled positionally, so presets need the live row signals to update
@@ -273,7 +280,7 @@ pub fn supports_pane(
             move || {
                 let _ = revision.get();
                 let query = search.get().trim().to_lowercase();
-                let names = state.with(|s| character_names(s, &query));
+                let names = state.with(|s| character_choices(s, &query));
                 if names.is_empty() {
                     return view()
                         .child(
@@ -286,14 +293,14 @@ pub fn supports_pane(
                 view()
                     .flex_col()
                     .gap(px(3.0))
-                    .children(names.into_iter().enumerate().map(|(index, name)| {
-                        let is_selected = move || selected_index.get() == Some(index);
+                    .children(names.into_iter().map(|(id, name)| {
+                        let is_selected = move || selected_char.get() == Some(id);
                         let accessible: SharedString = name.clone().into();
                         ui_selectable_row(
                             is_selected,
                             accessible,
                             move || {
-                                selected_index.set(Some(index));
+                                selected_char.set(Some(id));
                                 page.set(0);
                             },
                             text(name)
@@ -313,12 +320,30 @@ pub fn supports_pane(
         move || {
             let _ = revision.get();
             let query = search.get().trim().to_lowercase();
-            let names = state.with(|s| character_names(s, &query));
-            let index = selected_index
-                .get()
-                .filter(|index| *index < names.len())
-                .unwrap_or(0);
-            let current = names.get(index).cloned();
+            let names = state.with(|s| character_choices(s, &query));
+            let chosen = selected_char.get();
+            // The chosen identity survives filtering; if the query hides it, fall back to the
+            // first visible character but tell the user why the view changed.
+            let chosen_visible = chosen.is_some_and(|id| names.iter().any(|(c, _)| *c == id));
+            if chosen.is_some() && !chosen_visible && !query.is_empty() {
+                hidden_selection.set(true);
+            } else {
+                hidden_selection.set(false);
+            }
+            let current = if chosen_visible {
+                chosen
+            } else {
+                names.first().map(|(id, _)| *id)
+            };
+            // Display name of the viewed identity (falls back to the first visible choice).
+            let current_name = current
+                .and_then(|id| {
+                    names
+                        .iter()
+                        .find(|(candidate, _)| *candidate == id)
+                        .map(|(_, name)| name.clone())
+                })
+                .unwrap_or_default();
             let Some(current) = current else {
                 return view()
                     .flex_1()
@@ -339,7 +364,7 @@ pub fn supports_pane(
             let filter = rank_filter.get();
             let mut rows: Vec<SupportPairDisplay> = rows
                 .into_iter()
-                .filter(|pair| pair.left == current || pair.right == current)
+                .filter(|pair| pair.left_id == current || pair.right_id == current)
                 .filter(|pair| match filter {
                     1 => pair.points >= MAX_SUPPORT_POINTS,
                     2 => (2400..MAX_SUPPORT_POINTS).contains(&pair.points),
@@ -429,7 +454,7 @@ pub fn supports_pane(
                                 pair,
                                 index,
                                 total,
-                                current.clone(),
+                                current_name.clone(),
                                 partner_width,
                                 points_width,
                                 rank_width,
@@ -460,7 +485,7 @@ pub fn supports_pane(
                         .flex_col()
                         .gap(px(2.0))
                         .child(
-                            text(current.clone())
+                            text(current_name.clone())
                                 .text_sm()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(colors::TEXT_HEADING),
@@ -649,7 +674,7 @@ fn support_row(
                 .items_center()
                 .gap(px(4.0))
                 .children(pair.conversations.iter().map(|conversation| {
-                    let supported = max_rank == "S" || conversation.rank <= max_rank.as_str();
+                    let supported = conversation_supported(conversation.rank, &max_rank);
                     let unlocked = conversation.unlocked;
                     let flag_hash = pair.conversation_hashes.get(conversation.rank).copied();
                     if !supported {
@@ -761,20 +786,49 @@ fn support_row(
         .child(view().w(px(0.0)).child(text(format!("{total}"))))
 }
 
-fn character_names(state: &AppState, query: &str) -> Vec<String> {
+/// Stable 32-bit identity for a canonical (language-free) character id.
+fn character_identity(canonical_id: &str) -> u32 {
+    fefw_core::infra::hash::id_hash(canonical_id)
+}
+
+/// One selectable character: stable identity plus localized display name.
+fn character_choices(state: &AppState, query: &str) -> Vec<(u32, String)> {
     let (rows, _) = collect_pairs(state);
-    let mut names: Vec<String> = Vec::new();
+    let mut choices: Vec<(u32, String)> = Vec::new();
     for pair in &rows {
-        for name in [&pair.left, &pair.right] {
+        for (identity, name) in [(pair.left_id, &pair.left), (pair.right_id, &pair.right)] {
             if (query.is_empty() || name.to_lowercase().contains(query))
-                && !names.iter().any(|existing| existing == name)
+                && !choices.iter().any(|(existing, _)| *existing == identity)
             {
-                names.push(name.clone());
+                choices.push((identity, name.clone()));
             }
         }
     }
-    names.sort_by_key(|name| name.to_lowercase());
-    names
+    choices.sort_by_key(|choice| choice.1.to_lowercase());
+    choices
+}
+
+/// Conversation ranks are ordered C < B < A < S; a string comparison would place "C" and "B"
+/// above "A" and wrongly disable them when the pair's maximum rank is "A".
+fn conversation_rank_order(rank: &str) -> Option<u8> {
+    match rank {
+        "C" => Some(0),
+        "B" => Some(1),
+        "A" => Some(2),
+        "S" => Some(3),
+        _ => None,
+    }
+}
+
+fn conversation_supported(rank: &str, max_rank: &str) -> bool {
+    match (
+        conversation_rank_order(rank),
+        conversation_rank_order(max_rank),
+    ) {
+        (Some(rank), Some(max)) => rank <= max,
+        // Unknown labels keep the previous permissive behaviour rather than hiding a control.
+        _ => true,
+    }
 }
 
 fn support_draft_field(pair_hash: u32) -> FieldId {
@@ -882,6 +936,8 @@ fn collect_pairs(state: &AppState) -> (Vec<SupportPairDisplay>, HashSet<u32>) {
             let (rank_label, rank_variant) = rank_badge(state, entry.points);
             Some(SupportPairDisplay {
                 pair_hash,
+                left_id: character_identity(left),
+                right_id: character_identity(right),
                 left: left_name.clone(),
                 right: right_name.clone(),
                 title: format!("{left_name} & {right_name}"),
@@ -956,4 +1012,42 @@ fn unlock_all_supports(state: &Stored<AppState>) -> Result<(), String> {
         s.dispatch_command(Box::new(BatchUnlockSupportConversationsCommand::new(flags)))
             .map(|_| ())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conversation_rank_order_is_c_b_a_s() {
+        assert!(conversation_supported("C", "A"));
+        assert!(conversation_supported("B", "A"));
+        assert!(conversation_supported("A", "A"));
+        assert!(!conversation_supported("S", "A"));
+        assert!(conversation_supported("C", "S"));
+        assert!(conversation_supported("S", "S"));
+        assert!(!conversation_supported("A", "B"));
+        // A lexical comparison would have disabled C and B here.
+        assert!(conversation_rank_order("C") < conversation_rank_order("A"));
+    }
+
+    #[test]
+    fn unknown_ranks_stay_permissive() {
+        assert!(conversation_supported("Z", "A"));
+        assert!(conversation_supported("C", "?"));
+    }
+
+    #[test]
+    fn character_identity_is_language_independent() {
+        // Two different canonical ids must not collide with each other.
+        assert_ne!(
+            character_identity("PID_ADEBAYOR"),
+            character_identity("PID_LEDA")
+        );
+        // The same id yields the same identity regardless of the display name used.
+        assert_eq!(
+            character_identity("PID_ADEBAYOR"),
+            character_identity("PID_ADEBAYOR")
+        );
+    }
 }

@@ -269,8 +269,45 @@ pub fn checksum_path(archive: &Path) -> PathBuf {
 ///
 /// Returns an error when the catalog directory is incomplete or a file cannot be read or
 /// written.
+/// Verify that a catalog tree is actually loadable by the runtime, not just that its bytes
+/// match a manifest. This checks the common layout version and every declared language.
+fn validate_runtime_catalogs(data_dir: &Path, manifest: &DataManifest) -> Result<()> {
+    if manifest.common_format_version != fefw_assets::catalog::COMMON_CATALOG_FORMAT_VERSION {
+        return Err(data_error(format!(
+            "manifest declares common layout version {}, this build reads {}",
+            manifest.common_format_version,
+            fefw_assets::catalog::COMMON_CATALOG_FORMAT_VERSION
+        )));
+    }
+    let mut common = fefw_assets::CatalogResolver::new();
+    common
+        .load_common(data_dir.join("common"))
+        .map_err(|error| {
+            data_error(format!(
+                "common catalog is not readable at runtime: {error}"
+            ))
+        })?;
+    for language in &manifest.languages {
+        let mut resolver = fefw_assets::CatalogResolver::new();
+        resolver
+            .load_language(data_dir, language)
+            .map_err(|error| {
+                data_error(format!(
+                    "{language} catalog is not readable at runtime: {error}"
+                ))
+            })?;
+    }
+    Ok(())
+}
+
 pub fn pack(data_dir: &Path, out_dir: &Path) -> Result<PathBuf> {
+    // A previous install may have been killed between its two renames; restore the original
+    // directory before scanning so a release is never built from a half-published tree.
+    recover_interrupted_install(data_dir)?;
     let manifest = DataManifest::scan(data_dir)?;
+    verify_manifest_shape(&manifest)?;
+    // A release must be loadable, not merely complete and checksummed.
+    validate_runtime_catalogs(data_dir, &manifest)?;
     fs::create_dir_all(out_dir)?;
 
     let archive_path = out_dir.join(DATA_ARCHIVE_NAME);
@@ -282,12 +319,63 @@ pub fn pack(data_dir: &Path, out_dir: &Path) -> Result<PathBuf> {
         return Err(error);
     }
 
-    fs::rename(&temp_path, &archive_path)?;
+    // Prepare both published files before replacing either one. If the checksum cannot be
+    // published, restore the previous archive so the pair never diverges.
+    verify_archive(&temp_path)?;
+    let checksum_path = checksum_path(&archive_path);
     let checksum = format!(
         "{}  {DATA_ARCHIVE_NAME}\n",
-        sha256_hex(&fs::read(&archive_path)?)
+        sha256_hex(&fs::read(&temp_path)?)
     );
-    fs::write(checksum_path(&archive_path), checksum)?;
+    let old_archive = fs::read(&archive_path).ok();
+    let old_checksum = fs::read(&checksum_path).ok();
+    let checksum_tmp = out_dir.join(format!(
+        ".{}.{}.tmp",
+        checksum_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("checksum"),
+        std::process::id()
+    ));
+    if let Err(error) = fs::write(&checksum_tmp, checksum) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error.into());
+    }
+    if let Err(error) = fs::rename(&temp_path, &archive_path) {
+        let _ = fs::remove_file(&temp_path);
+        let _ = fs::remove_file(&checksum_tmp);
+        return Err(error.into());
+    }
+    if let Err(error) = fs::rename(&checksum_tmp, &checksum_path) {
+        let _ = fs::remove_file(&checksum_tmp);
+        match old_archive {
+            Some(bytes) => {
+                let restore_tmp = out_dir.join(format!(
+                    ".restore-{DATA_ARCHIVE_NAME}.{}",
+                    std::process::id()
+                ));
+                if fs::write(&restore_tmp, &bytes)
+                    .and_then(|()| fs::rename(&restore_tmp, &archive_path))
+                    .is_err()
+                {
+                    let _ = fs::remove_file(&restore_tmp);
+                    return Err(data_error(format!(
+                        "checksum publish failed ({error}) and the previous archive could not be restored"
+                    )));
+                }
+            }
+            None => {
+                let _ = fs::remove_file(&archive_path);
+            }
+        }
+        if let Some(bytes) = old_checksum {
+            let restore_tmp = out_dir.join(format!(".restore-checksum.{}", std::process::id()));
+            let _ = fs::write(&restore_tmp, bytes)
+                .and_then(|()| fs::rename(&restore_tmp, &checksum_path));
+            let _ = fs::remove_file(&restore_tmp);
+        }
+        return Err(data_error(format!("checksum publish failed: {error}")));
+    }
     Ok(archive_path)
 }
 
@@ -332,9 +420,48 @@ fn write_archive(manifest: &DataManifest, data_dir: &Path, target: &Path) -> Res
 ///
 /// Returns an error when the archive is not a valid `tar.zst` catalog bundle, when a path
 /// escapes the `data/` root, or when any checksum does not match.
+/// Check the catalog shape the resolver needs: a common archive, matching language list,
+/// and a compatible layout version. Digest checks alone cannot detect these omissions.
+fn verify_manifest_shape(manifest: &DataManifest) -> Result<()> {
+    let common_path = format!("{DATA_ROOT}/common/common.rkyv");
+    if !manifest.files.iter().any(|file| file.path == common_path) {
+        return Err(data_error(format!("manifest is missing {common_path}")));
+    }
+    if manifest.common_format_version != fefw_assets::catalog::COMMON_CATALOG_FORMAT_VERSION {
+        return Err(data_error(format!(
+            "manifest declares common layout version {}, this build reads {}",
+            manifest.common_format_version,
+            fefw_assets::catalog::COMMON_CATALOG_FORMAT_VERSION
+        )));
+    }
+    let declared: BTreeSet<String> = manifest.languages.iter().cloned().collect();
+    if declared.is_empty() {
+        return Err(data_error("manifest declares no languages"));
+    }
+    let mut found = BTreeSet::new();
+    for file in &manifest.files {
+        if let Some(rest) = file.path.strip_prefix(&format!("{DATA_ROOT}/"))
+            && let Some((language, name)) = rest.split_once('/')
+            && name == "catalog.rkyv"
+            && language != "common"
+        {
+            found.insert(language.to_string());
+        }
+    }
+    if found != declared {
+        return Err(data_error(format!(
+            "manifest languages {:?} do not match catalog files {:?}",
+            manifest.languages,
+            found.into_iter().collect::<Vec<_>>()
+        )));
+    }
+    Ok(())
+}
+
 pub fn verify_archive(archive: &Path) -> Result<DataManifest> {
     let entries = read_archive(archive)?;
     let manifest = entries.manifest;
+    verify_manifest_shape(&manifest)?;
     let mut seen = BTreeSet::new();
     for file in &manifest.files {
         if !seen.insert(file.path.clone()) {
@@ -409,7 +536,11 @@ fn read_archive(archive: &Path) -> Result<ArchiveEntries> {
         entry
             .read_to_end(&mut bytes)
             .map_err(|error| data_error(format!("cannot read archive entry {path}: {error}")))?;
-        seen.insert(path.clone());
+        if !seen.insert(path.clone()) {
+            return Err(data_error(format!(
+                "archive entry {path} appears more than once"
+            )));
+        }
         if path == DATA_MANIFEST_NAME {
             manifest = Some(
                 serde_json::from_slice::<DataManifest>(&bytes).map_err(|error| {
@@ -461,6 +592,53 @@ fn validate_archive_path(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Recovers a data directory left in an inconsistent state by an interrupted install.
+///
+/// `install_archive` renames `data_dir` to a `.retired-<pid>` sibling, then the staging tree
+/// to `data_dir`. A hard kill between those renames leaves `data_dir` missing and only the
+/// retired copy present. This restores that copy (so the next scan/install sees the last good
+/// catalog) and clears leftover `.staging-*`/`.retired-*` siblings, making install reentrant.
+pub fn recover_interrupted_install(data_dir: &Path) -> Result<()> {
+    let Some(parent) = data_dir.parent() else {
+        return Ok(());
+    };
+    let Some(name) = data_dir.file_name().and_then(|name| name.to_str()) else {
+        return Ok(());
+    };
+    let retired_prefix = format!(".{name}.retired-");
+    let staging_prefix = format!(".{name}.staging-");
+    let siblings = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(_) => return Ok(()),
+    };
+    let mut retired: Vec<PathBuf> = Vec::new();
+    let mut staging: Vec<PathBuf> = Vec::new();
+    for entry in siblings.flatten() {
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        if file_name.starts_with(&retired_prefix) {
+            retired.push(entry.path());
+        } else if file_name.starts_with(&staging_prefix) {
+            staging.push(entry.path());
+        }
+    }
+    if !data_dir.exists() {
+        // Restore the most recently written retired copy as the live directory.
+        retired.sort();
+        if let Some(newest) = retired.pop() {
+            fs::rename(&newest, data_dir)?;
+        }
+    }
+    // Any remaining retired/staging siblings are stale leftovers from a finished or failed
+    // attempt; remove them so they cannot confuse a later recovery.
+    for path in retired.into_iter().chain(staging) {
+        let _ = fs::remove_dir_all(path);
+    }
+    Ok(())
+}
+
 /// Replace `data_dir` with the contents of `archive`.
 ///
 /// The archive is fully verified before anything is written. Extraction happens in a
@@ -471,6 +649,7 @@ fn validate_archive_path(path: &str) -> Result<()> {
 ///
 /// Returns an error when verification fails or the staging directory cannot be published.
 pub fn install_archive(archive: &Path, data_dir: &Path) -> Result<DataManifest> {
+    recover_interrupted_install(data_dir)?;
     let entries = read_archive(archive)?;
     let manifest = entries.manifest;
     let parent = data_dir
@@ -501,7 +680,11 @@ pub fn install_archive(archive: &Path, data_dir: &Path) -> Result<DataManifest> 
             }
             fs::write(&target, bytes)?;
         }
-        manifest.verify_dir(&staging)
+        manifest.verify_dir(&staging)?;
+        verify_manifest_shape(&manifest)?;
+        // Reject an archive whose catalogs the runtime cannot load before replacing the
+        // installed directory.
+        validate_runtime_catalogs(&staging, &manifest)
     })();
     if let Err(error) = write_result {
         let _ = fs::remove_dir_all(&staging);
@@ -523,15 +706,32 @@ pub fn install_archive(archive: &Path, data_dir: &Path) -> Result<DataManifest> 
         fs::rename(data_dir, &retired)?;
     }
     if let Err(error) = fs::rename(&staging, data_dir) {
-        let _ = fs::rename(&retired, data_dir);
+        if let Err(rollback_error) = fs::rename(&retired, data_dir) {
+            // Keep both trees: neither is safe to delete without inspecting why the rename
+            // failed, and the original data may still be in `retired`.
+            return Err(data_error(format!(
+                "cannot publish {} ({error}) and rollback failed ({rollback_error}); retained {} and {}",
+                data_dir.display(),
+                staging.display(),
+                retired.display()
+            )));
+        }
         let _ = fs::remove_dir_all(&staging);
         return Err(data_error(format!(
             "cannot publish {}: {error}",
             data_dir.display()
         )));
     }
-    if retired.exists() {
-        fs::remove_dir_all(&retired)?;
+    if retired.exists()
+        && let Err(error) = fs::remove_dir_all(&retired)
+    {
+        // The new catalog is already installed; cleanup failure must not turn success into
+        // an error or trigger a rollback of a committed install.
+        tracing::warn!(
+            path = %retired.display(),
+            error = %error,
+            "catalog installed but retired directory cleanup failed"
+        );
     }
     Ok(manifest)
 }
@@ -601,23 +801,67 @@ pub fn upload(repo: &str, tag: &str, archive: &Path) -> Result<()> {
             archive.display()
         )));
     }
+    // Validate and normalize everything before the first release mutation: a mismatched
+    // digest or an unexpected file name would otherwise leave the tag with a new archive and
+    // a stale (or missing) checksum that `fetch` cannot resolve.
+    let manifest = verify_archive(archive)?;
+    let digest = sha256_hex(&fs::read(archive)?);
     let checksum = checksum_path(archive);
-    if !checksum.is_file() {
-        let digest = sha256_hex(&fs::read(archive)?);
-        fs::write(&checksum, format!("{digest}  {DATA_ARCHIVE_NAME}\n"))?;
+    if checksum.is_file() {
+        let published = fs::read_to_string(&checksum)?;
+        let declared = published.split_whitespace().next().unwrap_or("");
+        if !declared.eq_ignore_ascii_case(&digest) {
+            return Err(data_error(format!(
+                "{} declares {declared} but {} hashes to {digest}; re-run \
+                 `fefw-extractor data pack` before uploading",
+                checksum.display(),
+                archive.display()
+            )));
+        }
     }
-
-    let token = github_token()?;
-    let release_id = ensure_release(repo, tag, &token)?;
     for path in [archive, checksum.as_path()] {
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| data_error(format!("invalid asset path {}", path.display())))?;
-        delete_asset(repo, release_id, name, &token)?;
-        upload_asset(repo, release_id, name, path, &token)?;
-        tracing::info!(asset = name, tag, "uploaded catalog data asset");
+        let expected = if path == archive {
+            DATA_ARCHIVE_NAME
+        } else {
+            "fefw-assets-data.tar.zst.sha256"
+        };
+        if name != expected {
+            return Err(data_error(format!(
+                "asset must be named {expected} so `data fetch` can find it, found {name}"
+            )));
+        }
     }
+    if !checksum.is_file() {
+        fs::write(&checksum, format!("{digest}  {DATA_ARCHIVE_NAME}\n"))?;
+    }
+
+    let token = github_token()?;
+    let release_id = ensure_release(repo, tag, &token)?;
+    tracing::info!(
+        tag,
+        languages = manifest.languages.len(),
+        files = manifest.files.len(),
+        "validated catalog data archive before upload"
+    );
+    // Upload the checksum last: the archive is discoverable only once its digest is listed.
+    let checksum_name = checksum
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| data_error("invalid checksum asset path".to_string()))?;
+    let archive_name = archive
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| data_error("invalid archive asset path".to_string()))?;
+    delete_asset(repo, release_id, archive_name, &token)?;
+    upload_asset(repo, release_id, archive_name, archive, &token)?;
+    tracing::info!(asset = archive_name, tag, "uploaded catalog data archive");
+    delete_asset(repo, release_id, checksum_name, &token)?;
+    upload_asset(repo, release_id, checksum_name, &checksum, &token)?;
+    tracing::info!(asset = checksum_name, tag, "uploaded catalog data checksum");
     Ok(())
 }
 
@@ -657,14 +901,25 @@ fn resolve_release(repo: &str, tag: Option<&str>) -> Result<ReleaseResponse> {
         return get_json(&url);
     }
 
+    // Only an explicit 404 falls back to the release list: auth, network, and JSON failures
+    // keep their context instead of being reported as "no release publishes the asset".
     let latest: ReleaseResponse =
-        get_json(&format!("{}/repos/{repo}/releases/latest", api_base()))?;
+        match get_json(&format!("{}/repos/{repo}/releases/latest", api_base())) {
+            Ok(latest) => latest,
+            Err(error) if is_not_found(&error) => {
+                return newest_release_with_asset(repo);
+            }
+            Err(error) => return Err(error),
+        };
     if latest.asset(DATA_ARCHIVE_NAME).is_some() {
         return Ok(latest);
     }
+    newest_release_with_asset(repo)
+}
 
+fn newest_release_with_asset(repo: &str) -> Result<ReleaseResponse> {
     // Application releases carry the catalog asset as well, but older tags may predate the
-    // data pipeline. Fall back to the newest release that actually publishes the archive.
+    // data pipeline. Use the newest release that actually publishes the archive.
     let releases: Vec<ReleaseResponse> =
         get_json(&format!("{}/repos/{repo}/releases?per_page=30", api_base()))?;
     releases
@@ -745,21 +1000,53 @@ fn download_asset(repo: &str, asset: &AssetResponse, target: Option<&Path>) -> R
     run_curl(&args)
 }
 
+/// Runs `curl` and, on failure, appends the HTTP status code so callers can tell a
+/// "resource is genuinely absent" (404) apart from authentication, network, and decoding
+/// failures instead of treating every error alike.
 fn run_curl(args: &[OsString]) -> Result<Vec<u8>> {
-    let output = Command::new("curl").args(args).output().map_err(|error| {
-        data_error(format!(
-            "cannot run `curl` ({error}); install curl or fetch the archive manually"
-        ))
-    })?;
+    let mut args_with_status = args.to_vec();
+    args_with_status.push(OsString::from("--write-out"));
+    args_with_status.push(OsString::from("\n%{http_code}"));
+    let output = Command::new("curl")
+        .args(&args_with_status)
+        .output()
+        .map_err(|error| {
+            data_error(format!(
+                "cannot run `curl` ({error}); install curl or fetch the archive manually"
+            ))
+        })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let status = stdout
+            .trim_end()
+            .rsplit('\n')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let detail = if status.is_empty() || status == "000" {
+            "no HTTP status (transport or DNS failure)".to_owned()
+        } else {
+            format!("HTTP {status}")
+        };
         return Err(data_error(format!(
-            "curl failed ({}): {}",
+            "curl failed ({detail}, {}): {}",
             output.status,
             stderr.trim()
         )));
     }
-    Ok(output.stdout)
+    let mut stdout = output.stdout;
+    // Strip the trailing status line added by --write-out.
+    if let Some(index) = stdout.iter().rposition(|byte| *byte == b'\n') {
+        stdout.truncate(index);
+    }
+    Ok(stdout)
+}
+
+/// True when a curl failure represents a 404, the only status that means "not published".
+fn is_not_found(error: &SaveError) -> bool {
+    error.to_string().contains("HTTP 404")
 }
 
 fn verify_checksum(archive: &Path, published: &str) -> Result<()> {
@@ -813,10 +1100,20 @@ fn ensure_release(repo: &str, tag: &str, token: &str) -> Result<u64> {
         OsString::from(format!("Authorization: Bearer {token}")),
     ];
     args.push(OsString::from(&lookup));
-    if let Ok(bytes) = run_curl(&args)
-        && let Ok(release) = serde_json::from_slice::<ReleaseResponse>(&bytes)
-    {
-        return Ok(release.id);
+    match run_curl(&args) {
+        Ok(bytes) => {
+            let release = serde_json::from_slice::<ReleaseResponse>(&bytes).map_err(|error| {
+                data_error(format!(
+                    "cannot parse release lookup for {tag}: {error}; refusing to create a \
+                     duplicate release"
+                ))
+            })?;
+            return Ok(release.id);
+        }
+        Err(error) if is_not_found(&error) => {}
+        Err(error) => {
+            return Err(data_error(format!("cannot look up release {tag}: {error}")));
+        }
     }
 
     let body = serde_json::json!({
@@ -944,11 +1241,48 @@ mod tests {
         }
     }
 
+    fn sample_language_bytes(language: &str) -> Vec<u8> {
+        let mut archive = fefw_assets::catalog::LanguageCatalogArchive {
+            lang: language.to_string(),
+            units: vec![],
+            jobs: vec![],
+            items: vec![],
+            skills: vec![],
+            flags: vec![],
+            support_chars: vec![],
+        };
+        archive.sort_indices();
+        rkyv::to_bytes::<rkyv::rancor::Error>(&archive)
+            .expect("serialize language archive")
+            .to_vec()
+    }
+
+    fn sample_common_bytes() -> Vec<u8> {
+        let mut archive = fefw_assets::catalog::CommonCatalogArchive {
+            format_version: fefw_assets::catalog::COMMON_CATALOG_FORMAT_VERSION,
+            support_pairs: vec![],
+            support_point_characters: vec![],
+            support_char_pids: vec![],
+        };
+        archive.sort_indices();
+        rkyv::to_bytes::<rkyv::rancor::Error>(&archive)
+            .expect("serialize common archive")
+            .to_vec()
+    }
+
     fn sample_catalog(root: &Path) {
         fs::create_dir_all(root.join("common")).expect("create common");
         fs::create_dir_all(root.join("en")).expect("create en");
-        fs::write(root.join("common").join("common.rkyv"), b"COMMON").expect("write common");
-        fs::write(root.join("en").join("catalog.rkyv"), b"ENGLISH").expect("write en");
+        fs::write(
+            root.join("common").join("common.rkyv"),
+            sample_common_bytes(),
+        )
+        .expect("write common");
+        fs::write(
+            root.join("en").join("catalog.rkyv"),
+            sample_language_bytes("en"),
+        )
+        .expect("write en");
         fs::write(root.join("en").join("notes.txt"), b"inspection notes\n").expect("write note");
     }
 
@@ -982,7 +1316,7 @@ mod tests {
         install_archive(&archive, &data_dir).expect("install archive");
         assert_eq!(
             fs::read(data_dir.join("en").join("catalog.rkyv")).expect("read en"),
-            b"ENGLISH"
+            sample_language_bytes("en")
         );
         assert!(
             !data_dir.join("ja").exists(),
@@ -1080,5 +1414,238 @@ mod tests {
         fs::write(partial.path().join("common").join("common.rkyv"), b"C").expect("write common");
         let error = DataManifest::scan(partial.path()).expect_err("no language archive");
         assert!(error.to_string().contains("catalog.rkyv"), "{error}");
+    }
+    #[test]
+    fn pack_rejects_catalogs_the_runtime_cannot_load() {
+        let source = TempDir::new("unreadable_pack_src");
+        fs::create_dir_all(source.path().join("common")).unwrap();
+        fs::create_dir_all(source.path().join("en")).unwrap();
+        fs::write(source.path().join("common/common.rkyv"), b"COMMON").unwrap();
+        fs::write(source.path().join("en/catalog.rkyv"), b"ENGLISH").unwrap();
+        let out = TempDir::new("unreadable_pack_out");
+
+        let error = pack(source.path(), out.path()).unwrap_err();
+        assert!(
+            error.to_string().contains("not readable at runtime"),
+            "{error}"
+        );
+        assert!(!out.path().join(DATA_ARCHIVE_NAME).exists());
+    }
+
+    #[test]
+    fn install_rejects_unreadable_catalogs_before_replacing_the_target() {
+        let source = TempDir::new("unreadable_install_src");
+        sample_catalog(source.path());
+        // Keep a self-consistent manifest, but make the archived bytes unreadable.
+        fs::write(source.path().join("common/common.rkyv"), b"COMMON").unwrap();
+        fs::write(source.path().join("en/catalog.rkyv"), b"ENGLISH").unwrap();
+        let manifest = DataManifest::scan(source.path()).unwrap();
+        let out = TempDir::new("unreadable_install_out");
+        let archive = out.path().join("bad.tar.zst");
+        write_archive(&manifest, source.path(), &archive).unwrap();
+
+        let dest = TempDir::new("unreadable_install_dest");
+        let data_dir = dest.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(data_dir.join("Auto"), b"OLD").unwrap();
+
+        let error = install_archive(&archive, &data_dir).unwrap_err();
+        assert!(
+            error.to_string().contains("not readable at runtime"),
+            "{error}"
+        );
+        assert_eq!(fs::read(data_dir.join("Auto")).unwrap(), b"OLD");
+        assert_eq!(
+            verify_archive(&archive).unwrap().files.len(),
+            manifest.files.len()
+        );
+    }
+    #[test]
+    fn verify_rejects_duplicate_archive_entries() {
+        let source = TempDir::new("duplicate_src");
+        sample_catalog(source.path());
+        let manifest = DataManifest::scan(source.path()).unwrap();
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+        let common = fs::read(source.path().join("common/common.rkyv")).unwrap();
+        let en = fs::read(source.path().join("en/catalog.rkyv")).unwrap();
+        let raw = raw_tar(&[
+            (DATA_MANIFEST_NAME, manifest_bytes.as_slice()),
+            ("data/common/common.rkyv", common.as_slice()),
+            ("data/en/catalog.rkyv", en.as_slice()),
+            ("data/en/catalog.rkyv", en.as_slice()),
+        ]);
+        let out = TempDir::new("duplicate_out");
+        let archive = out.path().join("duplicate.tar.zst");
+        fs::write(
+            &archive,
+            zstd::encode_all(raw.as_slice(), 1).expect("compress"),
+        )
+        .unwrap();
+
+        let error = verify_archive(&archive).unwrap_err();
+        assert!(
+            error.to_string().contains("appears more than once"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn verify_rejects_manifest_shape_that_cannot_preserve_the_resolver() {
+        let source = TempDir::new("shape_src");
+        sample_catalog(source.path());
+        let out = TempDir::new("shape_out");
+
+        let mut missing_common = DataManifest::scan(source.path()).unwrap();
+        missing_common
+            .files
+            .retain(|file| file.path != "data/common/common.rkyv");
+        let archive = out.path().join("missing_common.tar.zst");
+        write_archive(&missing_common, source.path(), &archive).unwrap();
+        let error = verify_archive(&archive).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("missing data/common/common.rkyv"),
+            "{error}"
+        );
+
+        let mut wrong_languages = DataManifest::scan(source.path()).unwrap();
+        wrong_languages.languages = vec!["ja".to_string()];
+        let archive = out.path().join("wrong_languages.tar.zst");
+        write_archive(&wrong_languages, source.path(), &archive).unwrap();
+        let error = verify_archive(&archive).unwrap_err();
+        assert!(
+            error.to_string().contains("do not match catalog files"),
+            "{error}"
+        );
+
+        let mut wrong_version = DataManifest::scan(source.path()).unwrap();
+        wrong_version.common_format_version += 1;
+        let archive = out.path().join("wrong_version.tar.zst");
+        write_archive(&wrong_version, source.path(), &archive).unwrap();
+        let error = verify_archive(&archive).unwrap_err();
+        assert!(
+            error.to_string().contains("common layout version"),
+            "{error}"
+        );
+    }
+    #[test]
+    fn interrupted_install_restores_the_retired_copy() {
+        let temp = TempDir::new("recover_retired");
+        let root = temp.path();
+        let data_dir = root.join("data");
+        // Simulate a kill between the two renames: data_dir renamed away, staging left behind.
+        let retired = root.join(".data.retired-999");
+        std::fs::create_dir_all(retired.join("common")).unwrap();
+        std::fs::write(retired.join("common/catalog.rkyv"), b"old-catalog").unwrap();
+        let staging = root.join(".data.staging-999");
+        std::fs::create_dir_all(&staging).unwrap();
+
+        recover_interrupted_install(&data_dir).expect("recovery succeeds");
+
+        assert!(
+            data_dir.is_dir(),
+            "the retired copy is restored as data_dir"
+        );
+        assert_eq!(
+            std::fs::read(data_dir.join("common/catalog.rkyv")).unwrap(),
+            b"old-catalog"
+        );
+        assert!(!retired.exists(), "the retired sibling is consumed");
+        assert!(!staging.exists(), "the stale staging sibling is removed");
+    }
+
+    #[test]
+    fn recovery_cleans_stale_siblings_when_data_dir_exists() {
+        let temp = TempDir::new("recover_stale");
+        let root = temp.path();
+        let data_dir = root.join("data");
+        std::fs::create_dir_all(data_dir.join("en")).unwrap();
+        std::fs::write(data_dir.join("en/catalog.rkyv"), b"live").unwrap();
+        let retired = root.join(".data.retired-1");
+        let staging = root.join(".data.staging-1");
+        std::fs::create_dir_all(&retired).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+
+        recover_interrupted_install(&data_dir).expect("recovery succeeds");
+
+        assert_eq!(
+            std::fs::read(data_dir.join("en/catalog.rkyv")).unwrap(),
+            b"live",
+            "a present data_dir is never overwritten by recovery"
+        );
+        assert!(!retired.exists() && !staging.exists());
+    }
+
+    #[test]
+    fn pack_publishes_archive_and_checksum_as_a_pair() {
+        let source = TempDir::new("pair_src");
+        sample_catalog(source.path());
+        let out = TempDir::new("pair_out");
+
+        let archive = pack(source.path(), out.path()).unwrap();
+        let checksum = fs::read_to_string(checksum_path(&archive)).unwrap();
+        let digest = sha256_hex(&fs::read(&archive).unwrap());
+        assert!(checksum.starts_with(&digest), "{checksum}");
+        // A second pack must keep both files consistent with each other.
+        let archive = pack(source.path(), out.path()).unwrap();
+        let checksum = fs::read_to_string(checksum_path(&archive)).unwrap();
+        assert!(checksum.starts_with(&sha256_hex(&fs::read(&archive).unwrap())));
+    }
+
+    #[test]
+    fn install_failure_keeps_the_previous_catalog() {
+        let source = TempDir::new("install_keep_src");
+        sample_catalog(source.path());
+        let manifest = DataManifest::scan(source.path()).unwrap();
+        // A manifest that does not match the archived bytes fails while staging.
+        let mut tampered = manifest.clone();
+        tampered.files[0].sha256 = "0".repeat(64);
+        let out = TempDir::new("install_keep_out");
+        let archive = out.path().join("tampered.tar.zst");
+        write_archive(&tampered, source.path(), &archive).unwrap();
+
+        let dest = TempDir::new("install_keep_dest");
+        let data_dir = dest.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(data_dir.join("Keep"), b"ORIGINAL").unwrap();
+
+        assert!(install_archive(&archive, &data_dir).is_err());
+        assert_eq!(fs::read(data_dir.join("Keep")).unwrap(), b"ORIGINAL");
+    }
+    #[test]
+    fn upload_rejects_a_stale_checksum_and_misnamed_asset() {
+        let source = TempDir::new("upload_reject_src");
+        sample_catalog(source.path());
+        let out = TempDir::new("upload_reject_out");
+        let archive = pack(source.path(), out.path()).unwrap();
+
+        // A stale checksum must be refused before any release mutation happens.
+        fs::write(
+            checksum_path(&archive),
+            format!("{}  {DATA_ARCHIVE_NAME}\n", "0".repeat(64)),
+        )
+        .unwrap();
+        let error = upload("fixture/local", "v1", &archive).unwrap_err();
+        assert!(error.to_string().contains("before uploading"), "{error}");
+
+        // A misnamed archive would not be discoverable by `data fetch`.
+        let renamed = out.path().join("custom-name.tar.zst");
+        fs::copy(&archive, &renamed).unwrap();
+        let error = upload("fixture/local", "v1", &renamed).unwrap_err();
+        assert!(
+            error.to_string().contains("so `data fetch` can find it"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn upload_requires_a_readable_archive() {
+        let out = TempDir::new("upload_unreadable_out");
+        let archive = out.path().join(DATA_ARCHIVE_NAME);
+        fs::write(&archive, b"not a tar.zst archive").unwrap();
+        let error = upload("fixture/local", "v1", &archive).unwrap_err();
+        assert!(!error.to_string().is_empty());
+        assert!(!checksum_path(&archive).exists() || fs::read(checksum_path(&archive)).is_ok());
     }
 }

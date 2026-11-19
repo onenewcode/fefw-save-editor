@@ -10,7 +10,9 @@ use clap::{Parser, Subcommand};
 use fefw_assets::error::AssetError;
 use fefw_assets::{AssetLocator, CatalogResolver};
 use fefw_core::SaveFile;
+use fefw_core::app::workspace::identity::WorkspaceId;
 use fefw_core::error::SaveError;
+use fefw_core::infra::history::HistoryRepository;
 use fefw_core::infra::sniffer::{candidate_save_roots, find_save_directories, scan_save_slots};
 
 const CATALOG_LANGUAGE: &str = "en";
@@ -22,7 +24,13 @@ pub enum CliError {
     Save(SaveError),
     Asset(AssetError),
     Io(io::Error),
+    Json(serde_json::Error),
     Integrity,
+    /// The repair was committed to disk but writing the success report failed.
+    RepairReportAfterCommit {
+        path: PathBuf,
+        source: io::Error,
+    },
 }
 
 impl Display for CliError {
@@ -31,7 +39,13 @@ impl Display for CliError {
             Self::Save(error) => write!(f, "{error}"),
             Self::Asset(error) => write!(f, "{error}"),
             Self::Io(error) => write!(f, "{error}"),
+            Self::Json(error) => write!(f, "could not encode command output: {error}"),
             Self::Integrity => write!(f, "integrity check failed"),
+            Self::RepairReportAfterCommit { path, source } => write!(
+                f,
+                "save file {} was repaired and written, but reporting the result failed: {source}",
+                path.display()
+            ),
         }
     }
 }
@@ -42,7 +56,9 @@ impl Error for CliError {
             Self::Save(error) => Some(error),
             Self::Asset(error) => Some(error),
             Self::Io(error) => Some(error),
+            Self::Json(error) => Some(error),
             Self::Integrity => None,
+            Self::RepairReportAfterCommit { source, .. } => Some(source),
         }
     }
 }
@@ -62,6 +78,12 @@ impl From<AssetError> for CliError {
 impl From<io::Error> for CliError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
+    }
+}
+
+impl From<serde_json::Error> for CliError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Json(error)
     }
 }
 
@@ -86,7 +108,10 @@ pub enum Commands {
         path: PathBuf,
     },
 
-    /// Verify container header FNV-1a32 and payload FNV-1 32 integrity checksums.
+    /// Verify container header FNV-1a32 and payload FNV-1 32 checksums.
+    ///
+    /// The block table and AST must parse first; this only attests the two outer
+    /// container checksums, not that the whole save is semantically valid.
     Verify {
         /// Path to the save slot file
         #[arg(value_name = "FILE")]
@@ -102,12 +127,33 @@ pub enum Commands {
 
     /// List discovered game catalog language archives.
     Locales,
+
+    /// List committed versions from a workspace's real `history.redb` as JSON.
+    ///
+    /// Uses the production `HistoryRepository` reader; no SQLite replica is involved.
+    History {
+        /// Workspace history directory containing `history.redb`
+        #[arg(long, value_name = "DIR")]
+        history_dir: PathBuf,
+        /// Numeric workspace id (printed by `detect`/derived from the canonical folder path)
+        #[arg(long, value_name = "ID")]
+        workspace_id: u64,
+    },
 }
 
 pub struct CommandContext<D> {
     pub data_dir: D,
 }
 
+/// Dispatch a parsed command against the given context and output streams.
+///
+/// # Errors
+///
+/// Returns the underlying [`SaveError`]/[`AssetError`]/[`io::Error`] when loading,
+/// validating, or writing the save fails. [`CliError::Integrity`] reports a checksum
+/// mismatch. [`CliError::RepairReportAfterCommit`] means the repair was already written
+/// to disk but the success message could not be printed, so callers must not retry the
+/// write blindly.
 pub fn run<W, E, D>(
     command: Commands,
     context: &CommandContext<D>,
@@ -126,7 +172,46 @@ where
         Commands::Verify { path } => verify(&path, stdout, stderr),
         Commands::RepairConvoy { path } => repair_convoy(&path, stdout),
         Commands::Locales => locales(&context.data_dir, stdout),
+        Commands::History {
+            history_dir,
+            workspace_id,
+        } => history_versions(&history_dir, WorkspaceId(workspace_id), stdout),
     }
+}
+
+/// Reads committed versions via the production repository and prints them as JSON.
+///
+/// A checker must never infer history from a SQLite replica: the application writes
+/// `history.redb`, and only this reader knows the real table layout and semantics.
+fn history_versions<W: Write>(
+    history_dir: &Path,
+    workspace_id: WorkspaceId,
+    stdout: &mut W,
+) -> Result<(), CliError> {
+    let repository = HistoryRepository::open(history_dir, workspace_id)?;
+    let versions = repository.list_versions()?;
+    let rows: Vec<serde_json::Value> = versions
+        .iter()
+        .map(|version| {
+            serde_json::json!({
+                "version_id": version.version_id.to_string(),
+                "display_number": version.display_number,
+                "source_kind": version.source_kind.as_str(),
+                "created_at": version.created_at,
+                "tx_id": version.tx_id,
+                "file_count": version.files.len(),
+            })
+        })
+        .collect();
+    serde_json::to_writer(
+        &mut *stdout,
+        &serde_json::json!({
+            "workspace_id": workspace_id.0,
+            "versions": rows,
+        }),
+    )?;
+    writeln!(stdout)?;
+    Ok(())
 }
 
 pub fn asset_data_dir() -> Result<PathBuf, CliError> {
@@ -276,7 +361,7 @@ fn verify<W: Write, E: Write>(path: &Path, stdout: &mut W, stderr: &mut E) -> Re
     let issues = save.container().verify();
     if issues.is_empty() {
         tracing::info!(path = %path.display(), "save file integrity verified successfully");
-        writeln!(stdout, "✅ Save file integrity check passed: 100% Valid!")?;
+        writeln!(stdout, "✅ Container header and payload checksums match")?;
         return Ok(());
     }
 
@@ -302,10 +387,15 @@ fn repair_convoy<W: Write>(path: &Path, stdout: &mut W) -> Result<(), CliError> 
 
     tracing::info!(salvaged_slots = count, "rebuilding transporter block");
     save.save_atomic(path, COMPRESSION_LEVEL)?;
-    writeln!(
+    if let Err(source) = writeln!(
         stdout,
         "✅ Convoy repaired and saved cleanly (salvaged {count} slots)!"
-    )?;
+    ) {
+        return Err(CliError::RepairReportAfterCommit {
+            path: path.to_path_buf(),
+            source,
+        });
+    }
     Ok(())
 }
 

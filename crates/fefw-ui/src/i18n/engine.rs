@@ -439,6 +439,11 @@ impl UiI18n {
         Ok(meta)
     }
 
+    /// Report whether the UI bundle for `code` can be loaded, without switching to it.
+    pub fn bundle_available(&self, code: &str) -> bool {
+        self.load_bundle(code).is_ok()
+    }
+
     fn load_bundle(&self, code: &str) -> Result<Arc<LocaleBundle>> {
         if let Some(bundle) = self
             .bundles

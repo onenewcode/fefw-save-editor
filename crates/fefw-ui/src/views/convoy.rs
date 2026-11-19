@@ -28,8 +28,8 @@ use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
     BadgeVariant, ButtonSize, ButtonVariant, DataTableLabels, DataTableProps, NumberInputProps,
-    TableColumnDef, card_panel, category_filter_bar, search_input_box_with_change, ui_badge,
-    ui_button, ui_data_table, ui_number_input,
+    ProjectionCache, TableColumnDef, card_panel, category_filter_bar, project_cached,
+    search_input_box_with_change, ui_badge, ui_button, ui_data_table, ui_number_input,
 };
 use crate::views::number_input_labels;
 
@@ -302,138 +302,148 @@ pub fn convoy_pane(
             ),
     );
 
+    // Rows are projected from the aggregate, name-resolved, searched and sorted. Cache the
+    // result keyed by content revision, query, category and sort (never the page), so turning
+    // a page of the 1,329-slot warehouse only slices instead of redoing all of it.
+    let projection: Rc<ProjectionCache<(usize, String, usize, usize), ConvoyItemDisplay>> =
+        Rc::new(RefCell::new(None));
     let data_table_container = dynamic(move || {
         let row_qty = row_qty.clone();
         let row_resets = row_resets.clone();
-        let _ = convoy_rev.get();
         let _ = current_page.get();
         let _ = page_size.get();
         let query_str = search_query.get().trim().to_string();
         let cat_idx = active_cat.get();
-
-        // 1. Read real convoy slots from domain aggregate
-        let slots_meta: Vec<ConvoyItemDisplay> = state.with(|s| {
-            if let Some(save) = &s.save_file
-                && let Ok(Some(convoy)) = save.convoy()
-            {
-                convoy
-                    .slots
-                    .into_iter()
-                    .enumerate()
-                    .map(|(slot_idx, slot)| {
-                        let is_empty = slot.is_empty();
-                        let (name, kind, is_forged, forge_level) = if let Some(item) = &slot.item {
-                            let item_name = item_display_name(s, item.id);
-                            let item_kind = item_display_kind(s, item.id);
-                            let is_forged = item.tag == 0x61;
-                            let forge_level = if is_forged && !item.extra.is_empty() {
-                                format!("+{}", item.extra[0])
-                            } else {
-                                "--".to_string()
-                            };
-                            (item_name, Some(item_kind), is_forged, forge_level)
-                        } else {
-                            (empty_item_lbl.clone(), None, false, "--".to_string())
-                        };
-
-                        ConvoyItemDisplay {
-                            slot_idx,
-                            name,
-                            stackable: kind.is_none_or(item_kind_stacks),
-                            kind,
-                            qty: slot.qty,
-                            is_empty,
-                            is_forged,
-                            forge_level,
-                        }
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            }
-        });
-
-        let total_slots = slots_meta.len();
-
-        // 2. Fuzzy search index matching
-        let matched_indices: Option<HashSet<usize>> = if query_str.is_empty() {
-            None
-        } else {
-            let mut engine = SearchEngine::new();
-            for item in &slots_meta {
-                if !item.is_empty {
-                    engine.add_item(
-                        SearchResultType::Item,
-                        &item.name,
-                        &format!("#{}", item.slot_idx + 1),
-                        item.slot_idx as u32,
-                    );
-                }
-            }
-            let results = engine.query(&query_str, 4096);
-            let mut set = HashSet::with_capacity(results.len());
-            for r in results {
-                set.insert(r.id as usize);
-            }
-
-            // Also check if user typed slot number like "#12" or "12"
-            let stripped = query_str.trim_start_matches('#');
-            if let Ok(num) = stripped.parse::<usize>()
-                && num >= 1
-                && num <= total_slots
-            {
-                set.insert(num - 1);
-            }
-
-            Some(set)
-        };
-
-        // 3. Category & Search filtering
-        let filtered_slots: Vec<ConvoyItemDisplay> = slots_meta
-            .into_iter()
-            .filter(|item| {
-                if let Some(matches) = &matched_indices
-                    && !matches.contains(&item.slot_idx)
+        let sort_key = sort_mode.get();
+        let key = (convoy_rev.get(), query_str.clone(), cat_idx, sort_key);
+        let filtered_slots = project_cached(&projection, key, || {
+            // 1. Read real convoy slots from domain aggregate
+            let slots_meta: Vec<ConvoyItemDisplay> = state.with(|s| {
+                if let Some(save) = &s.save_file
+                    && let Ok(Some(convoy)) = save.convoy()
                 {
-                    return false;
-                }
+                    convoy
+                        .slots
+                        .into_iter()
+                        .enumerate()
+                        .map(|(slot_idx, slot)| {
+                            let is_empty = slot.is_empty();
+                            let (name, kind, is_forged, forge_level) =
+                                if let Some(item) = &slot.item {
+                                    let item_name = item_display_name(s, item.id);
+                                    let item_kind = item_display_kind(s, item.id);
+                                    let is_forged = item.tag == 0x61;
+                                    let forge_level = if is_forged && !item.extra.is_empty() {
+                                        format!("+{}", item.extra[0])
+                                    } else {
+                                        "--".to_string()
+                                    };
+                                    (item_name, Some(item_kind), is_forged, forge_level)
+                                } else {
+                                    (empty_item_lbl.clone(), None, false, "--".to_string())
+                                };
 
-                match cat_idx {
-                    0 => true,
-                    1 => item.kind == Some(ItemKind::Sword),
-                    2 => item.kind == Some(ItemKind::Lance),
-                    3 => item.kind == Some(ItemKind::Axe),
-                    4 => item.kind == Some(ItemKind::Bow),
-                    5 => matches!(
-                        item.kind,
-                        Some(ItemKind::BlackMagic | ItemKind::WhiteMagic | ItemKind::DarkMagic)
-                    ),
-                    6 => item.kind == Some(ItemKind::Consumable),
-                    7 => {
-                        let n = item.name.to_lowercase();
-                        n.contains("seal")
-                            || n.contains("令")
-                            || n.contains("证")
-                            || n.contains("證")
-                    }
-                    _ => true,
+                            ConvoyItemDisplay {
+                                slot_idx,
+                                name,
+                                stackable: kind.is_none_or(item_kind_stacks),
+                                kind,
+                                qty: slot.qty,
+                                is_empty,
+                                is_forged,
+                                forge_level,
+                            }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
                 }
-            })
-            .collect();
-
-        // The table's own order: slot/archive order by default, item name A–Z on request. Name
-        // order lists occupied slots first — otherwise the empty slots would fill every
-        // page before the first item — then compares the localized label, falling back to the
-        // slot so equal names stay stable. It never looks at the quantity being edited.
-        let mut filtered_slots = filtered_slots;
-        if sort_mode.get() == 1 {
-            filtered_slots.sort_by(|a, b| {
-                a.is_empty
-                    .cmp(&b.is_empty)
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                    .then_with(|| a.slot_idx.cmp(&b.slot_idx))
             });
-        }
+
+            let total_slots = slots_meta.len();
+
+            // 2. Fuzzy search index matching
+            let matched_indices: Option<HashSet<usize>> = if query_str.is_empty() {
+                None
+            } else {
+                let mut engine = SearchEngine::new();
+                for item in &slots_meta {
+                    if !item.is_empty {
+                        engine.add_item(
+                            SearchResultType::Item,
+                            &item.name,
+                            &format!("#{}", item.slot_idx + 1),
+                            item.slot_idx as u32,
+                        );
+                    }
+                }
+                let results = engine.query(&query_str, 4096);
+                let mut set = HashSet::with_capacity(results.len());
+                for r in results {
+                    set.insert(r.id as usize);
+                }
+
+                // Also check if user typed slot number like "#12" or "12"
+                let stripped = query_str.trim_start_matches('#');
+                if let Ok(num) = stripped.parse::<usize>()
+                    && num >= 1
+                    && num <= total_slots
+                {
+                    set.insert(num - 1);
+                }
+
+                Some(set)
+            };
+
+            // 3. Category & Search filtering
+            let filtered_slots: Vec<ConvoyItemDisplay> = slots_meta
+                .into_iter()
+                .filter(|item| {
+                    if let Some(matches) = &matched_indices
+                        && !matches.contains(&item.slot_idx)
+                    {
+                        return false;
+                    }
+
+                    match cat_idx {
+                        0 => true,
+                        1 => item.kind == Some(ItemKind::Sword),
+                        2 => item.kind == Some(ItemKind::Lance),
+                        3 => item.kind == Some(ItemKind::Axe),
+                        4 => item.kind == Some(ItemKind::Bow),
+                        5 => matches!(
+                            item.kind,
+                            Some(ItemKind::BlackMagic | ItemKind::WhiteMagic | ItemKind::DarkMagic)
+                        ),
+                        6 => item.kind == Some(ItemKind::Consumable),
+                        7 => {
+                            let n = item.name.to_lowercase();
+                            n.contains("seal")
+                                || n.contains("令")
+                                || n.contains("证")
+                                || n.contains("證")
+                        }
+                        _ => true,
+                    }
+                })
+                .collect();
+
+            // The table's own order: slot/archive order by default, item name A–Z on request. Name
+            // order lists occupied slots first — otherwise the empty slots would fill every
+            // page before the first item — then compares the localized label, falling back to the
+            // slot so equal names stay stable. It never looks at the quantity being edited.
+            let mut filtered_slots = filtered_slots;
+            if sort_key == 1 {
+                filtered_slots.sort_by(|a, b| {
+                    a.is_empty
+                        .cmp(&b.is_empty)
+                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                        .then_with(|| a.slot_idx.cmp(&b.slot_idx))
+                });
+            }
+
+            filtered_slots
+        });
 
         // Columns specification for DataTable
         let (slot_width, name_width, category_width, quantity_width, forge_width) = if compact {
