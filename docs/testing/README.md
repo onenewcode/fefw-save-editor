@@ -31,8 +31,10 @@ starves later waits and flakes. Run the suite single-threaded (`-- --test-thread
 deterministic result; this is a property of the headless test harness, not of the tests'
 assertions, each of which passes on its own.
 
-The GitHub workflow runs `cargo test --all-targets` on Linux, macOS, and Windows. Python
-regressions and external desktop verification use separate commands.
+The GitHub workflow runs the same suite on Linux, macOS, and Windows with the same two
+conditions: `-- --test-threads=1`, and a per-run `FEFW_APP_DIR` under the runner's temporary
+directory. Running it in parallel there reproduces the starvation described above as
+intermittent failures in unrelated tests, so the workflow never does.
 
 ### Manual fixture for screen review
 
