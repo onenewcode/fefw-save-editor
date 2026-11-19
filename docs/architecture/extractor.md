@@ -100,7 +100,10 @@ the input is missing, unreadable, or yields an empty table.
   the asset's browser URL. `fetch` checks the detached checksum when present. On its absence,
   it warns and proceeds with manifest verification. The installer verifies files in a sibling
   staging directory, renames any existing install to a retired path, then renames staging into
-  place. If the last rename fails, it attempts to restore the retired directory.
+  place. If the last rename fails, it attempts to restore the retired directory. `pack` and
+  `install_archive` first call `recover_interrupted_install`, which restores a `.retired-*`
+  copy when a hard kill left the data directory missing and clears stale `.staging-*`/
+  `.retired-*` siblings, so install and packaging are reentrant.
 - `upload` creates the release when needed. It publishes the archive and checksum in order,
   using each local file's basename as the release asset name and deleting any existing asset
   of that name before replacing it. The application release workflow runs `data pack` and

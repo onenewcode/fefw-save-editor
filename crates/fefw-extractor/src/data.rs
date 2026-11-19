@@ -301,6 +301,9 @@ fn validate_runtime_catalogs(data_dir: &Path, manifest: &DataManifest) -> Result
 }
 
 pub fn pack(data_dir: &Path, out_dir: &Path) -> Result<PathBuf> {
+    // A previous install may have been killed between its two renames; restore the original
+    // directory before scanning so a release is never built from a half-published tree.
+    recover_interrupted_install(data_dir)?;
     let manifest = DataManifest::scan(data_dir)?;
     verify_manifest_shape(&manifest)?;
     // A release must be loadable, not merely complete and checksummed.
@@ -589,6 +592,53 @@ fn validate_archive_path(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Recovers a data directory left in an inconsistent state by an interrupted install.
+///
+/// `install_archive` renames `data_dir` to a `.retired-<pid>` sibling, then the staging tree
+/// to `data_dir`. A hard kill between those renames leaves `data_dir` missing and only the
+/// retired copy present. This restores that copy (so the next scan/install sees the last good
+/// catalog) and clears leftover `.staging-*`/`.retired-*` siblings, making install reentrant.
+pub fn recover_interrupted_install(data_dir: &Path) -> Result<()> {
+    let Some(parent) = data_dir.parent() else {
+        return Ok(());
+    };
+    let Some(name) = data_dir.file_name().and_then(|name| name.to_str()) else {
+        return Ok(());
+    };
+    let retired_prefix = format!(".{name}.retired-");
+    let staging_prefix = format!(".{name}.staging-");
+    let siblings = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(_) => return Ok(()),
+    };
+    let mut retired: Vec<PathBuf> = Vec::new();
+    let mut staging: Vec<PathBuf> = Vec::new();
+    for entry in siblings.flatten() {
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        if file_name.starts_with(&retired_prefix) {
+            retired.push(entry.path());
+        } else if file_name.starts_with(&staging_prefix) {
+            staging.push(entry.path());
+        }
+    }
+    if !data_dir.exists() {
+        // Restore the most recently written retired copy as the live directory.
+        retired.sort();
+        if let Some(newest) = retired.pop() {
+            fs::rename(&newest, data_dir)?;
+        }
+    }
+    // Any remaining retired/staging siblings are stale leftovers from a finished or failed
+    // attempt; remove them so they cannot confuse a later recovery.
+    for path in retired.into_iter().chain(staging) {
+        let _ = fs::remove_dir_all(path);
+    }
+    Ok(())
+}
+
 /// Replace `data_dir` with the contents of `archive`.
 ///
 /// The archive is fully verified before anything is written. Extraction happens in a
@@ -599,6 +649,7 @@ fn validate_archive_path(path: &str) -> Result<()> {
 ///
 /// Returns an error when verification fails or the staging directory cannot be published.
 pub fn install_archive(archive: &Path, data_dir: &Path) -> Result<DataManifest> {
+    recover_interrupted_install(data_dir)?;
     let entries = read_archive(archive)?;
     let manifest = entries.manifest;
     let parent = data_dir
@@ -1478,6 +1529,54 @@ mod tests {
             "{error}"
         );
     }
+    #[test]
+    fn interrupted_install_restores_the_retired_copy() {
+        let temp = TempDir::new("recover_retired");
+        let root = temp.path();
+        let data_dir = root.join("data");
+        // Simulate a kill between the two renames: data_dir renamed away, staging left behind.
+        let retired = root.join(".data.retired-999");
+        std::fs::create_dir_all(retired.join("common")).unwrap();
+        std::fs::write(retired.join("common/catalog.rkyv"), b"old-catalog").unwrap();
+        let staging = root.join(".data.staging-999");
+        std::fs::create_dir_all(&staging).unwrap();
+
+        recover_interrupted_install(&data_dir).expect("recovery succeeds");
+
+        assert!(
+            data_dir.is_dir(),
+            "the retired copy is restored as data_dir"
+        );
+        assert_eq!(
+            std::fs::read(data_dir.join("common/catalog.rkyv")).unwrap(),
+            b"old-catalog"
+        );
+        assert!(!retired.exists(), "the retired sibling is consumed");
+        assert!(!staging.exists(), "the stale staging sibling is removed");
+    }
+
+    #[test]
+    fn recovery_cleans_stale_siblings_when_data_dir_exists() {
+        let temp = TempDir::new("recover_stale");
+        let root = temp.path();
+        let data_dir = root.join("data");
+        std::fs::create_dir_all(data_dir.join("en")).unwrap();
+        std::fs::write(data_dir.join("en/catalog.rkyv"), b"live").unwrap();
+        let retired = root.join(".data.retired-1");
+        let staging = root.join(".data.staging-1");
+        std::fs::create_dir_all(&retired).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+
+        recover_interrupted_install(&data_dir).expect("recovery succeeds");
+
+        assert_eq!(
+            std::fs::read(data_dir.join("en/catalog.rkyv")).unwrap(),
+            b"live",
+            "a present data_dir is never overwritten by recovery"
+        );
+        assert!(!retired.exists() && !staging.exists());
+    }
+
     #[test]
     fn pack_publishes_archive_and_checksum_as_a_pair() {
         let source = TempDir::new("pair_src");
