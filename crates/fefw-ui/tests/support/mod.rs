@@ -13,7 +13,7 @@ use fefw_core::infra::hash::fnv1_32;
 use fefw_core::infra::pointer::encode_ptr;
 use fefw_ui::config::AppConfig;
 use nsh_engine::{EngineConfig, Points, Root, Size};
-use nsh_testing::Headless;
+use nsh_testing::Headless as RawHeadless;
 use tempfile::TempDir;
 
 static ENVIRONMENT_LOCK: Mutex<()> = Mutex::new(());
@@ -275,6 +275,75 @@ impl IsolatedApp {
     }
 }
 
+/// A headless app handle whose inputs wait for the engine to fall quiet.
+///
+/// `Headless::press` and its siblings return once the event is dispatched, while the state an
+/// input causes can land in a later batch: a test that reads `screen()` straight afterwards was
+/// racing the engine, and only passed when the runner happened to be fast enough. The wrapper
+/// settles after every input — the same quiet wait `Headless::wait_for` performs — so assertions
+/// observe the state the input produced instead of the state before it.
+pub struct Headless(RawHeadless);
+
+impl std::ops::Deref for Headless {
+    type Target = RawHeadless;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Headless {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Headless {
+    /// Wraps the raw engine handle so inputs settle.
+    fn new(raw: RawHeadless) -> Self {
+        Self(raw)
+    }
+
+    /// Presses a view, then waits for the engine to fall quiet.
+    pub fn press(&mut self, selector: &str) -> Result<(), String> {
+        self.0.press(selector)?;
+        self.0.settle();
+        Ok(())
+    }
+
+    /// Presses keys, then waits for the engine to fall quiet.
+    pub fn press_key(&mut self, keys: &str) -> Result<(), String> {
+        self.0.press_key(keys)?;
+        self.0.settle();
+        Ok(())
+    }
+
+    /// Types into a field, then waits for the engine to fall quiet.
+    pub fn type_text(&mut self, selector: &str, text: &str) -> Result<(), String> {
+        self.0.type_text(selector, text)?;
+        self.0.settle();
+        Ok(())
+    }
+
+    /// Clears a field, then waits for the engine to fall quiet.
+    pub fn clear(&mut self, selector: &str) -> Result<(), String> {
+        self.0.clear(selector)?;
+        self.0.settle();
+        Ok(())
+    }
+
+    /// Scrolls a view, then waits for the engine to fall quiet.
+    pub fn scroll(
+        &mut self,
+        selector: &str,
+        distance: nsh_core::geometry::Points,
+    ) -> Result<(), String> {
+        self.0.scroll(selector, distance)?;
+        self.0.settle();
+        Ok(())
+    }
+}
+
 /// Starts the production app root at a desktop default window size.
 pub fn start_headless() -> Headless {
     start_headless_at(1280.0, 840.0)
@@ -287,19 +356,23 @@ pub fn start_headless_desktop() -> Headless {
         idiom: nsh_core::platform::Idiom::Desktop,
         ..nsh_core::platform::Environment::default()
     };
-    Headless::start(EngineConfig {
-        viewport: Size::new(Points(1280.0), Points(840.0)),
-        environment,
-        ..EngineConfig::new(Root::of::<fefw_ui::app::FefwSaveEditorApp>())
-    })
-    .expect("headless desktop UI should start")
+    Headless::new(
+        RawHeadless::start(EngineConfig {
+            viewport: Size::new(Points(1280.0), Points(840.0)),
+            environment,
+            ..EngineConfig::new(Root::of::<fefw_ui::app::FefwSaveEditorApp>())
+        })
+        .expect("headless desktop UI should start"),
+    )
 }
 
 /// Starts the production app root at an explicit logical window size.
 pub fn start_headless_at(width: f32, height: f32) -> Headless {
-    Headless::start(EngineConfig {
-        viewport: Size::new(Points(width), Points(height)),
-        ..EngineConfig::new(Root::of::<fefw_ui::app::FefwSaveEditorApp>())
-    })
-    .expect("headless UI should start")
+    Headless::new(
+        RawHeadless::start(EngineConfig {
+            viewport: Size::new(Points(width), Points(height)),
+            ..EngineConfig::new(Root::of::<fefw_ui::app::FefwSaveEditorApp>())
+        })
+        .expect("headless UI should start"),
+    )
 }

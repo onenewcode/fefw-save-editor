@@ -248,10 +248,11 @@ Saves apply managed-file actions individually, with a marker for recovery.
 - **Marker and file writes (`persist.rs`).** The executor stores history objects and writes and
   file-syncs `pending.json` before applying workspace actions. Each `Replace` or `Remove` copies
   its pre-image to `pending/<tx_id>/<index>.bak` before changing the target and creates a sibling
-  `.bak` if absent. `Replace` and `Create` file-sync a same-directory temporary file, rename it,
-  and compare the disk read-back hash to the bytes passed to the writer. Directory sync is
-  best-effort on Unix and a no-op on other platforms. On success the executor publishes the
-  version, then removes the marker and pending copies.
+  `.bak` if absent, flushing each copy through a write handle: Windows rejects `FlushFileBuffers`
+  on a read-only handle, unlike a POSIX `fsync`. `Replace` and `Create` file-sync a same-directory
+  temporary file, rename it, and compare the disk read-back hash to the bytes passed to the
+  writer. Directory sync is best-effort on Unix and a no-op on other platforms. On success the
+  executor publishes the version, then removes the marker and pending copies.
 - **Failure and recovery (`persist.rs`).** Apply or publication errors trigger best-effort
   rollback and cleanup, then return the original error. `recover_pending` uses the presence of
   `pending.json` to decide whether to roll back. A marker left after the version commit still

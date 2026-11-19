@@ -798,8 +798,14 @@ pub fn sync_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Flushes `path` to stable storage.
+///
+/// The handle is opened for writing on purpose: `File::sync_all` reaches
+/// `FlushFileBuffers` on Windows, which rejects a read-only handle with
+/// `ACCESS_DENIED`, while a POSIX `fsync` accepts one. Every caller syncs a file this module
+/// just created (a pre-image copy, a rollback, a backup), so write access is always available.
 fn sync_file(path: &Path) -> Result<()> {
-    File::open(path)?.sync_all()?;
+    OpenOptions::new().write(true).open(path)?.sync_all()?;
     Ok(())
 }
 

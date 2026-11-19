@@ -160,10 +160,13 @@ Shared dependencies (workspace-level): `clap`, `nucleo-matcher`, `rkyv`, `serde`
 `serde_yaml`, `thiserror`, `tracing`, `tracing-subscriber`, `zstd`, `tar`, `sha2`, `redb`.
 `fefw-ui` adds `nsh-core` with the `svg` feature (inline SVG icon rendering), `nsh-base`, and the
 per-OS `nsh-platform-{macos,windows,linux}` backend selected with `cfg(target_os)`. NSH default
-features stay off: the editor composes base widgets only, so the platform crates and `nsh-base`
-are declared with `default-features = false` and the JS engine, syntax highlighter, rich-text
-editor, terminal, math, plot, emoji-picker, and shader stacks are not compiled in. `clap` is
-used by `fefw-cli` and `fefw-extractor`, not by `fefw-core`. The UI uses
+features stay off: the editor composes base widgets only, so the workspace dependency entries for
+`nsh-base`, `nsh-engine`, `nsh-testing`, and the per-OS platform crates carry
+`default-features = false` — in the workspace table, not on each member's `workspace = true` line,
+because cargo 1.97 (the declared MSRV) rejects a member that disables a feature the workspace entry
+left enabled — and the JS engine, syntax highlighter, rich-text editor, terminal, math, plot,
+emoji-picker, and shader stacks are not compiled in. `clap` is used by `fefw-cli` and
+`fefw-extractor`, not by `fefw-core`. The UI uses
 `fefw_core::infra::hash::content_sha256` to hash file bytes. `fefw-extractor` depends directly
 on `sha2` for hex digests in catalog release manifests. Identities are plain `u64` values
 (`infra::id::next_id` for minted ids,
