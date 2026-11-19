@@ -525,12 +525,13 @@ impl RomFsExtractor {
             );
         }
         if rejected_characters > 0 {
-            report.ignored_verbose_many(
-                STAGE,
-                "invalid_identifier_characters",
-                "skipped strings with unsupported characters; see trace-level examples",
-                rejected_characters,
-                format!("path={}", gamedata_dir.display()),
+            // Display-only aggregate: every rejection is already counted once by the
+            // per-item `ignored_verbose` call above, so re-reporting through the report
+            // would double the `invalid_identifier_characters` count.
+            info!(
+                path = %gamedata_dir.display(),
+                count = rejected_characters,
+                "skipped strings with unsupported characters"
             );
         }
 
@@ -594,4 +595,35 @@ fn is_identifier_candidate(value: &str) -> bool {
                     | '）'
             )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn test_rejected_identifier_is_counted_once() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock before UNIX epoch")
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("fefw_romfs_diag_{}_{}", std::process::id(), nonce));
+        let gamedata = root.join("GameData");
+        fs::create_dir_all(&gamedata).expect("create GameData");
+        // Length-valid, UTF-8, but containing a character outside the identifier set.
+        fs::write(gamedata.join("tables.bin"), b"ABC!DEF\0").expect("write table");
+
+        let extractor = RomFsExtractor {
+            rom_root: root.clone(),
+        };
+        let mut report = ExtractionReport::default();
+        let strings = extractor.extract_gamedata_strings(&mut report);
+        assert!(strings.is_empty());
+        // One rejection must be counted exactly once, not once per item plus a summary.
+        assert_eq!(report.count_for(STAGE, "invalid_identifier_characters"), 1);
+
+        fs::remove_dir_all(root).expect("clean up");
+    }
 }

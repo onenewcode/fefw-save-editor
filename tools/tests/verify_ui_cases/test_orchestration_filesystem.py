@@ -169,3 +169,114 @@ class OrchestrationFilesystemTests(OrchestrationBase):
         }
         self.assertEqual(observations["auto_changed"]["added"], [])
         self.assertEqual(observations["other_changed"]["added"], ["Other"])
+
+
+class OrchestrationScenarioBaselineTests(OrchestrationBase):
+    """A persistence delta must come from the scenario that declares it."""
+
+    def test_an_earlier_scenario_write_cannot_satisfy_a_later_one(self):
+        def mutate(action):
+            app_dir = Path(self.driver.launches[-1]["FEFW_APP_DIR"])
+            workspace = Path(
+                json.loads((app_dir / "config.json").read_text())["last_game_folder"]
+            )
+            (workspace / "Auto").write_bytes(b"written by the first scenario")
+
+        self.configure_driver = lambda driver: setattr(driver, "action_hook", mutate)
+        report = self.run_report(
+            [
+                {
+                    "id": "writer",
+                    "session": "loaded",
+                    "expect_text": ["Scene One"],
+                    "actions": [{"kind": "click_text", "value": "Scene One"}],
+                },
+                {
+                    "id": "non_writer",
+                    "session": "loaded",
+                    "expect_text": ["Scene One"],
+                    "actions": [{"kind": "click_text", "value": "Scene One"}],
+                    "filesystem_checks": [
+                        {
+                            "name": "later_changed",
+                            "root": "workspace",
+                            "kind": "changed_files_min_count",
+                            "path": "Auto",
+                            "min_count": 1,
+                        }
+                    ],
+                },
+            ]
+        )
+        observations = {
+            row["name"]: row
+            for row in report["scenarios"][1]["filesystem_observations"]
+        }
+        observation = observations["later_changed"]
+        # The fixture was already modified before this scenario ran: the baseline must be the
+        # state at its start, so the change belongs to the earlier scenario, not this one.
+        self.assertEqual(
+            observation["changed_existing"],
+            0,
+            "a previous scenario's write must not count as this scenario's change",
+        )
+        self.assertNotEqual(
+            report["exit_code"], 0, "the unmet delta must fail the run"
+        )
+
+
+class TestCoverageAttribution(TemporaryTree):
+    """A declared function only counts when its scenario actually asserted something."""
+
+    @staticmethod
+    def apply(coverage, statuses, assertions):
+        # The helper is private; import it from its defining module instead of the facade.
+        from ui_verification.runner_reporting import _apply_coverage_status
+
+        _apply_coverage_status(coverage, statuses, assertions)
+
+    def coverage(self):
+        return {
+            "required_count": 2,
+            "functions": [
+                {"id": "unit.edit", "scenarios": ["scene"], "status": "not_verified"},
+                {"id": "history.restore", "scenarios": ["nav"], "status": "not_verified"},
+            ],
+        }
+
+    def test_navigation_only_scenario_does_not_claim_coverage(self):
+        coverage = self.coverage()
+        self.apply(
+            coverage,
+            {"scene": "passed", "nav": "passed"},
+            {
+                "scene": [
+                    {"kind": "expect_text", "passed": True},
+                    {"kind": "filesystem", "passed": True},
+                ],
+                "nav": [{"kind": "expect_text", "passed": True}],
+            },
+        )
+        statuses = {row["id"]: row["status"] for row in coverage["functions"]}
+        self.assertEqual(statuses["unit.edit"], "passed")
+        self.assertEqual(statuses["history.restore"], "not_verified")
+        self.assertEqual(coverage["passed_count"], 1)
+        self.assertFalse(coverage["complete"])
+
+    def test_scenario_without_assertions_does_not_claim_coverage(self):
+        coverage = self.coverage()
+        self.apply(
+            coverage, {"scene": "passed", "nav": "passed"}, {"scene": [], "nav": []}
+        )
+        self.assertEqual(coverage["passed_count"], 0)
+
+    def test_failed_owner_still_fails_the_function(self):
+        coverage = self.coverage()
+        self.apply(
+            coverage,
+            {"scene": "failed", "nav": "failed"},
+            {"scene": [{"kind": "expect_text", "passed": True}], "nav": []},
+        )
+        statuses = {row["id"]: row["status"] for row in coverage["functions"]}
+        self.assertEqual(statuses["unit.edit"], "failed")
+        self.assertEqual(statuses["history.restore"], "failed")

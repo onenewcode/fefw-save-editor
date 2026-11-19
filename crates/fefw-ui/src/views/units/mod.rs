@@ -131,6 +131,8 @@ pub fn units_pane(
     // Carried-item picker: the empty slot it fills and its search text, owned by the pane.
     let item_target = signal(None::<crate::views::units::unit_inventory::ItemTarget>);
     let item_query = signal(String::new());
+    // After the item picker closes, the slot that opened it takes focus back.
+    let item_restore_focus = signal(None::<crate::views::units::unit_inventory::ItemFocusTarget>);
     // A pending focus request is scoped to the record it was made for; selecting another unit
     // cancels it instead of letting a same-shaped row steal focus later.
     effect(move || {
@@ -138,6 +140,7 @@ pub fn units_pane(
         skill_restore_focus.set(None);
         item_target.set(None);
         item_query.set(String::new());
+        item_restore_focus.set(None);
     });
     // A new record is appended at the end of the roster; this asks that exact row to reveal
     // itself once it has a layout. Carrying the index keeps a stale request from scrolling a
@@ -191,6 +194,7 @@ pub fn units_pane(
                 skill_restore_focus,
                 item_target,
                 item_query,
+                item_restore_focus,
                 units_rev,
                 roster_modal_open,
                 advanced_open,
@@ -250,6 +254,7 @@ fn render_unit_inspector(
     skill_restore_focus: Signal<Option<crate::views::units::unit_skills::SkillFocusTarget>>,
     item_target: Signal<Option<crate::views::units::unit_inventory::ItemTarget>>,
     item_query: Signal<String>,
+    item_restore_focus: Signal<Option<crate::views::units::unit_inventory::ItemFocusTarget>>,
     units_rev: Signal<usize>,
     roster_modal_open: Signal<bool>,
     advanced_open: Signal<bool>,
@@ -355,6 +360,7 @@ fn render_unit_inspector(
         item_query,
         units_rev,
         is_dirty,
+        item_restore_focus,
     )
     .into_element();
 

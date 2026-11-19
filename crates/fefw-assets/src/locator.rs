@@ -135,11 +135,33 @@ fn explicit_dir(path: &Path) -> Result<PathBuf> {
 }
 
 fn existing_dir(path: PathBuf) -> Option<PathBuf> {
-    if path.is_dir() {
+    // Automatic discovery must skip an empty `data/` (or one holding only unrelated
+    // files) that would otherwise shadow a later valid candidate. Require the root to
+    // actually look like a catalog: at least one language subdirectory with a
+    // `catalog.rkyv`. Explicit `FEFW_DATA_DIR` overrides stay permissive so the
+    // resolver can report a missing requested language against the configured root.
+    if path.is_dir() && is_catalog_root(&path) {
         Some(path.canonicalize().unwrap_or(path))
     } else {
         None
     }
+}
+
+/// A catalog root holds at least one non-`common` subdirectory with `catalog.rkyv`.
+fn is_catalog_root(path: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let entry_path = entry.path();
+        if !entry_path.is_dir() {
+            return false;
+        }
+        if entry.file_name().to_str() == Some("common") {
+            return false;
+        }
+        entry_path.join("catalog.rkyv").is_file()
+    })
 }
 
 #[cfg(test)]
@@ -215,6 +237,40 @@ mod tests {
         assert!(
             matches!(&resolved, Err(AssetError::Io(error)) if error.kind() == io::ErrorKind::NotADirectory),
             "unexpected result: {resolved:?}"
+        );
+    }
+
+    #[test]
+    fn test_existing_dir_skips_empty_directory() {
+        let temp_dir = TestPath::new("empty_auto");
+        assert!(
+            existing_dir(temp_dir.path().to_path_buf()).is_none(),
+            "an empty directory must not be selected as the catalog root"
+        );
+    }
+
+    #[test]
+    fn test_existing_dir_accepts_directory_with_language_catalog() {
+        let temp_dir = TestPath::new("valid_auto");
+        let lang = temp_dir.path().join("en");
+        fs::create_dir_all(&lang).expect("create language directory");
+        fs::write(lang.join("catalog.rkyv"), b"placeholder").expect("write catalog");
+        let resolved = existing_dir(temp_dir.path().to_path_buf()).expect("valid catalog root");
+        assert_eq!(
+            resolved,
+            temp_dir.path().canonicalize().expect("canonicalize")
+        );
+    }
+
+    #[test]
+    fn test_existing_dir_requires_a_language_catalog_not_only_common() {
+        let temp_dir = TestPath::new("only_common");
+        let common = temp_dir.path().join("common");
+        fs::create_dir_all(&common).expect("create common directory");
+        fs::write(common.join("common.rkyv"), b"x").expect("write common archive");
+        assert!(
+            existing_dir(temp_dir.path().to_path_buf()).is_none(),
+            "a common-only directory is not a usable automatic catalog root"
         );
     }
 

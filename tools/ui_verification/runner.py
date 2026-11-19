@@ -13,7 +13,7 @@ from .commands import Commands
 from .environment import isolated_environment, session_environment_key
 from .driver import create_driver
 from .filesystem import workspace_file_snapshot
-from .fixture import absolute, copy_fixture
+from .fixture import absolute, canonical_root, copy_fixture
 from .models import (
     NotVerified,
     Options,
@@ -23,6 +23,7 @@ from .models import (
 )
 from .observation import load_oracle, observe_scenario
 from .report import write_json
+from .runner_interrupt import record_interruption
 from .runner_reporting import (
     finalize_report,
     forbidden_coverage,
@@ -43,8 +44,12 @@ def run_verification(
     options: Options, *, driver_factory=None, oracle_factory=load_oracle
 ) -> dict:
     output_dir = options.output_dir.expanduser().resolve()
-    source = absolute(options.fixture_dir)
-    if output_dir.is_relative_to(Path(os.path.realpath(source))):
+    # Resolve the fixture root once so the copy step and the post-run source-integrity
+    # recheck operate on the same canonical tree; otherwise a symlinked fixture root
+    # passes copying but fails the final recheck with "source fixture integrity could
+    # not be verified".
+    source = canonical_root(absolute(options.fixture_dir))
+    if output_dir.is_relative_to(source):
         raise VerificationError(
             "output directory must not be inside the fixture source"
         )
@@ -239,12 +244,20 @@ def run_verification(
         report["unavailable_reason"] = str(error)
     except Exception as error:
         report["errors"].append(str(error))
+    except KeyboardInterrupt:
+        # Record it and let `finally` write the report; the exit code then matches it.
+        record_interruption(report, active_environment)
     finally:
         try:
             if driver is not None:
                 driver.stop()
         except Exception as error:
             report["errors"].append(f"application cleanup observation failed: {error}")
+        try:
+            if driver is not None and hasattr(driver, "cleanup_tools"):
+                driver.cleanup_tools()
+        except Exception as error:
+            report["errors"].append(f"native tool cleanup failed: {error}")
         if report.get("fixture"):
             initial = {
                 row["path"]: row["sha256"]

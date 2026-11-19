@@ -249,6 +249,7 @@ fn widening_a_flag_retains_its_map_and_duplicate_hash_occurrence() {
             file_id,
             flag_hash: 0xAABB_CCDE,
             value: 300,
+            occurrence: None,
         })
         .unwrap();
     let flags = session.documents[0].working_save().unwrap().flags();
@@ -279,6 +280,7 @@ fn discarding_a_widened_flag_restores_width_and_bytes_preserving_other_edits() {
             file_id,
             flag_hash: 0xAABB_CCDE,
             value: 300,
+            occurrence: None,
         })
         .unwrap();
     session
@@ -318,6 +320,7 @@ fn discarding_a_new_flag_removes_only_the_added_entry() {
             file_id,
             flag_hash: 0xDDEE_FF00,
             value: 999,
+            occurrence: None,
         })
         .unwrap();
     session
@@ -420,4 +423,34 @@ fn restoring_a_deleted_identity_after_recreating_it_is_rejected() {
         1,
         "the rejected restore must not leave a duplicate record behind"
     );
+}
+
+#[test]
+fn duplicate_flag_hash_toggle_targets_the_requested_occurrence() {
+    let bytes = common::save_bytes();
+    let mut save = fefw_core::SaveFile::from_bytes(bytes, None).expect("parse save");
+
+    // The fixture's second flag map holds 0xAABBCCDE twice (values 1 and 9).
+    let registry = save.flags();
+    assert_eq!(registry.maps[1].flags[0].hash, 0xAABB_CCDE);
+    assert_eq!(registry.maps[1].flags[0].value, 1);
+    assert_eq!(registry.maps[1].flags[1].value, 9);
+
+    save.set_flag_at(1, 1, 0xAABB_CCDE, 0)
+        .expect("set second occurrence");
+    let registry = save.flags();
+    assert_eq!(
+        registry.maps[1].flags[0].value, 1,
+        "the first occurrence must stay untouched"
+    );
+    assert_eq!(
+        registry.maps[1].flags[1].value, 0,
+        "the requested second occurrence must change"
+    );
+
+    // A stale/incorrect target identity is rejected with context instead of editing another row.
+    let error = save
+        .set_flag_at(1, 0, 0xDEAD_BEEF, 1)
+        .expect_err("wrong hash must be rejected");
+    assert!(error.to_string().contains("has hash"), "{error}");
 }

@@ -106,7 +106,7 @@ flowchart TD
   and application commands. The workspace coordinator also uses core's capture, persistence, and
   history APIs. `CatalogResolver` supplies game entity display names.
 - `fefw-cli` depends on `fefw-core`, `fefw-assets`, `clap`, `tracing`, and `tracing-subscriber`.
-  It exposes `detect`, `inspect`, `verify`, `repair-convoy`, and `locales`. It uses the save
+  It exposes `detect`, `inspect`, `verify`, `repair-convoy`, `history`, and `locales`. It uses the save
   aggregate for inspection and repair and calls infrastructure APIs for discovery and verification.
 - `fefw-extractor` uses `fefw-core` for entity hashes and `fefw-assets` for the archive schema.
   Its `extract` subcommand groups identifiers by canonical prefix and scans `GameData/Item.bin`

@@ -24,16 +24,18 @@ domain operations live in `fefw-core`.
 | `inspect <FILE>` | `SaveFile::from_file`, `SaveContainer::header_ok/payload_ok`, `settings`, `economy`, `block_table`, `units`, `CatalogResolver::load_language/unit_name/job_name` | read-only slot report with up to 15 units. Loads the English game catalog before writing the unit section, including for an empty roster |
 | `verify <FILE>` | `SaveFile::from_file`, `SaveContainer::verify` | read-only. Parses the block table and AST before checking the container header and payload checksums. A load failure or mismatch exits `1` |
 | `repair-convoy <FILE>` | `SaveFile::repair_convoy`, `SaveFile::save_atomic` | splices the rebuilt 1,329-slot convoy body, re-parses the AST and block table, then replaces the slot via a unique sibling temporary file and rename |
+| `history --history-dir <DIR> --workspace-id <ID>` | `infra::history::HistoryRepository::open/list_versions` | read-only JSON listing of the committed versions in a workspace's `history.redb`, each with `version_id`, `display_number`, `source_kind`, `created_at`, `tx_id` and `file_count`. Verification tooling uses it so history evidence comes from the production redb reader rather than a synthetic database |
 | `locales` | `fefw_assets::AssetLocator::resolve_data_dir` and filesystem enumeration | read-only sorted listing of `data/<lang>/catalog.rkyv` game catalog candidates by file presence, excluding `common`. Archive validation occurs during loading. An empty listing returns an error |
 
 `<FILE>` is a save slot path (for example `Auto` or `Chapter_Ism_0_2`).
 
 `repair-convoy` searches for a candidate in `Transporter` first and can fall back to other
 parsed nodes. The single-slot write uses a one-time `.bak` for recovery. By default this is
-`<FILE>.bak`. An external `FEFW_BACKUP_DIR` uses flat `<slot_name>.bak` names, so slots with
-the same filename share the backup path. If directory creation fails, the backup path
-falls back to the slot's directory. `verify` checks the rewritten container when run
-separately.
+`<FILE>.bak`. An external `FEFW_BACKUP_DIR` mirrors each slot's parent directory under the
+backup root (`<backup>/<hash of parent dir>/<slot_name>.bak`), so slots with the same filename
+in different source folders keep distinct backups. If the backup directory cannot be created,
+the backup path falls back to the slot's directory. `verify` checks the rewritten container
+when run separately.
 
 ## Dependency boundary
 

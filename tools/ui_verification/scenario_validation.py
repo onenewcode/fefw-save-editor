@@ -168,6 +168,8 @@ def _parse_filesystem_rule(row: object, context: str) -> FilesystemRule:
         "path_absent",
         "sqlite_min_rows",
         "sqlite_row_delta_min",
+        "history_versions_min",
+        "history_version_delta_min",
     }
     if kind not in kinds:
         raise VerificationError(
@@ -207,6 +209,8 @@ def _parse_filesystem_rule(row: object, context: str) -> FilesystemRule:
         "glob_min_count",
         "sqlite_min_rows",
         "sqlite_row_delta_min",
+        "history_versions_min",
+        "history_version_delta_min",
     } and min_count is None:
         raise VerificationError(
             f"{context}.{name}: {kind} requires min_count"
@@ -216,7 +220,12 @@ def _parse_filesystem_rule(row: object, context: str) -> FilesystemRule:
             f"{context}.{name}: glob_max_count requires max_count"
         )
     table = row.get("table")
-    if kind in {"sqlite_min_rows", "sqlite_row_delta_min"}:
+    if kind in {"history_versions_min", "history_version_delta_min"}:
+        if not path.endswith("history.redb"):
+            raise VerificationError(
+                f"{context}.{name}: {kind} path must select history.redb files"
+            )
+    elif kind in {"sqlite_min_rows", "sqlite_row_delta_min"}:
         if not isinstance(table, str) or not re.fullmatch(
             r"[A-Za-z_][A-Za-z0-9_]*", table
         ):

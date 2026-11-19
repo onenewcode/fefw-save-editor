@@ -62,26 +62,68 @@ pub(crate) fn atomic_copy(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn backup_once(target: &Path) -> Result<()> {
+/// Result of a one-time backup: the path actually written (or targeted) and whether
+/// this call created it, so callers can log the real location.
+pub(crate) struct BackupOutcome {
+    pub(crate) path: PathBuf,
+    pub(crate) created: bool,
+}
+
+pub(crate) fn backup_once(target: &Path) -> Result<BackupOutcome> {
     if !target.exists() {
-        return Ok(());
+        return Ok(BackupOutcome {
+            path: PathBuf::new(),
+            created: false,
+        });
     }
     let backup_dir = resolve_backup_dir(target);
-    let is_adjacent = backup_dir == target.parent().unwrap_or_else(|| Path::new("."));
-    let bak_path = if is_adjacent {
-        path_with_suffix(target, ".bak")
-    } else {
-        let slot_file_name = target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("save");
-        backup_dir.join(format!("{slot_file_name}.bak"))
-    };
+    backup_into(target, &backup_dir)
+}
 
-    if !bak_path.exists() {
+/// Back a target up once into an explicit backup directory (no environment lookup).
+fn backup_into(target: &Path, backup_dir: &Path) -> Result<BackupOutcome> {
+    let bak_path = compute_backup_path(target, backup_dir)?;
+    let created = if !bak_path.exists() {
         atomic_copy(target, &bak_path)?;
+        true
+    } else {
+        false
+    };
+    Ok(BackupOutcome {
+        path: bak_path,
+        created,
+    })
+}
+
+/// Resolve the backup path for `target` under `backup_dir`.
+///
+/// Adjacent backups stay `<file>.bak`. When an external backup directory is used, the
+/// backup lives under a per-source-directory subdirectory keyed by the normalized parent
+/// path, so two slots that share a file name (for example `A/Auto` and `B/Auto`) no
+/// longer collide on a single flat `<name>.bak`.
+fn compute_backup_path(target: &Path, backup_dir: &Path) -> Result<PathBuf> {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    if backup_dir == parent {
+        return Ok(path_with_suffix(target, ".bak"));
     }
-    Ok(())
+    let canonical_parent = parent
+        .canonicalize()
+        .unwrap_or_else(|_| parent.to_path_buf());
+    let dir_key = format!(
+        "{:08x}",
+        crate::infra::hash::id_hash(&canonical_parent.to_string_lossy())
+    );
+    let slot_dir = backup_dir.join(dir_key);
+    fs::create_dir_all(&slot_dir).map_err(SaveError::Io)?;
+    let file_name = target.file_name().ok_or_else(|| {
+        SaveError::Io(io::Error::new(
+            ErrorKind::InvalidInput,
+            "backup target has no file name",
+        ))
+    })?;
+    let mut leaf = file_name.to_os_string();
+    leaf.push(".bak");
+    Ok(slot_dir.join(leaf))
 }
 
 fn unique_temp_file(target: &Path) -> Result<(PathBuf, fs::File)> {
@@ -164,5 +206,43 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn test_external_backup_isolates_same_named_slots() {
+        let base = std::env::temp_dir().join(format!(
+            "fefw_snapshot_external_backup_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let backups = base.join("backups");
+        let dir_a = base.join("A");
+        let dir_b = base.join("B");
+        for dir in [&dir_a, &dir_b, &backups] {
+            fs::create_dir_all(dir).expect("create directory");
+        }
+        fs::write(dir_a.join("Auto"), b"A-round-1").expect("write A");
+        fs::write(dir_b.join("Auto"), b"B-round-1").expect("write B");
+
+        let a1 = backup_into(&dir_a.join("Auto"), &backups).expect("backup A");
+        let b1 = backup_into(&dir_b.join("Auto"), &backups).expect("backup B");
+        assert_ne!(a1.path, b1.path, "same-named slots must not share a backup");
+        assert_eq!(a1.path.file_name().unwrap(), "Auto.bak");
+        assert_eq!(b1.path.file_name().unwrap(), "Auto.bak");
+        assert_eq!(fs::read(&a1.path).expect("read A bak"), b"A-round-1");
+        assert_eq!(fs::read(&b1.path).expect("read B bak"), b"B-round-1");
+
+        fs::write(dir_a.join("Auto"), b"A-round-2").expect("rewrite A");
+        fs::write(dir_b.join("Auto"), b"B-round-2").expect("rewrite B");
+        let a2 = backup_into(&dir_a.join("Auto"), &backups).expect("backup A again");
+        let b2 = backup_into(&dir_b.join("Auto"), &backups).expect("backup B again");
+        assert!(
+            !a2.created && !b2.created,
+            "one-time backup must not overwrite"
+        );
+        assert_eq!(fs::read(&a2.path).expect("read A bak"), b"A-round-1");
+        assert_eq!(fs::read(&b2.path).expect("read B bak"), b"B-round-1");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

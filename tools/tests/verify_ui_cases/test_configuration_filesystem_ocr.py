@@ -129,6 +129,24 @@ class ConfigurationFilesystemAndOcrTests(TemporaryTree):
             )
         self.assertEqual(located["chosen"]["bounds"], [23, 157, 129, 17])
 
+    def test_write_json_replaces_atomically_and_cleans_up_on_failure(self):
+        target = self.root / "report.json"
+        verify.write_json(target, {"ok": True})
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"ok": True})
+
+        original = target.read_text(encoding="utf-8")
+        with mock.patch(
+            "ui_verification.report.os.fsync", side_effect=OSError("disk full")
+        ):
+            with self.assertRaises(OSError):
+                verify.write_json(target, {"ok": False})
+        # The previous complete report survives a failed write and no temp file leaks.
+        self.assertEqual(target.read_text(encoding="utf-8"), original)
+        self.assertEqual(
+            [p.name for p in target.parent.iterdir() if p.name.endswith(".tmp")],
+            [],
+        )
+
     def test_native_tool_paths_are_hashed_and_ocr_packs_are_required(self):
         executables = {}
         for name in ("xdotool", "import", "tesseract"):

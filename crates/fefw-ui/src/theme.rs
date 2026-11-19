@@ -87,6 +87,11 @@ pub mod colors {
     pub const BG_BTN_GHOST_HOVER: AdaptiveColor = AdaptiveColor::rgb(0xF1F5F9, 0x22272E); // Ghost button subtle wash
     pub const BG_BTN_ACTIVE: AdaptiveColor = AdaptiveColor::rgb(0x1E3A8A, 0x0F3D91); // Selected navigation button
 
+    // Transparent (ghost) danger button hover/pressed surfaces chosen so `TEXT_DANGER`
+    // keeps WCAG AAA 7:1 in both themes instead of the neutral SECONDARY_HOVER/ACTIVE.
+    pub const BG_BTN_DANGER_GHOST_HOVER: AdaptiveColor = AdaptiveColor::rgb(0xFDF2F2, 0x3A1616); // TEXT_DANGER: 8.32:1 / 7.87:1
+    pub const BG_BTN_DANGER_GHOST_ACTIVE: AdaptiveColor = AdaptiveColor::rgb(0xFEE2E2, 0x451A1A); // TEXT_DANGER: 7.47:1 / 7.26:1
+
     // Typography
     pub const TEXT_PRIMARY: AdaptiveColor = AdaptiveColor::rgb(0x0F172A, 0xE6EDF3); // Slate-900 / Crisp high-contrast body text
     pub const TEXT_SECONDARY: AdaptiveColor = AdaptiveColor::rgb(0x334155, 0xC9D1D9); // At least 9.73:1 on shipped dark surfaces
@@ -299,6 +304,40 @@ mod tests {
                 contrast(colors::BORDER_FOCUS.dark, surface.dark) >= 3.0,
                 "dark focus ring on surface {index}"
             );
+        }
+    }
+
+    #[test]
+    fn danger_ghost_label_meets_contrast_across_states() {
+        // Transparent danger buttons show TEXT_DANGER over the card (normal) and over their
+        // dedicated hover/pressed washes; all must keep WCAG AAA 7:1 in both appearances.
+        for (appearance, foreground, surfaces) in [
+            (
+                "light",
+                colors::TEXT_DANGER.light,
+                [
+                    colors::BG_CARD.light,
+                    colors::BG_BTN_DANGER_GHOST_HOVER.light,
+                    colors::BG_BTN_DANGER_GHOST_ACTIVE.light,
+                ],
+            ),
+            (
+                "dark",
+                colors::TEXT_DANGER.dark,
+                [
+                    colors::BG_CARD.dark,
+                    colors::BG_BTN_DANGER_GHOST_HOVER.dark,
+                    colors::BG_BTN_DANGER_GHOST_ACTIVE.dark,
+                ],
+            ),
+        ] {
+            for surface in surfaces {
+                let ratio = contrast(foreground, surface);
+                assert!(
+                    ratio >= 7.0,
+                    "{appearance} DangerGhost label contrast {ratio:.2}:1"
+                );
+            }
         }
     }
 }

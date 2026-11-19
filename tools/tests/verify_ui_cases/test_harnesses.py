@@ -106,7 +106,7 @@ class TestOracle:
             },
         }
 
-    def audit_image(self, path):
+    def audit_image(self, path, expected_theme=None):
         self.paths.append(path)
         return self.result
 

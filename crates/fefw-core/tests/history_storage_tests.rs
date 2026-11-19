@@ -41,6 +41,7 @@ fn publish_list_compare_and_read_round_trip() {
             VersionSourceKind::Save,
             &[auto_v2.clone(), chapter.clone()],
             None,
+            None,
         )
         .unwrap();
     assert_eq!(second.display_number, 2);
@@ -85,7 +86,12 @@ fn deleting_a_version_collects_only_unreferenced_objects() {
         .unwrap();
     let unique = captured("Auto", b"AUTO_UNIQUE_SECOND");
     let second = repo
-        .publish_version(VersionSourceKind::Save, std::slice::from_ref(&unique), None)
+        .publish_version(
+            VersionSourceKind::Save,
+            std::slice::from_ref(&unique),
+            None,
+            None,
+        )
         .unwrap();
 
     let removed = repo.delete_versions(&[second.version_id]).unwrap();

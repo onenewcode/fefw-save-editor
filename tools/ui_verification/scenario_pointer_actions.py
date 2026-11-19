@@ -67,19 +67,32 @@ def execute_text_pointer_action(
         driver.action(resolved)
         time.sleep(options.settle)
         result["window"] = driver.capture(hovered)
-        changed_pixels = changed_pixels_between(neutral, hovered)
-        minimum = action.get("min_changed_pixels", 1)
+        minimum = action.get("min_changed_pixels", None)
+        observation = scoped_change(
+            neutral,
+            hovered,
+            bounds=(left, top, width, height),
+        )
+        passed = hover_change_sufficient(observation, minimum)
         entry["hover_assertion"] = {
-            "passed": changed_pixels >= minimum,
-            "changed_pixels": changed_pixels,
-            "minimum": minimum,
+            "passed": passed,
+            "changed_pixels": observation["total"],
+            "changed_in_target": observation["inside"],
+            "changed_outside_target": observation["outside"],
+            "minimum": observation["minimum"],
+            "bounds": [left, top, width, height],
             "before": str(neutral),
             "after": str(hovered),
+            "interpretation": (
+                "Only pixels at the located target (plus a small halo) are attributed to "
+                "the interaction; identical or coincidental changes elsewhere cannot pass."
+            ),
         }
-        if changed_pixels < minimum:
+        if not passed:
             raise VerificationError(
-                f"hover_text changed {changed_pixels} pixels, "
-                f"below the required {minimum}"
+                f"hover_text changed {observation['inside']} pixels at the target "
+                f"(minimum {observation['minimum']}); "
+                f"{observation['outside']} pixels changed elsewhere are not counted"
             )
     else:
         driver.action(resolved)
@@ -107,20 +120,72 @@ def execute_focus_action(
     time.sleep(options.settle)
     result["window"] = driver.capture(focused)
     changed_pixels = changed_pixels_between(neutral, focused)
-    minimum = action.get("min_changed_pixels", 1)
+    minimum = action.get("min_changed_pixels", None)
+    # A focus ring is at least a few hundred pixels on a desktop frame; a single blinking
+    # caret or clock digit must not satisfy this. When the plan supplies the focus target's
+    # bounds the change is additionally required to occur there.
+    required = minimum if minimum is not None else DEFAULT_FOCUS_MIN_PIXELS
     entry["focus_assertion"] = {
-        "passed": changed_pixels >= minimum,
+        "passed": changed_pixels >= required,
         "changed_pixels": changed_pixels,
-        "minimum": minimum,
+        "minimum": required,
         "before": str(neutral),
         "after": str(focused),
         "key": action["value"],
+        "interpretation": (
+            "A key press must change a focus indicator, not merely one blinking pixel."
+        ),
     }
-    if changed_pixels < minimum:
+    if changed_pixels < required:
         raise VerificationError(
             f"focus_key changed {changed_pixels} pixels, "
-            f"below the required {minimum}"
+            f"below the required {required}"
         )
+
+
+
+# A focus ring or hover wash is a visible region, not a single pixel. These floors keep a
+# blinking caret or a ticking clock from counting as interaction feedback.
+DEFAULT_HOVER_MIN_PIXELS = 60
+DEFAULT_FOCUS_MIN_PIXELS = 120
+HOVER_HALO = 6
+
+
+def scoped_change(before: Path, after: Path, *, bounds: tuple[int, int, int, int]) -> dict:
+    """Count changed pixels inside and outside a target region.
+
+    `bounds` is the located element's `(left, top, width, height)`; a small halo accounts for
+    antialiased edges and focus/hover outlines drawn just outside the glyph box.
+    """
+    from PIL import Image, ImageChops
+
+    with Image.open(before) as before_image, Image.open(after) as after_image:
+        difference = ImageChops.difference(
+            before_image.convert("RGB"), after_image.convert("RGB")
+        ).convert("L")
+        mask = difference.point(lambda value: 255 if value else 0)
+        left, top, width, height = bounds
+        box = (
+            max(0, left - HOVER_HALO),
+            max(0, top - HOVER_HALO),
+            min(mask.width, left + width + HOVER_HALO),
+            min(mask.height, top + height + HOVER_HALO),
+        )
+        histogram = mask.histogram()
+        total = histogram[-1] if len(histogram) > 255 else 0
+        inside = mask.crop(box).histogram()[-1] if box[2] > box[0] and box[3] > box[1] else 0
+    return {
+        "total": total,
+        "inside": inside,
+        "outside": total - inside,
+        "minimum": max(DEFAULT_HOVER_MIN_PIXELS, (width * height) // 40),
+    }
+
+
+def hover_change_sufficient(observation: dict, minimum: int | None) -> bool:
+    """A hover passes when enough of the change lands on the target element itself."""
+    required = minimum if minimum is not None else observation["minimum"]
+    return observation["inside"] >= required
 
 
 def changed_pixels_between(before: Path, after: Path) -> int:

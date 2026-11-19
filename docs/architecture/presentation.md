@@ -93,7 +93,7 @@ sync it back into the session.
 | `src/ui/badge.rs` | status and category `ui_badge` indicators |
 | `src/ui/button.rs` | typed `ButtonElement` wrapper with size/variant styling, centered labels, pressed backgrounds, visible focus, and disabled styling; callers bind native disabled state. `ui_unfocusable_icon_button` gives the new-record dialog a Ghost header close that keeps the dialog's Tab order at search -> Cancel -> Add |
 | `src/ui/card.rs` | structured `card_panel` container with headers |
-| `src/ui/data_table.rs` | generic high-density paginated & scrollable `DataTable` component |
+| `src/ui/data_table.rs` | generic high-density paginated & scrollable `DataTable` component: the header, pager and row container are built once, only the row set is reactive (a page change never rebuilds the shell or drops pager focus), boundary buttons carry a real `disabled` state, and `ProjectionCache`/`project_cached` let callers reuse a row projection across page turns |
 | `src/ui/dialog.rs` | existing confirmation overlay with dynamic props, plus native `editor_dialog` with owner-controlled dismissal and reduced-motion presentation; generic `confirm_dialog` binds its own consuming Escape with native `close_on_escape` off |
 | `src/ui/directory_dialog.rs` | accessible in-app directory chooser shared by folder and export workflows; binds its own consuming Escape (native default off) so the app-level numeric-draft hook cannot swallow dismissal |
 | `src/ui/filter_pills.rs` | reusable `category_filter_bar` component built with NSH segmented controls |

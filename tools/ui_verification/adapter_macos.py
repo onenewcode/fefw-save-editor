@@ -268,12 +268,6 @@ class MacOSAdapter(PlatformAdapter):
 
     @staticmethod
     def _normalize(path: Path, window: dict) -> None:
-        """Scale a Retina capture to the window's point size for OCR and pointer mapping."""
-        from PIL import Image
+        from .capture_normalize import normalize_retina_capture
 
-        expected = (int(window["width"]), int(window["height"]))
-        with Image.open(path) as image:
-            if image.size == expected:
-                return
-            resized = image.convert("RGB").resize(expected, Image.Resampling.LANCZOS)
-        resized.save(path)
+        normalize_retina_capture(path, window)

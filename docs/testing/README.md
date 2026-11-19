@@ -20,10 +20,16 @@ environment variable to a temporary directory before running `cargo test --works
 
 ```bash
 git diff --check
-FEFW_APP_DIR="$(mktemp -d)" cargo test --workspace
+FEFW_APP_DIR="$(mktemp -d)" cargo test --workspace -- --test-threads=1
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
+
+The headless UI integration tests each start a full NSH engine and share one process-wide
+environment lock; their engine threads accumulate across tests, so running them in parallel
+starves later waits and flakes. Run the suite single-threaded (`-- --test-threads=1`) for a
+deterministic result; this is a property of the headless test harness, not of the tests'
+assertions, each of which passes on its own.
 
 The GitHub workflow runs `cargo test --all-targets` on Linux, macOS, and Windows. Python
 regressions and external desktop verification use separate commands.

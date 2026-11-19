@@ -1,5 +1,7 @@
 """Built-in native scenarios and OCR defaults."""
 
+from dataclasses import replace
+
 from .models import Scenario, click_text
 
 
@@ -11,9 +13,14 @@ def default_ocr_language(language: str) -> str:
     }[language]
 
 
-def default_scenarios() -> list[Scenario]:
+def default_scenarios(
+    *,
+    language: str = "en-US",
+    theme: str = "Dark",
+    ocr_language: str = "eng",
+) -> list[Scenario]:
     """Read-only navigation stimuli; each heading must actually be observed."""
-    return [
+    scenarios = [
         Scenario("welcome", "welcome", ("No Save File Loaded", "Open Game Folder")),
         Scenario("units_studio", "loaded", ("Characters", "Unit Studio")),
         Scenario(
@@ -76,4 +83,10 @@ def default_scenarios() -> list[Scenario]:
             ("Settings", "Appearance"),
             actions=(click_text("Settings", match="contains"),),
         ),
+    ]
+    # Apply the requested CLI defaults so a built-in plan honours --language/--theme/
+    # --ocr-language instead of always running the compiled-in en-US / Dark / eng.
+    return [
+        replace(scenario, language=language, theme=theme, ocr_language=ocr_language)
+        for scenario in scenarios
     ]

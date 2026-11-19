@@ -35,9 +35,11 @@ fn main() {
 
     // Narrow, explicit bootstrap path: the fetch command lives in `fefw-extractor`, which
     // itself depends on this crate, so the very first build has to opt out of the check.
-    if std::env::var_os("FEFW_DATA_BOOTSTRAP").is_some() {
+    // Accept the exact value `1` only: an inherited `0` (or any other value) must not
+    // silently disable the missing-data guard.
+    if std::env::var_os("FEFW_DATA_BOOTSTRAP").as_deref() == Some(std::ffi::OsStr::new("1")) {
         println!(
-            "cargo:warning=FEFW_DATA_BOOTSTRAP is set: building fefw-assets without catalog data"
+            "cargo:warning=FEFW_DATA_BOOTSTRAP=1 is set: building fefw-assets without catalog data"
         );
         return;
     }

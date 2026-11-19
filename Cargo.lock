@@ -792,6 +792,7 @@ dependencies = [
  "clap",
  "fefw-assets",
  "fefw-core",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
 ]

@@ -27,6 +27,12 @@ def run_cli(
         help="explicitly prepared disposable fixture; never an implicit user save path",
     )
     parser.add_argument("--app-bin", type=Path, default=Options.app_bin)
+    parser.add_argument(
+        "--cli-bin",
+        type=Path,
+        default=Options.cli_bin,
+        help="fefw-editor CLI binary used for production history.redb assertions",
+    )
     parser.add_argument("--output-dir", type=Path, default=Options.output_dir)
     parser.add_argument(
         "--scenario-plan",

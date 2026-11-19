@@ -151,7 +151,16 @@ pub(crate) fn splice_with_tree(
         }
 
         let mut target = r.target;
-        if at < target && target < stop {
+        // A surviving non-end pointer that targets the start of a *pure deletion* would
+        // silently alias whatever object shifts into `at`, so reject it. End pointers of
+        // the preceding object legitimately end exactly at `at` and are allowed.
+        let deleting = insert.is_empty() && at < stop;
+        let points_into_removed = if deleting && !r.is_end {
+            at <= target && target < stop
+        } else {
+            at < target && target < stop
+        };
+        if points_into_removed {
             return Err(SaveError::Corrupted(format!(
                 "Pointer at 0x{:X} points into replaced range 0x{:X}..0x{:X}",
                 r.at, at, stop
@@ -417,5 +426,32 @@ mod tests {
         assert_eq!(check.nodes[1].end, 36);
         assert_eq!(check.nodes[2].start, 36);
         assert_eq!(check.nodes[2].end, 68);
+    }
+
+    /// Two members `[4,32)` and `[32,64)` plus a member table at `64..80` whose entries
+    /// point at `4` and `32`.
+    fn two_member_payload() -> Vec<u8> {
+        let mut p = vec![0u8; 80];
+        write_u32_le(&mut p[0..4], encode_ptr(64, 2));
+        write_u32_le(&mut p[4..8], encode_ptr(32, 0));
+        write_u32_le(&mut p[32..36], encode_ptr(64, 0));
+        write_u32_le(&mut p[64..68], 0x1111);
+        write_u32_le(&mut p[68..72], encode_ptr(4, 0));
+        write_u32_le(&mut p[72..76], 0x2222);
+        write_u32_le(&mut p[76..80], encode_ptr(32, 0));
+        p
+    }
+
+    #[test]
+    fn test_pure_deletion_rejects_pointer_to_deleted_start() {
+        let p = two_member_payload();
+        let tree = SaveTree::read(&p).expect("read tree");
+
+        // Deleting the whole first member `[4,32)` would let the table entry that
+        // pointed at `4` alias the second member shifted into `4`. The readback only
+        // compares node ranges, so the splice itself must reject the surviving pointer.
+        let error = splice(&tree, &p, 0, 4, 28, &[])
+            .expect_err("pointer to deleted start must be rejected");
+        assert!(matches!(error, SaveError::Corrupted(_)));
     }
 }

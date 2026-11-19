@@ -86,6 +86,10 @@ pub struct VersionRecord {
     pub manifest_hash: [u8; 32],
     pub previous_version_id: Option<VersionId>,
     pub restore_source_version_id: Option<VersionId>,
+    /// Transaction id of the save/restore that produced this version, when it came from one.
+    /// Recovery uses it to tell a committed transaction from an interrupted one.
+    #[serde(default)]
+    pub tx_id: Option<u64>,
     pub files: Vec<VersionFileEntry>,
 }
 

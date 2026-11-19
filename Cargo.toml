@@ -8,6 +8,11 @@ members = [
     "crates/fefw-extractor",
 ]
 
+[workspace.package]
+# Lowest toolchain this workspace is built and tested with. It is fixed by the locked
+# dependency graph (`nsh-*` 0.5.0 require 1.97), not by the edition floor (1.85).
+rust-version = "1.97"
+
 [workspace.dependencies]
 # Workspace member crates
 fefw-core = { path = "crates/fefw-core" }

@@ -367,3 +367,63 @@ fn about_metadata_and_canonical_repository_url_are_shipped() {
         }
     }
 }
+
+#[test]
+fn language_switch_rejects_a_missing_catalog_without_changing_state() {
+    use fefw_ui::state::AppState;
+
+    // Point the catalog locator at an empty directory so every catalog load fails, while the
+    // UI bundles stay available.
+    let empty = tempfile::tempdir().expect("catalog directory");
+    let previous = std::env::var_os("FEFW_DATA_DIR");
+    // SAFETY: integration-test binaries in this crate serialize environment mutation.
+    unsafe {
+        std::env::set_var("FEFW_DATA_DIR", empty.path());
+    }
+
+    let mut state = AppState::new();
+    let before_language = state.current_language.clone();
+    let before_ui = state.i18n.current_locale();
+    let before_catalog = state
+        .catalog
+        .read()
+        .map(|catalog| catalog.active_language().to_string())
+        .unwrap_or_default();
+
+    let switched = state.set_app_language("ja-JP");
+
+    match previous {
+        Some(value) => unsafe { std::env::set_var("FEFW_DATA_DIR", value) },
+        None => unsafe { std::env::remove_var("FEFW_DATA_DIR") },
+    }
+
+    assert!(
+        !switched,
+        "a language whose catalog cannot load must not report success"
+    );
+    assert_eq!(
+        state.current_language, before_language,
+        "preference unchanged"
+    );
+    assert_eq!(
+        state.i18n.current_locale(),
+        before_ui,
+        "UI locale unchanged"
+    );
+    assert_eq!(
+        state
+            .catalog
+            .read()
+            .map(|catalog| catalog.active_language().to_string())
+            .unwrap_or_default(),
+        before_catalog,
+        "catalog unchanged"
+    );
+    assert!(
+        state
+            .status_message
+            .as_ref()
+            .is_some_and(|(_, is_error)| *is_error),
+        "the failure must be reported as an error"
+    );
+}

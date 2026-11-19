@@ -6,6 +6,24 @@ from .test_harnesses import TestDriver, TestOracle, covered_plan
 
 
 class OrchestrationLifecycleTests(OrchestrationBase):
+    def test_symlinked_fixture_root_passes_source_integrity(self):
+        link = self.root / "fixture-link"
+        link.symlink_to(self.source, target_is_directory=True)
+        self.options = verify.Options(
+            fixture_dir=link,
+            app_bin=Path(sys.executable),
+            output_dir=self.root / "reports_link",
+            scenario_plan=self.plan,
+            settle=0,
+            timeout=0.001,
+        )
+        report = self.run_report()
+        self.assertTrue(report["source_integrity"]["passed"])
+        self.assertNotIn(
+            "source fixture integrity could not be verified",
+            " ".join(report["errors"]),
+        )
+
     def test_explicit_asserted_scene_passes_but_leaves_unselected_scope_unverified(
         self,
     ):

@@ -47,11 +47,15 @@ Source files and Zstandard decompression output have independent 64 MiB limits. 
 accepts `MsgStdBn` and `MsgStrt2` magic and uses header bytes at `0x0C` and `0x0A` to choose
 UTF-16LE or UTF-8 text. It reads numeric fields as little-endian.
 
-- Finds the first `LBL1` and `TXT2` markers by scanning the file. Label buckets, members,
-  and text offsets use file-length bounds. The parser ignores `ATR1` attributes.
-- Pairs label indices in `LBL1` with text in `TXT2`. The decoder finds the first NUL and
-  strips `0x0E` control records that fit in the resulting span. A NUL within a control
-  header or payload can end the span early and leave a diagnosed text prefix.
+- Locates `LBL1` and `TXT2` by scanning the section region, which starts after the 32-byte
+  file header, so marker-like bytes in the header padding are not taken for sections. Each
+  section's body is bounded by the `u32` length declared in its header (falling back to the
+  file length when the declared length is zero or out of range), so label buckets, members
+  and text offsets only read within their own section. The parser ignores `ATR1` attributes.
+- Pairs label indices in `LBL1` with text in `TXT2`. The decoder advances once: on `0x0E` it
+  skips the complete control record (record type plus declared argument length) before
+  recognizing the terminator, so a NUL inside a control header or payload no longer ends the
+  string early.
 
 ### Native Item Kind Scan (`item_table.rs`)
 

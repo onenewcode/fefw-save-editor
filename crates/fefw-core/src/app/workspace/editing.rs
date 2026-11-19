@@ -146,6 +146,8 @@ pub enum EditIntent {
         file_id: FileId,
         flag_hash: u32,
         value: i32,
+        /// Specific map/entry occurrence for a duplicate hash; `None` targets the first.
+        occurrence: Option<(usize, usize)>,
     },
     SetSupportPairPoints {
         file_id: FileId,
@@ -246,9 +248,16 @@ impl EditIntent {
             }
             EditIntent::MaxAllConvoy { .. } => FieldId::new("convoy.max_all"),
             EditIntent::RepairConvoy { .. } => FieldId::new("convoy.repair"),
-            EditIntent::SetFlag { flag_hash, .. } => {
-                FieldId::new(format!("flags.0x{:08X}", flag_hash))
-            }
+            EditIntent::SetFlag {
+                flag_hash,
+                occurrence,
+                ..
+            } => match occurrence {
+                Some((map_index, entry_index)) => {
+                    FieldId::new(format!("flags.0x{flag_hash:08X}@{map_index}:{entry_index}"))
+                }
+                None => FieldId::new(format!("flags.0x{flag_hash:08X}")),
+            },
             EditIntent::SetSupportPairPoints { pair_hash, .. } => {
                 FieldId::new(format!("support.0x{:08X}", pair_hash))
             }
@@ -602,12 +611,22 @@ impl EditIntent {
                 RepairConvoyCommand::new().execute(candidate_save)?;
             }
             EditIntent::SetFlag {
-                flag_hash, value, ..
-            } => {
-                if candidate_save.get_flag_value(*flag_hash) != Some(*value) {
-                    SetFlagCommand::new(*flag_hash, *value).execute(candidate_save)?;
+                flag_hash,
+                value,
+                occurrence,
+                ..
+            } => match occurrence {
+                Some((map_index, entry_index)) => {
+                    if candidate_save.flag_value_at(*map_index, *entry_index) != Some(*value) {
+                        candidate_save.set_flag_at(*map_index, *entry_index, *flag_hash, *value)?;
+                    }
                 }
-            }
+                None => {
+                    if candidate_save.get_flag_value(*flag_hash) != Some(*value) {
+                        SetFlagCommand::new(*flag_hash, *value).execute(candidate_save)?;
+                    }
+                }
+            },
             EditIntent::SetSupportPairPoints {
                 pair_hash,
                 points,

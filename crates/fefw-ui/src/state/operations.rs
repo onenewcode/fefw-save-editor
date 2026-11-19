@@ -31,80 +31,266 @@ pub enum SaveOutcome {
     },
 }
 
-impl WorkspaceCoordinator {
-    /// Open a save folder as a managed workspace.
-    pub fn open_folder(state: &mut AppState, folder_path: PathBuf) -> Result<()> {
+/// Everything a save needs, owned and free of view handles.
+///
+/// The engine builds this from live state, hands it to a blocking worker, and applies the
+/// returned record — so the disk and `redb` work never runs inside an NSH engine turn.
+/// Every field is `Send`, and the job carries the generation it was built at so a result that
+/// arrives after another operation changed the workspace is recognised as stale.
+pub struct SaveJob {
+    workspace_root: PathBuf,
+    workspace_id: WorkspaceId,
+    history_dir: PathBuf,
+    generation: u64,
+    plan: SavePlan,
+    payload: Vec<CapturedFile>,
+}
+
+impl SaveJob {
+    /// Runs the transaction on a blocking thread and returns the published version.
+    ///
+    /// Opens its own repository handle from `history_dir`; the shared registry makes this
+    /// reuse the live handle instead of contending for the file lock.
+    pub fn execute(self) -> Result<(u64, VersionRecord)> {
+        let mut history = HistoryRepository::open(&self.history_dir, self.workspace_id)?;
+        let record = persist::execute_save(
+            &self.workspace_root,
+            &self.plan,
+            &self.payload,
+            &mut history,
+        )?;
+        Ok((self.generation, record))
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The payload this job will write, kept for the post-save baseline update.
+    pub fn payload_clone(&self) -> Vec<CapturedFile> {
+        self.payload.clone()
+    }
+
+    /// Post-save baselines for the documents this job wrote.
+    pub fn accepted_files(
+        &self,
+    ) -> impl Iterator<Item = (&fefw_core::app::workspace::PathKey, &CapturedFile)> {
+        self.payload.iter().map(|file| (&file.path_key, file))
+    }
+}
+
+/// Everything opening a folder needs, owned and free of view handles.
+///
+/// `execute` runs recovery, capture and the first-baseline publish on a blocking thread; the
+/// engine applies the returned session with `apply_open`. The engine re-opens the repository,
+/// which reuses the process-wide handle instead of redoing the transaction.
+pub struct OpenJob {
+    folder_path: PathBuf,
+    workspace_id: WorkspaceId,
+    history_dir: PathBuf,
+}
+
+/// The result of an off-thread open, ready to install into `AppState`.
+pub struct OpenedWorkspace {
+    folder_path: PathBuf,
+    workspace_id: WorkspaceId,
+    session: WorkspaceSession,
+    slots: Vec<SlotInfo>,
+    /// The repository the worker already opened; the engine adopts it instead of reopening,
+    /// so the exact handle that recovered and published is the one the session uses.
+    history: HistoryRepository,
+}
+
+impl OpenJob {
+    /// Builds the job for a folder, or rejects a path that is not a directory up front.
+    pub fn new(folder_path: PathBuf) -> Result<Self> {
         if !folder_path.is_dir() {
             return Err(SaveError::Corrupted(format!(
                 "Path is not a directory: {:?}",
                 folder_path
             )));
         }
+        let workspace_id = WorkspaceId::from_folder_path(&folder_path);
+        let history_dir = AppPaths::app_dir()
+            .join("history")
+            .join(workspace_id.to_string());
+        Ok(Self {
+            folder_path,
+            workspace_id,
+            history_dir,
+        })
+    }
 
-        // Drop the previous session and its redb handle first: reopening the same
-        // workspace must not race the database lock of the repository we are replacing.
-        state.session = None;
-        state.history_repo = None;
+    pub fn folder_path(&self) -> &PathBuf {
+        &self.folder_path
+    }
 
+    /// Runs recovery, capture and the baseline publish on a blocking thread.
+    pub fn execute(self) -> Result<OpenedWorkspace> {
         let policy = CoveragePolicy::managed_files_v2();
         let reader = WorkspaceReader::with_default_config();
-
-        // 1. Establish deterministic WorkspaceId based on canonical folder path
-        let ws_id = WorkspaceId::from_folder_path(&folder_path);
-
-        // 2. Initial capture of workspace
-        let captured =
-            reader.capture_workspace(&folder_path, ws_id, FolderGeneration::initial(), &policy)?;
-
-        // 3. Open or initialize HistoryRepository
-        let history_root = AppPaths::app_dir().join("history").join(ws_id.to_string());
-        let mut history = HistoryRepository::open(&history_root, ws_id)?;
-
-        // 4. Roll back any save that a previous run left unfinished
-        persist::recover_pending(&folder_path, history.history_dir())?;
-
-        // 5. If history is empty, publish the initial baseline
-        let existing_versions = history.list_versions()?;
-        if existing_versions.is_empty() {
+        let mut history = HistoryRepository::open(&self.history_dir, self.workspace_id)?;
+        persist::recover_pending(&self.folder_path, &history)?;
+        let captured = reader.capture_workspace(
+            &self.folder_path,
+            self.workspace_id,
+            FolderGeneration::initial(),
+            &policy,
+        )?;
+        if history.list_versions()?.is_empty() {
             history.publish_initial_baseline(&captured.files)?;
         }
-
-        // 6. Create active WorkspaceSession
         let session = WorkspaceSession::from_captured(captured, SessionId::new())?;
-
-        // 7. Find available slots for UI navigation
-        let mut available_slots = Vec::new();
+        let mut slots = Vec::new();
         for doc in &session.documents {
-            available_slots.push(SlotInfo {
-                path: folder_path.join(doc.entry.path_key.as_relative_path()),
+            slots.push(SlotInfo {
+                path: self.folder_path.join(doc.entry.path_key.as_relative_path()),
                 name: doc.entry.display_path.clone(),
                 is_auto: false,
                 has_backup: false,
                 mtime: 0,
+                file_id: Some(doc.entry.file_id.0),
             });
         }
+        Ok(OpenedWorkspace {
+            folder_path: self.folder_path,
+            workspace_id: self.workspace_id,
+            session,
+            slots,
+            history,
+        })
+    }
+}
 
-        state.workspace_root = Some(folder_path.clone());
-        state.game_folder = Some(folder_path);
-        state.workspace_id = Some(ws_id);
-        state.session_id = Some(session.session_id);
-        state.available_slots = available_slots;
-        state.active_slot_idx = 0;
-        state.history_repo = Some(history);
+/// A history write (version deletion) with owned inputs, runnable on a blocking thread.
+///
+/// Deletion rewrites the `redb` tables and garbage-collects objects; doing it inside the
+/// engine turn stalls every frame. The job carries the directory and workspace id so the
+/// worker opens the same repository the engine holds (shared registry) and reports a plain
+/// count the engine installs.
+pub struct HistoryDeleteJob {
+    history_dir: PathBuf,
+    workspace_id: WorkspaceId,
+    version_ids: Vec<VersionId>,
+}
 
-        // Select first editable document or first file
-        let first_file_id = session
+impl HistoryDeleteJob {
+    pub fn new(
+        history_dir: PathBuf,
+        workspace_id: WorkspaceId,
+        version_ids: Vec<VersionId>,
+    ) -> Self {
+        Self {
+            history_dir,
+            workspace_id,
+            version_ids,
+        }
+    }
+
+    pub fn execute(self) -> Result<usize> {
+        let mut history = HistoryRepository::open(&self.history_dir, self.workspace_id)?;
+        history.delete_versions(&self.version_ids)
+    }
+}
+
+/// A version export with owned inputs, runnable on a blocking thread.
+///
+/// Export reads the version's objects and writes a package directory; large workspaces make
+/// that a real disk cost, so it runs off the engine turn and returns just the package path.
+pub struct ExportJob {
+    history_dir: PathBuf,
+    workspace_id: WorkspaceId,
+    version_id: VersionId,
+    destination: PathBuf,
+    display_name: String,
+}
+
+impl ExportJob {
+    pub fn execute(self) -> Result<PathBuf> {
+        let history = HistoryRepository::open(&self.history_dir, self.workspace_id)?;
+        let package = ExportCoordinator::export_version(
+            &history,
+            self.version_id,
+            &self.destination,
+            &self.display_name,
+        )?;
+        Ok(package.package_root)
+    }
+}
+
+impl WorkspaceCoordinator {
+    /// Builds an export job from live state for the given version and destination.
+    pub fn prepare_export(
+        state: &AppState,
+        version_id: VersionId,
+        destination: PathBuf,
+        display_name: String,
+    ) -> Result<ExportJob> {
+        let history = state
+            .history_repo
+            .as_ref()
+            .ok_or_else(|| SaveError::Corrupted("No history repository open".to_string()))?;
+        let history_dir = history.history_dir().to_path_buf();
+        let workspace_id = state
+            .workspace_id
+            .ok_or_else(|| SaveError::Corrupted("No active workspace ID".to_string()))?;
+        Ok(ExportJob {
+            history_dir,
+            workspace_id,
+            version_id,
+            destination,
+            display_name,
+        })
+    }
+
+    /// Builds a delete job from live state, or reports why the workspace is not deletable.
+    pub fn prepare_history_delete(
+        state: &AppState,
+        version_ids: Vec<VersionId>,
+    ) -> Result<HistoryDeleteJob> {
+        let history = state
+            .history_repo
+            .as_ref()
+            .ok_or_else(|| SaveError::Corrupted("No history repository open".to_string()))?;
+        let history_dir = history.history_dir().to_path_buf();
+        let workspace_id = state
+            .workspace_id
+            .ok_or_else(|| SaveError::Corrupted("No active workspace ID".to_string()))?;
+        Ok(HistoryDeleteJob::new(
+            history_dir,
+            workspace_id,
+            version_ids,
+        ))
+    }
+
+    /// Installs an opened workspace into `AppState`, replacing the active one atomically.
+    pub fn apply_open(state: &mut AppState, opened: OpenedWorkspace) -> Result<()> {
+        let first_file_id = opened
+            .session
             .documents
             .iter()
             .find(|d| d.is_domain_editable())
             .map(|d| d.entry.file_id)
-            .or_else(|| session.documents.first().map(|d| d.entry.file_id));
+            .or_else(|| opened.session.documents.first().map(|d| d.entry.file_id));
 
-        state.session = Some(session);
+        state.workspace_root = Some(opened.folder_path.clone());
+        state.game_folder = Some(opened.folder_path);
+        state.workspace_id = Some(opened.workspace_id);
+        state.session_id = Some(opened.session.session_id);
+        state.available_slots = opened.slots;
+        state.active_slot_idx = 0;
+        state.history_repo = Some(opened.history);
+        state.session = Some(opened.session);
         state.current_file_id = first_file_id;
         state.sync_active_save_file();
-
         Ok(())
+    }
+
+    /// Open a save folder as a managed workspace (synchronous composition of the job).
+    pub fn open_folder(state: &mut AppState, folder_path: PathBuf) -> Result<()> {
+        let job = OpenJob::new(folder_path)?;
+        let opened = job.execute()?;
+        Self::apply_open(state, opened)
     }
 
     /// Apply a typed edit intent into the active workspace session.
@@ -133,8 +319,12 @@ impl WorkspaceCoordinator {
         Ok(remaining)
     }
 
-    /// Execute a full save transaction across all modified documents in the workspace.
-    pub fn save_all(state: &mut AppState) -> Result<SaveOutcome> {
+    /// Builds the save transaction without touching the disk.
+    ///
+    /// Returns `None` when nothing is pending (identities are reconciled first). The caller
+    /// owns the job and decides where to run it: `save_all` runs it inline, the UI runs it on
+    /// a blocking worker and applies the result later.
+    pub fn prepare_save(state: &mut AppState) -> Result<Option<SaveJob>> {
         // Draft settlement must precede plan construction. Never silently omit or erase
         // inputs that have not reached the domain session, even on a clean workspace.
         if !state.drafts.is_empty_for(state.current_file_id) {
@@ -150,6 +340,11 @@ impl WorkspaceCoordinator {
         let ws_id = state
             .workspace_id
             .ok_or_else(|| SaveError::Corrupted("No active workspace ID".to_string()))?;
+        let history_dir = state
+            .history_repo
+            .as_ref()
+            .map(|history| history.history_dir().to_path_buf())
+            .ok_or_else(|| SaveError::Corrupted("No history repository open".to_string()))?;
 
         let sess = state
             .session
@@ -165,7 +360,7 @@ impl WorkspaceCoordinator {
                 sess.session_revision += 1;
             }
             state.is_dirty = false;
-            return Ok(SaveOutcome::NoChange);
+            return Ok(None);
         }
 
         let mut actions = Vec::new();
@@ -214,18 +409,43 @@ impl WorkspaceCoordinator {
             }
         }
 
-        let plan = SavePlan::new(ws_id, actions);
+        Ok(Some(SaveJob {
+            workspace_root: root,
+            workspace_id: ws_id,
+            history_dir,
+            generation: sess.session_revision,
+            plan: SavePlan::new(ws_id, actions),
+            payload: payload_files,
+        }))
+    }
 
-        let history = state
-            .history_repo
+    /// Applies a completed save to the session, rejecting a stale generation.
+    ///
+    /// The worker ran against the bytes captured when the job was built. If the workspace has
+    /// changed identity generation since then (a restore, an open, a different session), the
+    /// result describes a workspace that no longer exists and must not overwrite the current
+    /// baselines.
+    pub fn apply_save(
+        state: &mut AppState,
+        generation: u64,
+        record: &VersionRecord,
+        payload: &[CapturedFile],
+    ) -> Result<SaveOutcome> {
+        let sess = state
+            .session
             .as_mut()
-            .ok_or_else(|| SaveError::Corrupted("No history repository open".to_string()))?;
-
-        let record = persist::execute_save(&root, &plan, &payload_files, history)?;
+            .ok_or_else(|| SaveError::Corrupted("No active workspace session".to_string()))?;
+        if sess.session_revision != generation {
+            return Err(SaveError::Corrupted(format!(
+                "the save result belongs to an older workspace state (expected revision \
+                 {generation}, now {})",
+                sess.session_revision
+            )));
+        }
 
         // Update session document baselines to post-save state
         for doc in &mut sess.documents {
-            if let Some(file) = payload_files
+            if let Some(file) = payload
                 .iter()
                 .find(|payload| payload.path_key == doc.entry.path_key)
             {
@@ -242,6 +462,20 @@ impl WorkspaceCoordinator {
             version_id: record.version_id,
             display_number: record.display_number,
         })
+    }
+
+    /// Execute a full save transaction across all modified documents in the workspace.
+    ///
+    /// This is the synchronous composition used by tests and by the non-UI adapters. The
+    /// editor builds the same job through `prepare_save` and runs `SaveJob::execute` on a
+    /// blocking worker, then applies the record with `apply_save`.
+    pub fn save_all(state: &mut AppState) -> Result<SaveOutcome> {
+        let Some(job) = Self::prepare_save(state)? else {
+            return Ok(SaveOutcome::NoChange);
+        };
+        let payload = job.payload_clone();
+        let (generation, record) = job.execute()?;
+        Self::apply_save(state, generation, &record, &payload)
     }
 
     /// Restore a specific version into the workspace.
@@ -354,13 +588,7 @@ impl WorkspaceCoordinator {
         destination: PathBuf,
         display_name: &str,
     ) -> Result<PathBuf> {
-        let history = state
-            .history_repo
-            .as_ref()
-            .ok_or_else(|| SaveError::Corrupted("No history repository open".to_string()))?;
-
-        let package =
-            ExportCoordinator::export_version(history, version_id, &destination, display_name)?;
-        Ok(package.package_root)
+        let job = Self::prepare_export(state, version_id, destination, display_name.to_string())?;
+        job.execute()
     }
 }

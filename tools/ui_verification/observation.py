@@ -47,11 +47,13 @@ def observe_scenario(
     fixture_manifest: dict,
     forbidden_functions: dict[str, ForbiddenFunction],
 ) -> None:
-    filesystem_baselines = {
-        rule.name: filesystem_rule_baseline(rule, roots=workspace_roots)
-        for rule in scenario.filesystem_rules
-        if rule.kind == "sqlite_row_delta_min"
-    }
+    # Captured before this scenario's actions: every delta rule is scenario-local, so a
+    # previous scenario's write cannot satisfy this one.
+    filesystem_baselines = {}
+    for rule in scenario.filesystem_rules:
+        baseline = filesystem_rule_baseline(rule, roots=workspace_roots)
+        if baseline is not None:
+            filesystem_baselines[rule.name] = baseline
 
     apply_window_size(scenario, driver, options, result)
     execute_scenario_actions(

@@ -89,17 +89,21 @@ impl HistoryRepository {
 
     /// Publishes the first version of a workspace.
     pub fn publish_initial_baseline(&mut self, files: &[CapturedFile]) -> Result<VersionRecord> {
-        self.publish(VersionSourceKind::InitialBaseline, files, None)
+        self.publish(VersionSourceKind::InitialBaseline, files, None, None)
     }
 
     /// Publishes a save or restore version.
+    ///
+    /// `tx_id` is the save-transaction id recorded with the version so recovery can tell a
+    /// committed transaction from an interrupted one.
     pub fn publish_version(
         &mut self,
         source_kind: VersionSourceKind,
         files: &[CapturedFile],
         restore_source_id: Option<VersionId>,
+        tx_id: Option<u64>,
     ) -> Result<VersionRecord> {
-        self.publish(source_kind, files, restore_source_id)
+        self.publish(source_kind, files, restore_source_id, tx_id)
     }
 
     fn publish(
@@ -107,9 +111,20 @@ impl HistoryRepository {
         source_kind: VersionSourceKind,
         files: &[CapturedFile],
         restore_source_id: Option<VersionId>,
+        tx_id: Option<u64>,
     ) -> Result<VersionRecord> {
+        // Derive each version entry from the object actually stored, so the recorded digest
+        // and length always identify the bytes in the content-addressed store rather than a
+        // caller-declared value.
+        let mut version_files = Vec::with_capacity(files.len());
         for file in files {
-            self.objects.store_object(&file.bytes)?;
+            let (content_sha256, byte_len) = self.objects.store_object(&file.bytes)?;
+            version_files.push(VersionFileEntry {
+                path_key: file.path_key.clone(),
+                display_path: file.display_path.clone(),
+                content_sha256,
+                byte_len,
+            });
         }
 
         let manifest_hash = compute_canonical_manifest_hash(files);
@@ -150,7 +165,8 @@ impl HistoryRepository {
             manifest_hash,
             previous_version_id,
             restore_source_version_id: restore_source_id,
-            files: files.iter().map(VersionFileEntry::from).collect(),
+            tx_id,
+            files: version_files,
         };
 
         {
@@ -169,6 +185,24 @@ impl HistoryRepository {
         write.commit().map_err(db_err)?;
 
         Ok(record)
+    }
+
+    /// Returns the version produced by save/restore transaction `tx_id`, if it committed.
+    pub fn version_for_tx(&self, tx_id: u64) -> Result<Option<VersionRecord>> {
+        let read = self.db.begin_read().map_err(db_err)?;
+        let versions = match read.open_table(TABLE_VERSIONS) {
+            Ok(versions) => versions,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(error) => return Err(db_err(error)),
+        };
+        for entry in versions.iter().map_err(db_err)? {
+            let (_, value) = entry.map_err(db_err)?;
+            let record: VersionRecord = serde_json::from_slice(value.value()).map_err(json_err)?;
+            if record.tx_id == Some(tx_id) {
+                return Ok(Some(record));
+            }
+        }
+        Ok(None)
     }
 
     /// Lists every version ordered by display number.

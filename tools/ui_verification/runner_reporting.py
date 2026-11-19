@@ -183,7 +183,11 @@ def unselected_scenarios(scenarios: list[Scenario], path: Path | None) -> list[d
 def finalize_report(report: dict) -> None:
     """Aggregate scenario outcomes into function and overall run statuses."""
     states = [scenario["status"] for scenario in report["scenarios"]]
-    if report["errors"] or "failed" in states:
+    if report.get("interrupted"):
+        # Interrupted runs are never "passed": the work that would have proven the task did
+        # not happen, so the aggregate must say so instead of inheriting partial passes.
+        report.update(status="not_verified", exit_code=2)
+    elif report["errors"] or "failed" in states:
         report.update(status="failed", exit_code=1)
     elif states and all(state == "passed" for state in states):
         report.update(status="passed", exit_code=0)
@@ -201,11 +205,17 @@ def finalize_report(report: dict) -> None:
     scenario_status = {
         scenario["id"]: scenario["status"] for scenario in report["scenarios"]
     }
-    _apply_coverage_status(report["function_coverage"], scenario_status)
+    scenario_assertions = {
+        scenario["id"]: scenario.get("assertions", []) for scenario in report["scenarios"]
+    }
+    _apply_coverage_status(
+        report["function_coverage"], scenario_status, scenario_assertions
+    )
     if forbidden := report.get("forbidden_function_coverage"):
         _apply_coverage_status(
             forbidden,
             scenario_status,
+            scenario_assertions,
             absent_means_unverified=True,
         )
     report["frame_hash_interpretation"] = (
@@ -214,17 +224,50 @@ def finalize_report(report: dict) -> None:
     report["finished_at"] = datetime.now(timezone.utc).isoformat()
 
 
+
+# Assertion kinds that only restate expected navigation text. They confirm the view was
+# reached but do not by themselves prove an edit/save/restore outcome.
+NAVIGATION_ONLY_ASSERTION_KINDS = {"expect_text", "forbid_text"}
+
+
+def _proves_task(assertions: list[dict] | None) -> bool:
+    """True when the scenario recorded at least one passing, non-navigation assertion."""
+    if not assertions:
+        return False
+    return any(
+        assertion.get("passed") is True
+        and assertion.get("kind") not in NAVIGATION_ONLY_ASSERTION_KINDS
+        for assertion in assertions
+    )
+
+
 def _apply_coverage_status(
     coverage: dict,
     scenario_status: dict[str, str],
+    scenario_assertions: dict[str, list[dict]] | None = None,
     *,
     absent_means_unverified: bool = False,
 ) -> None:
+    """Attribute a function to its owners only when they actually asserted something.
+
+    A scenario that merely navigated and observed text does not prove the declared task
+    (for example `history.restore`); counting it as coverage overstated results. A function
+    passes only when every owning scenario passed *and* recorded at least one passing
+    assertion; otherwise it stays unverified, or fails when an owner failed.
+    """
     for function in coverage["functions"]:
         statuses = [scenario_status[name] for name in function["scenarios"]]
+        asserted = [
+            _proves_task(scenario_assertions.get(name) if scenario_assertions else None)
+            for name in function["scenarios"]
+        ]
         if "failed" in statuses:
             function["status"] = "failed"
-        elif statuses and all(status == "passed" for status in statuses):
+        elif not statuses:
+            function["status"] = "not_verified" if not absent_means_unverified else function["status"]
+        elif not all(asserted):
+            function["status"] = "not_verified"
+        elif all(status == "passed" for status in statuses):
             function["status"] = "passed"
         elif not absent_means_unverified:
             function["status"] = "not_verified"

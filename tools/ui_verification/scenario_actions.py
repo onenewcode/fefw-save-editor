@@ -132,4 +132,25 @@ def capture_scene(scenario: Scenario, driver, directory: Path, result: dict) -> 
         result["pixel_sha256"] = hashlib.sha256(
             image.convert("RGB").tobytes()
         ).hexdigest()
+    # Pixel provenance is recorded apart from the action that produced the frame: window
+    # identity, foreground process, geometry and (where the adapter reports it) the raw
+    # capture size and scale factor. Identical bytes alone never prove a task outcome.
+    window = result["window"]
+    result["pixel_provenance"] = {
+        "screenshot": str(screenshot),
+        "window_id": window.get("id"),
+        "window_pid": window.get("pid"),
+        "window_title": window.get("title"),
+        "geometry": {
+            "width": window.get("width"),
+            "height": window.get("height"),
+        },
+        "capture_raw_size": window.get("capture_raw_size"),
+        "capture_scale": window.get("capture_scale"),
+        "pixel_sha256": result["pixel_sha256"],
+        "note": (
+            "Provenance only; matching pixels do not by themselves prove that an interaction "
+            "caused the frame or that the task succeeded."
+        ),
+    }
     return screenshot

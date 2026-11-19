@@ -4,6 +4,24 @@ from .common import *  # noqa: F403
 
 
 class ConfigurationCatalogTests(TemporaryTree):
+    def test_builtin_plan_honours_cli_language_theme_and_ocr(self):
+        scenarios = verify.load_scenarios(
+            None,
+            default_language="zh-CN",
+            default_theme="Light",
+            default_ocr_language="chi_sim+eng",
+        )
+        self.assertTrue(scenarios)
+        for scenario in scenarios:
+            self.assertEqual(scenario.language, "zh-CN")
+            self.assertEqual(scenario.theme, "Light")
+            self.assertEqual(scenario.ocr_language, "chi_sim+eng")
+        # The compiled-in defaults are preserved when nothing is overridden.
+        for scenario in verify.load_scenarios(None):
+            self.assertEqual(scenario.language, "en-US")
+            self.assertEqual(scenario.theme, "Dark")
+            self.assertEqual(scenario.ocr_language, "eng")
+
     def test_invalid_scenario_actions_and_ids_are_rejected(self):
         invalid_rows = [
             {"id": "../escape", "session": "loaded"},

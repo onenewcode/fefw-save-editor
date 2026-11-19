@@ -187,6 +187,53 @@ fn convoy_search_filter_pagination_quantity_repair_and_clear_are_operational() -
 }
 
 #[test]
+fn convoy_pager_disables_boundaries_and_keeps_the_shell_stable() -> Result<(), String> {
+    let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+    let mut headless = start_headless();
+    headless.wait_for("Unit Studio")?;
+    headless.press("role:button[Convoy Storage]")?;
+    headless.wait_for("Page 1 of 27")?;
+
+    // First page: back-navigation is genuinely disabled, forward is not.
+    assert!(
+        !headless.screen().enabled("role:button[First]")?,
+        "First must be disabled on the first page"
+    );
+    assert!(
+        !headless.screen().enabled("role:button[Previous]")?,
+        "Previous must be disabled on the first page"
+    );
+    assert!(
+        headless.screen().enabled("role:button[Next]")?,
+        "Next must stay enabled while pages remain"
+    );
+
+    // The header and pager are rebuilt only when their inputs change, so walking pages keeps
+    // the same controls and the page counter advances one step at a time.
+    for page in 2..=4 {
+        headless.press("role:button[Next]")?;
+        headless.wait_for(&format!("Page {page} of 27"))?;
+        assert!(
+            headless.screen().enabled("role:button[Previous]")?,
+            "Previous must be enabled on page {page}"
+        );
+    }
+    headless.press("role:button[Last]")?;
+    headless.wait_for("Page 27 of 27")?;
+    assert!(
+        !headless.screen().enabled("role:button[Next]")?,
+        "Next must be disabled on the last page"
+    );
+    assert!(
+        !headless.screen().enabled("role:button[Last]")?,
+        "Last must be disabled on the last page"
+    );
+    headless.press("role:button[First]")?;
+    headless.wait_for("Page 1 of 27")?;
+    Ok(())
+}
+
+#[test]
 fn convoy_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
@@ -552,6 +599,32 @@ fn supports_and_flags_expose_working_search_filters_and_actions() -> Result<(), 
     headless.press("role:radio[All] >> nth=0")?;
     headless.press("role:button[Toggle] >> nth=0")?;
     headless.wait_for("text:/The change was applied/")?;
+    Ok(())
+}
+
+#[test]
+fn a_first_flag_toggle_marks_the_workspace_dirty_and_guards_leaving() -> Result<(), String> {
+    let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+    let mut headless = start_headless();
+    headless.wait_for("Unit Studio")?;
+    headless.wait_for_gone("Unsaved Changes", Duration::from_secs(2))?;
+
+    headless.press("role:button[Flag Registry]")?;
+    headless.wait_for("Game Flag Registry")?;
+    // One toggle from a clean workspace must raise the root dirty badge, not only the pane's
+    // own revision, because the toolbar uses that signal to decide whether to confirm leaving.
+    headless.press("role:button[Toggle] >> nth=0")?;
+    headless.wait_for("text:/The change was applied/")?;
+    headless.wait_for("Unsaved Changes")?;
+
+    headless.press("role:button[Open Folder]")?;
+    headless.wait_for("Discard Unsaved Changes?")?;
+    headless.press("role:button[Cancel] >> nth=0")?;
+    headless.wait_for_gone("Discard Unsaved Changes?", Duration::from_secs(2))?;
+    assert!(
+        headless.screen().matches("text:/Game Flag Registry/")?,
+        "cancelling the leave decision must keep the flag workspace"
+    );
     Ok(())
 }
 
@@ -1772,10 +1845,24 @@ fn opening_another_folder_clears_roster_and_convoy_table_state() -> Result<(), S
     headless.type_text("label:Folder path", &second.display().to_string())?;
     headless.press("role:dialog[Open Save Folder] >> role:button[Open Folder]")?;
     headless.wait_for("text:/saves-second/")?;
-    assert_eq!(
-        headless
+    // The roster query reset lands on the next frame; poll briefly so the assertion waits for
+    // the required state instead of racing a busy machine's frame scheduling.
+    let mut roster_query = headless
+        .screen()
+        .input_text("label:Search character name")?
+        .map(str::to_owned);
+    for _ in 0..50 {
+        if roster_query.as_deref() == Some("") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        roster_query = headless
             .screen()
-            .input_text("label:Search character name")?,
+            .input_text("label:Search character name")?
+            .map(str::to_owned);
+    }
+    assert_eq!(
+        roster_query.as_deref(),
         Some(""),
         "a new folder must not inherit the previous folder's roster query"
     );
@@ -3863,5 +3950,87 @@ fn support_points_order_lists_the_selected_characters_strongest_partner_first() 
         Some(boosted_name),
         "the Points order must put the strongest partner first"
     );
+    Ok(())
+}
+
+#[test]
+fn toolbar_names_the_edited_file_even_when_slot_zero_is_read_only() -> Result<(), String> {
+    let app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+    // A read-only file sorting before the saves, added only for this case so shared fixtures
+    // keep their file counts and navigation order.
+    let workspace = app.workspace().expect("synthetic workspace").to_path_buf();
+    std::fs::write(
+        workspace.join("00-notes.txt"),
+        b"read-only notes, not a save",
+    )
+    .map_err(|error| error.to_string())?;
+    let mut headless = start_headless();
+    headless.wait_for("Character Roster")?;
+
+    // `00-notes.txt` sorts first and is not editable; the editor opens `Auto` instead, so the
+    // toolbar must name `Auto` rather than the first slot.
+    headless.wait_for("text:/saves \\/ Auto/")?;
+    assert!(
+        !headless.screen().matches("text:/saves \\/ 00-notes/")?,
+        "the toolbar must not display the first slot instead of the edited file"
+    );
+
+    // Jumping through the Files pane keeps the name, the position and the route consistent.
+    headless.press("role:button[Files]")?;
+    headless.wait_for("Workspace Files Registry")?;
+    headless.press("role:button[Open in Studio] >> nth=1")?;
+    headless.wait_for("Character Roster")?;
+    let shown = headless.screen().matches("text:/saves \\/ Chapter_/")?;
+    assert!(
+        shown,
+        "the toolbar must follow the file chosen in the Files pane"
+    );
+    Ok(())
+}
+
+#[test]
+fn item_picker_supports_keyboard_selection_and_escape() -> Result<(), String> {
+    let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+    let mut headless = support::start_headless_desktop();
+    headless.wait_for("Carried Equipment & Items")?;
+    headless.press("role:button[Add] >> nth=0")?;
+    headless.wait_for("Search item name or id")?;
+    // Tab reaches the search field, then typing filters the results.
+    headless.press_key("tab")?;
+    headless.type_text("label:Search item name or id", "Sword")?;
+    headless.wait_for("id:item-option-0")?;
+
+    assert!(
+        !headless.screen().selected("id:item-option-0")?,
+        "no result is active before arrow navigation"
+    );
+    headless.press_key("down")?;
+    assert!(
+        headless.screen().selected("id:item-option-0")?,
+        "Down must expose the first result as the selected item"
+    );
+    headless.press_key("down")?;
+    assert!(
+        !headless.screen().selected("id:item-option-0")?
+            && headless.screen().selected("id:item-option-1")?,
+        "moving Down must move the exposed selection to the next result"
+    );
+    headless.press_key("up")?;
+    assert!(
+        headless.screen().selected("id:item-option-0")?,
+        "Up must move the highlight back"
+    );
+    headless.press_key("return")?;
+    headless.wait_for("text:/Carried items updated/")?;
+    headless.wait_for("Unsaved Changes")?;
+
+    // Escape closes the picker without editing, keeping the slot as it was.
+    headless.press("role:button[Swap] >> nth=0")?;
+    headless.wait_for("Search item name or id")?;
+    headless.type_text("label:Search item name or id", "Sword")?;
+    headless.wait_for("id:item-option-0")?;
+    headless.press_key("down")?;
+    headless.press_key("escape")?;
+    headless.wait_for_gone("Search item name or id", Duration::from_secs(2))?;
     Ok(())
 }

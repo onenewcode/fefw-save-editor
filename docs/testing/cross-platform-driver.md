@@ -26,8 +26,11 @@ verify_ui.py
 - `adapter_x11.py` — xdotool for windows and input, `import -window` for capture.
 - `adapter_macos.py` — a compiled Swift probe (`macos_probe.swift`) for CoreGraphics window
   discovery, accessibility resizing, activation, and CGEvent input; `screencapture -l` for
-  pixels. It resizes any capture that differs from the reported window point size, including
-  Retina captures.
+  pixels. Captures are handed to `capture_normalize.py` (below).
+- `capture_normalize.py` — scales a Retina capture to the window point size only when it is a
+  uniform integer multiple (1×/2×/3× …) of that size; a differently shaped frame is rejected
+  rather than stretched, and the raw size and detected scale are recorded on the window as
+  pixel provenance.
 - `adapter_windows.py` — user32 window enumeration/geometry/activation, `SendInput` for pointer,
   keys, text, and wheel, PowerShell `CopyFromScreen` for capture.
 - `native_ocr.py` — Tesseract reading, TSV target location, line grouping, and grayscale

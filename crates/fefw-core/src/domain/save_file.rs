@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use tracing::{debug, info};
 
-use crate::infra::endian::{read_u16_le, read_u32_le, write_u16_le, write_u32_le};
+use crate::infra::endian::{read_u16_le, read_u32_le, write_i32_le, write_u16_le, write_u32_le};
 
 use super::convoy::ConvoyAggregate;
 use super::economy::{EconomyAggregate, GameSettings};
@@ -337,51 +337,79 @@ impl SaveFile {
         Ok(None)
     }
 
-    /// Locate the convoy node inside the AST (handling both intact and damaged convoys).
+    /// Locate the unique convoy node inside the `Transporter` block.
+    ///
+    /// The search is scoped to `Transporter`; a matching-looking node elsewhere (for
+    /// example inside `Header`) must never be rewritten. It prefers the unique node with
+    /// the full slot layout, then accepts a unique damaged candidate. A missing block, no
+    /// candidate, or an ambiguous match is a domain error.
+    pub fn locate_convoy_node(&self) -> Result<(usize, usize)> {
+        let transporter = self
+            .block_table
+            .get("Transporter")
+            .ok_or_else(|| SaveError::BlockNotFound("Transporter".to_string()))?;
+        let in_scope =
+            |start: usize, end: usize| transporter.start <= start && end <= transporter.end;
+
+        let valid: Vec<(usize, usize)> = self
+            .tree
+            .nodes
+            .iter()
+            .filter(|n| {
+                in_scope(n.start, n.end)
+                    && n.leaf
+                    && crate::infra::ast::is_convoy(&self.container.payload, n.start, n.end)
+            })
+            .map(|n| (n.start, n.end))
+            .collect();
+        match valid.len() {
+            1 => return Ok(valid[0]),
+            count if count > 1 => {
+                return Err(SaveError::Corrupted(format!(
+                    "ambiguous convoy nodes in Transporter: {count} valid candidates"
+                )));
+            }
+            _ => {}
+        }
+
+        let damaged: Vec<(usize, usize)> = self
+            .tree
+            .nodes
+            .iter()
+            .filter(|n| {
+                in_scope(n.start, n.end) && self.is_damaged_convoy_candidate(n.start, n.end)
+            })
+            .map(|n| (n.start, n.end))
+            .collect();
+        match damaged.len() {
+            1 => Ok(damaged[0]),
+            0 => Err(SaveError::Corrupted(
+                "no convoy node found inside Transporter".to_string(),
+            )),
+            count => Err(SaveError::Corrupted(format!(
+                "ambiguous damaged convoy nodes in Transporter: {count} candidates"
+            ))),
+        }
+    }
+
+    /// Convenience wrapper around [`Self::locate_convoy_node`] that discards the reason.
     pub fn find_convoy_node(&self) -> Option<(usize, usize)> {
-        let transporter = self.block_table.get("Transporter");
-        let is_damaged_candidate = |start: usize, end: usize| -> bool {
-            if end.saturating_sub(start) <= 8 {
-                return false;
-            }
-            if self.container.payload.get(start + 4) != Some(&1) {
-                return false;
-            }
-            if start + 7 > self.container.payload.len() {
-                return false;
-            }
-            let count =
-                crate::infra::endian::read_u16_le(&self.container.payload[start + 5..start + 7]);
-            (1..=20000).contains(&count)
-        };
+        self.locate_convoy_node().ok()
+    }
 
-        if let Some(tb) = &transporter {
-            // First search within the Transporter block
-            for n in &self.tree.nodes {
-                if tb.start <= n.start
-                    && n.end <= tb.end
-                    && ((n.leaf
-                        && crate::infra::ast::is_convoy(&self.container.payload, n.start, n.end))
-                        || is_damaged_candidate(n.start, n.end))
-                {
-                    return Some((n.start, n.end));
-                }
-            }
+    fn is_damaged_convoy_candidate(&self, start: usize, end: usize) -> bool {
+        if end.saturating_sub(start) <= 8 {
+            return false;
         }
-
-        // Fallback across all nodes
-        for n in &self.tree.nodes {
-            if n.leaf && crate::infra::ast::is_convoy(&self.container.payload, n.start, n.end) {
-                return Some((n.start, n.end));
-            }
+        if self.container.payload.get(start + 4) != Some(&1) {
+            return false;
         }
-        for n in &self.tree.nodes {
-            if is_damaged_candidate(n.start, n.end) {
-                return Some((n.start, n.end));
-            }
+        if start + 7 > self.container.payload.len() {
+            return false;
         }
-
-        None
+        let count =
+            crate::infra::endian::read_u16_le(&self.container.payload[start + 5..start + 7]);
+        (1..=20000).contains(&count)
     }
 
     /// Repair and salvage corrupted or misaligned convoy warehouse slots.
@@ -394,9 +422,7 @@ impl SaveFile {
         &mut self,
         known_item_ids: Option<&HashSet<u32>>,
     ) -> Result<usize> {
-        let (start, _end) = self
-            .find_convoy_node()
-            .ok_or_else(|| SaveError::BlockNotFound("Transporter".to_string()))?;
+        let (start, _end) = self.locate_convoy_node()?;
 
         let repaired_slots =
             ConvoyAggregate::salvage_and_repair(&self.container.payload, start, known_item_ids)?;
@@ -416,9 +442,7 @@ impl SaveFile {
             )));
         }
 
-        let (start, end) = self
-            .find_convoy_node()
-            .ok_or_else(|| SaveError::BlockNotFound("Transporter".to_string()))?;
+        let (start, end) = self.locate_convoy_node()?;
 
         let mut body = ConvoyAggregate::serialize_slots(slots);
         while !body.len().is_multiple_of(4) {
@@ -461,7 +485,23 @@ impl SaveFile {
             None => return Ok(None),
         };
 
-        let eco = EconomyAggregate::parse(&self.container.payload, user_data.start + 4)?;
+        // Guard the block boundary, not just the payload length: a `GameUserData`
+        // block whose body is shorter than the 19 currency bytes would otherwise let
+        // `EconomyAggregate::parse` read into the following block's bytes as gold,
+        // renown, or karma. Every economy query and mutation routes through here, so
+        // this single check covers reads, commands, batch propagation, and undo.
+        let body_start = user_data.start + 4;
+        if body_start
+            .checked_add(19)
+            .is_none_or(|end| end > user_data.end)
+        {
+            return Err(SaveError::Corrupted(format!(
+                "GameUserData block [{:#x}..{:#x}] is too short for currencies",
+                user_data.start, user_data.end
+            )));
+        }
+
+        let eco = EconomyAggregate::parse(&self.container.payload, body_start)?;
         Ok(Some(eco))
     }
 
@@ -555,6 +595,59 @@ impl SaveFile {
                 "GameUserData flag maps".to_string(),
             ))
         }
+    }
+
+    /// Read a flag value at a specific map/entry occurrence (duplicate hashes stay distinct).
+    pub fn flag_value_at(&self, map_index: usize, entry_index: usize) -> Option<i32> {
+        self.flags()
+            .maps
+            .get(map_index)
+            .and_then(|map| map.flags.get(entry_index))
+            .map(|entry| entry.value)
+    }
+
+    /// Set a flag at a specific map/entry occurrence, verifying the target identity first.
+    pub fn set_flag_at(
+        &mut self,
+        map_index: usize,
+        entry_index: usize,
+        hash: u32,
+        value: i32,
+    ) -> Result<()> {
+        let mut registry = self.flags();
+        let entry = registry
+            .maps
+            .get(map_index)
+            .and_then(|map| map.flags.get(entry_index))
+            .ok_or_else(|| {
+                SaveError::Corrupted(format!(
+                    "flag occurrence {map_index}:{entry_index} is not present"
+                ))
+            })?;
+        if entry.hash != hash {
+            return Err(SaveError::Corrupted(format!(
+                "flag occurrence {map_index}:{entry_index} has hash 0x{:08X}, expected 0x{hash:08X}",
+                entry.hash
+            )));
+        }
+        let needs_wide = !(0..=254).contains(&value);
+        let (is_wide, val_offset) = (entry.is_wide, entry.val_offset);
+        if is_wide == needs_wide && val_offset + 4 <= self.container.payload.len() {
+            registry.maps[map_index].flags[entry_index].value = value;
+            if is_wide {
+                write_i32_le(
+                    &mut self.container.payload[val_offset..val_offset + 4],
+                    value,
+                );
+            } else {
+                self.container.payload[val_offset] = value as u8;
+            }
+            return Ok(());
+        }
+        let target = &mut registry.maps[map_index].flags[entry_index];
+        target.value = value;
+        target.is_wide = needs_wide;
+        self.splice_flag_map(&registry.maps[map_index])
     }
 
     /// Replace one parsed flag map through aligned splice and structural read-back.
@@ -1420,5 +1513,86 @@ mod tests {
             encode_ptr(map_start + 3, 0),
         );
         assert!(save.set_flag(0xAAAA, 1).is_err());
+    }
+
+    /// Minimal payload with a single `GameUserData` block `[4, 64)`; body starts at 8.
+    fn gamedata_save() -> SaveFile {
+        let mut payload = vec![0u8; 72];
+        let table_offset = 64;
+        write_u32_le(&mut payload[0..4], encode_ptr(table_offset, 1));
+        write_u32_le(&mut payload[4..8], encode_ptr(64, 0));
+        write_u32_le(
+            &mut payload[table_offset..table_offset + 4],
+            fnv1_32(b"GameUserData"),
+        );
+        write_u32_le(
+            &mut payload[table_offset + 4..table_offset + 8],
+            encode_ptr(4, 0),
+        );
+        payload[8] = 23; // GameUserData body tag
+        write_u32_le(&mut payload[14..18], 1234); // gold
+        SaveFile::from_payload(payload).expect("gamedata save")
+    }
+
+    #[test]
+    fn test_economy_rejects_short_game_user_data_block() {
+        let mut save = gamedata_save();
+        assert_eq!(save.economy().expect("economy").expect("some").gold, 1234);
+
+        // Sentinel bytes in the block that follows the declared GameUserData end.
+        write_u32_le(&mut save.container_mut().payload[18..22], 0xEEEE_EEEE);
+        let payload_before = save.container().payload.clone();
+
+        // Shrink the declared block end so the body is shorter than the 19 currency
+        // bytes; the adjacent sentinel must never be read as renown/karma.
+        {
+            let block = save
+                .block_table
+                .blocks
+                .iter_mut()
+                .find(|b| b.name == "GameUserData")
+                .expect("GameUserData block");
+            block.end = block.start + 4 + 10;
+        }
+
+        assert!(matches!(
+            save.economy().expect_err("short block must be rejected"),
+            SaveError::Corrupted(_)
+        ));
+        assert!(save.set_gold(7).is_err());
+        assert!(save.set_currencies(1, 2).is_err());
+        // No mutation reached the payload before the boundary check failed.
+        assert_eq!(save.container().payload, payload_before);
+    }
+    #[test]
+    fn test_convoy_locate_requires_transporter_block() {
+        let save = minimal_unit_save();
+        assert!(matches!(
+            save.locate_convoy_node(),
+            Err(SaveError::BlockNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn test_convoy_locate_rejects_transporter_without_convoy_node() {
+        let node_end = 100;
+        let table_offset = 108;
+        let mut payload = vec![0u8; table_offset + 8];
+        write_u32_le(&mut payload[0..4], encode_ptr(table_offset, 1));
+        write_u32_le(&mut payload[4..8], encode_ptr(node_end, 0));
+        payload[8] = 0; // not a convoy tag
+        write_u32_le(
+            &mut payload[table_offset..table_offset + 4],
+            fnv1_32(b"Transporter"),
+        );
+        write_u32_le(
+            &mut payload[table_offset + 4..table_offset + 8],
+            encode_ptr(4, 0),
+        );
+        let save = SaveFile::from_payload(payload).expect("parse save");
+        assert!(matches!(
+            save.locate_convoy_node(),
+            Err(SaveError::Corrupted(_))
+        ));
     }
 }

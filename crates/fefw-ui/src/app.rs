@@ -311,6 +311,7 @@ pub fn FefwSaveEditorApp(
         folder_dialog_open.set(false);
         roster_queries.borrow_mut().clear();
         roster_query_file.set(None);
+        roster_search.set(String::new());
         roster_sorts.borrow_mut().clear();
         roster_sort_file.set(None);
         roster_scrolls.get_untracked().borrow_mut().clear();

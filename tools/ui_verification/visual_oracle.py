@@ -37,8 +37,15 @@ class VisualOracle:
         l_min = min(lum1, lum2)
         return (l_max + 0.05) / (l_min + 0.05)
 
-    def audit_image(self, img_path: Path) -> Dict[str, Any]:
-        """Perform comprehensive rationality and visual quality checks on a single frame."""
+    def audit_image(
+        self, img_path: Path, expected_theme: str | None = None
+    ) -> Dict[str, Any]:
+        """Perform comprehensive rationality and visual quality checks on a single frame.
+
+        When `expected_theme` is `Light` or `Dark`, the detected brightness is compared to
+        the requested theme and recorded (checks, diagnostics and, on a clear mismatch, a
+        finding). `System`/`None` leaves the theme descriptive only.
+        """
         img = Image.open(img_path).convert("RGB")
         w, h = img.size
         md5_hash = hashlib.md5(img.tobytes()).hexdigest()
@@ -56,31 +63,53 @@ class VisualOracle:
         if not is_rendered:
             findings.append(f"Low visual variance (stddev: {avg_stddev:.1f}); potential blank/frozen frame.")
 
-        # 2. Window Geometry & Aspect Ratio (NSH 1280x840 baseline)
+        # 2. Window Geometry & Aspect Ratio (NSH 1280x840 baseline). Compact sizes the
+        #    headless layout tests already cover (800x600) must not be rejected outright.
         aspect = w / h
-        is_geometry_valid = (1.3 <= aspect <= 1.8) and (w >= 1024)
+        is_geometry_valid = (1.3 <= aspect <= 1.9) and (w >= 800) and (h >= 600)
         checks["geometry_aspect_ratio"] = is_geometry_valid
         if not is_geometry_valid:
-            findings.append(f"Non-standard desktop aspect ratio ({aspect:.2f}:1) or insufficient width ({w}px).")
+            findings.append(
+                f"Non-standard desktop aspect ratio ({aspect:.2f}:1) or size {w}x{h} below 800x600."
+            )
 
-        # 3. Luminance & WCAG Contrast Evaluation
-        # Sample background corners vs center foreground
-        bg_sample = img.getpixel((20, 20))
-        fg_sample = img.getpixel((w // 2, h // 2))
-        bg_lum = self.calculate_relative_luminance(bg_sample)
-        fg_lum = self.calculate_relative_luminance(fg_sample)
-        contrast = round(self.calculate_contrast_ratio(bg_lum, fg_lum), 2)
+        # 3. Luminance & WCAG Contrast Evaluation. Sampling two single pixels cannot prove
+        #    text contrast: a uniform frame trivially "passes" because both samples match.
+        #    Measure the frame's actual spread of luminance instead and report it descriptively;
+        #    token-level AAA contrast is asserted by the Rust theme tests.
+        thumb = img.resize((64, 64), Image.Resampling.BOX)
+        luminance_histogram = [
+            self.calculate_relative_luminance(thumb.getpixel((x, y)))
+            for y in range(thumb.height)
+            for x in range(thumb.width)
+        ]
+        lo = min(luminance_histogram)
+        hi = max(luminance_histogram)
+        contrast = round(self.calculate_contrast_ratio(lo, hi), 2)
+        # A uniformly flat frame says nothing about contrast; report it as not observed.
+        observed_contrast = avg_stddev > 5.0
+        checks["wcag_contrast"] = observed_contrast and contrast >= 3.0
+        if not checks["wcag_contrast"]:
+            findings.append(
+                f"Frame contrast not demonstrable (ratio {contrast}:1, stddev {avg_stddev:.1f}); "
+                "uniform frames cannot attest text contrast."
+            )
 
-        # In dark mode, text is bright; in light mode, text is dark
-        passes_contrast = contrast >= 3.0 or avg_stddev > 12.0
-        checks["wcag_contrast"] = passes_contrast
-        if not passes_contrast:
-            findings.append(f"Low contrast ratio ({contrast}:1) between background and content regions.")
-
-        # 4. Theme Coherence (Detect Light vs Dark)
+        # 4. Theme Coherence (Detect Light vs Dark). The brightness label is always recorded;
+        #    when the caller knows the requested theme it is compared rather than asserted true.
         mean_brightness = sum(mean_rgb) / 3.0
         theme_detected = "Light" if mean_brightness > 160 else "Dark"
         checks["theme_detected"] = True
+        theme_matches_request = None
+        if expected_theme in {"Light", "Dark"}:
+            theme_matches_request = theme_detected == expected_theme
+            checks["theme_matches_request"] = theme_matches_request
+            if not theme_matches_request:
+                findings.append(
+                    f"Detected {theme_detected} theme (mean brightness "
+                    f"{mean_brightness:.0f}) is inconsistent with the requested "
+                    f"{expected_theme} theme."
+                )
 
         # 5. Spatial Information Density
         edges = img.filter(ImageFilter.FIND_EDGES).convert("L")
@@ -106,7 +135,21 @@ class VisualOracle:
             "edge_density": edge_density,
             "score": score,
             "checks": checks,
-            "findings": findings if findings else ["All visual rationality criteria satisfied cleanly."],
+            # `findings` lists failed gates; `diagnostics` is descriptive and never decides.
+            "findings": findings
+            if findings
+            else ["All visual rationality criteria satisfied cleanly."],
+            "diagnostics": {
+                "mean_brightness": round(mean_brightness, 1),
+                "min_luminance": round(lo, 4),
+                "max_luminance": round(hi, 4),
+                "theme_detected": theme_detected,
+                "theme_matches_request": theme_matches_request,
+                "interpretation": (
+                    "Frame statistics only: they cannot prove text contrast, theme choice, "
+                    "or that an interaction caused the pixels."
+                ),
+            },
             "rational": len(findings) == 0,
         }
 

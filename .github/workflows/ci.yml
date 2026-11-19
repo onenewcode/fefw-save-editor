@@ -54,3 +54,39 @@ jobs:
 
       - name: Run Test Suite
         run: cargo test --all-targets
+
+  msrv:
+    name: Minimum Supported Rust Version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      # The workspace declares `rust-version`; build and test with exactly that toolchain so
+      # the declaration is verified instead of only the rolling stable channel.
+      - name: Setup Rust Toolchain (declared MSRV)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97"
+
+      - name: Setup Rust Compilation Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ubuntu-latest-msrv-cargo-cache
+
+      - name: Install Linux System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
+
+      - name: Fetch Game Catalog Data
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: sh tools/fetch_data.sh
+
+      - name: Build with the Declared MSRV
+        run: cargo build --locked --workspace
+
+      - name: Run Test Suite with the Declared MSRV
+        run: cargo test --locked --workspace

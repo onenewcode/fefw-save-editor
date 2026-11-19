@@ -4,7 +4,6 @@ use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::state::history::HistorySubMode;
-use crate::state::operations::WorkspaceCoordinator;
 use crate::theme::colors;
 use crate::ui::{BadgeVariant, ButtonSize, ButtonVariant, card_panel, ui_badge, ui_button};
 
@@ -129,7 +128,7 @@ pub fn history_restore_pane(
                         ButtonSize::Sm,
                         move || {
                             let message = state.with(|s| {
-                                match WorkspaceCoordinator::restore_version(s, vid) {
+                                match s.restore_version(vid) {
                                     Ok(v_rec) => {
                                         let message = s.t("history.restore_succeeded").replace(
                                             "{version}",

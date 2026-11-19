@@ -205,11 +205,14 @@ impl SaveContainer {
         write_u32_le(&mut out[0x10C..0x110], payload_hash);
         write_u32_le(&mut out[0x110..0x114], 3);
 
-        // 6. Recalculate header FNV-1a32 window
-        if let Some(end) = header_hash_end(&out) {
-            let header_hash = fnv1a_32(&out[HDR_FNV_START..end]);
-            write_u32_le(&mut out[8..12], header_hash);
-        }
+        // 6. Recalculate header FNV-1a32 window. A malformed window (e.g. 0xffffffff)
+        //    must abort serialization instead of silently skipping the header update,
+        //    otherwise `save_atomic` would overwrite the target with a container whose
+        //    header checksum can never validate.
+        let end = header_hash_end(&out)
+            .ok_or_else(|| SaveError::Corrupted("invalid header checksum window".to_string()))?;
+        let header_hash = fnv1a_32(&out[HDR_FNV_START..end]);
+        write_u32_le(&mut out[8..12], header_hash);
 
         debug!(
             raw_len = payload.len(),
@@ -232,11 +235,9 @@ impl SaveContainer {
         let bytes = self.to_bytes(level)?;
 
         // 1. Create virgin backup if not present
-        let bak_path = crate::infra::snapshot::path_with_suffix(target_path, ".bak");
-        let backup_needed = target_path.exists() && !bak_path.exists();
-        crate::infra::snapshot::backup_once(target_path)?;
-        if backup_needed {
-            info!(backup = %bak_path.display(), "preserved virgin .bak backup");
+        let backup = crate::infra::snapshot::backup_once(target_path)?;
+        if backup.created {
+            info!(backup = %backup.path.display(), "preserved virgin .bak backup");
         }
 
         // 2. Atomically write and rename the new container
@@ -477,5 +478,23 @@ mod tests {
         write_u32_le(&mut payload[12..16], 1);
         fix_embedded_hashes(&mut payload);
         assert_eq!(read_u32_le(&payload[8..12]), 0);
+    }
+
+    #[test]
+    fn test_to_bytes_rejects_invalid_header_window() {
+        // A container whose header window is out of bounds must fail serialization so
+        // that `save_atomic` never replaces a target with an unverifiable header.
+        let mut raw = create_synthetic_container(b"payload");
+        write_u32_le(&mut raw[4..8], u32::MAX);
+        let container = SaveContainer {
+            raw,
+            zstd_offset: MIN_CONTAINER_SIZE,
+            payload: b"payload".to_vec(),
+            path: None,
+        };
+        assert!(matches!(
+            container.to_bytes(3),
+            Err(SaveError::Corrupted(_))
+        ));
     }
 }

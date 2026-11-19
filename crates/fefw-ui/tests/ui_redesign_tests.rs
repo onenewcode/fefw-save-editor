@@ -6,8 +6,8 @@ use tempfile::tempdir;
 
 use fefw_core::app::workspace::changes::DiscardScope;
 use fefw_core::infra::history::version::VersionSourceKind;
-use fefw_ui::state::AppState;
 use fefw_ui::state::operations::WorkspaceCoordinator;
+use fefw_ui::state::{AppState, WorkspaceOperation};
 
 static TEST_MUTEX: Mutex<()> = Mutex::new(());
 
@@ -419,4 +419,480 @@ fn test_ui_draft_lifecycle_and_unsettled_save_rejection() {
         _ => panic!("Expected Saved outcome"),
     }
     assert!(!state.is_dirty());
+}
+
+#[test]
+fn test_ui_recovery_runs_before_baseline_capture() {
+    use fefw_core::app::workspace::WorkspaceId;
+    use fefw_core::infra::hash::content_sha256;
+
+    let (_lock, _temp, app_dir, ws_root) = setup_test_workspace();
+    let ws_id = WorkspaceId::from_folder_path(&ws_root);
+    let history_dir = app_dir.join("history").join(ws_id.to_string());
+    fs::create_dir_all(history_dir.join("pending").join("5")).unwrap();
+    let rollback = history_dir.join("pending").join("5").join("0.bak");
+    fs::write(&rollback, b"RECOVERED_AUTO_BYTES").unwrap();
+    // The workspace on disk holds a torn write from the interrupted transaction.
+    fs::write(ws_root.join("Auto"), b"TORN_AUTO_BYTES").unwrap();
+    let marker = serde_json::json!({
+        "tx_id": 5,
+        "workspace_root": ws_root.to_string_lossy(),
+        "entries": [{
+            "path": "Auto",
+            "tmp": ws_root.join(".Auto.5.tmp").to_string_lossy(),
+            "rollback": rollback.to_string_lossy(),
+            "kind": "Replace",
+        }],
+    });
+    fs::write(
+        history_dir.join("pending.json"),
+        serde_json::to_vec(&marker).unwrap(),
+    )
+    .unwrap();
+
+    let mut state = AppState::new();
+    assert!(state.load_folder(ws_root.clone()));
+
+    // The interrupted save was rolled back before the capture.
+    assert_eq!(
+        fs::read(ws_root.join("Auto")).unwrap(),
+        b"RECOVERED_AUTO_BYTES"
+    );
+    let session = state.session.as_ref().expect("active session");
+    let auto = session
+        .documents
+        .iter()
+        .find(|doc| doc.entry.path_key.as_str() == "Auto")
+        .expect("Auto document");
+    assert_eq!(
+        auto.entry.content_sha256,
+        content_sha256(b"RECOVERED_AUTO_BYTES"),
+        "the session baseline must be the recovered bytes"
+    );
+    let history = state.history_repo.as_ref().expect("history repository");
+    let versions = history.list_versions().unwrap();
+    let baseline = versions.last().expect("baseline version");
+    let entry = baseline.file(&auto.entry.path_key).expect("baseline entry");
+    assert_eq!(
+        entry.content_sha256,
+        content_sha256(b"RECOVERED_AUTO_BYTES"),
+        "the first version must record the recovered bytes"
+    );
+}
+
+#[test]
+fn test_toolbar_identity_follows_the_selected_file_id() {
+    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
+    // A name that sorts before the others, the way `00-note.txt` would in a real folder.
+    fs::write(ws_root.join("00-note.txt"), b"READ_ONLY_NOTE").unwrap();
+
+    let mut state = AppState::new();
+    assert!(state.load_folder(ws_root.clone()), "load workspace");
+
+    let documents: Vec<(fefw_core::app::workspace::FileId, String)> = state
+        .session
+        .as_ref()
+        .expect("session")
+        .documents
+        .iter()
+        .map(|doc| (doc.entry.file_id, doc.entry.display_path.clone()))
+        .collect();
+    assert!(documents.len() >= 2, "fixture needs at least two files");
+
+    // Selecting a file must publish its identity, its derived slot index and its name
+    // together; the toolbar must never show whichever slot happens to sit at index 0.
+    for (file_id, name) in &documents {
+        state.select_file(*file_id);
+        assert_eq!(state.current_file_id, Some(*file_id));
+        assert_eq!(
+            state.active_slot_name(),
+            *name,
+            "the toolbar must name the selected file"
+        );
+        let index = state
+            .available_slots
+            .iter()
+            .position(|slot| slot.file_id == Some(file_id.0))
+            .expect("slot for the selected file");
+        assert_eq!(state.active_slot_idx, index);
+    }
+
+    // Navigating by slot round-trips through the same identity.
+    let (target_id, target_name) = documents.last().expect("last document").clone();
+    let target_index = state
+        .available_slots
+        .iter()
+        .position(|slot| slot.file_id == Some(target_id.0))
+        .expect("target slot");
+    assert!(state.switch_slot(target_index));
+    assert_eq!(state.current_file_id, Some(target_id));
+    assert_eq!(state.active_slot_name(), target_name);
+}
+
+#[test]
+fn a_save_is_refused_while_another_workspace_operation_holds_the_disk() {
+    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
+    let mut state = AppState::new();
+    assert!(state.load_folder(ws_root.clone()));
+
+    // Pretend a long operation is in flight: the save must not build a plan against bytes
+    // that operation is about to replace.
+    state.busy_operation = Some(WorkspaceOperation::Restore);
+    state.save_all();
+
+    let (message, is_error) = state
+        .status_message
+        .clone()
+        .expect("a refused save must report why");
+    assert!(is_error, "a refused save is an error status");
+    assert!(
+        message.contains("restore"),
+        "the busy status must name the operation holding the workspace: {message}"
+    );
+    assert!(
+        state.busy_operation.is_some(),
+        "the refusal must not clear the in-flight operation"
+    );
+
+    // Once the other operation finishes, saving works again and the guard clears.
+    state.busy_operation = None;
+    state.save_all();
+    assert!(
+        state.busy_operation.is_none(),
+        "the guard clears on every exit path"
+    );
+}
+
+#[test]
+fn an_open_is_refused_while_another_workspace_operation_holds_the_disk() {
+    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
+    let mut state = AppState::new();
+    assert!(state.load_folder(ws_root.clone()));
+
+    state.busy_operation = Some(WorkspaceOperation::Save);
+    assert!(
+        !state.load_folder(ws_root.clone()),
+        "opening another folder mid-save must be refused"
+    );
+    assert!(
+        state.busy_operation.is_some(),
+        "the refusal keeps the in-flight operation"
+    );
+    let message = state.status_message.clone().expect("status").0;
+    assert!(
+        message.contains("save"),
+        "the busy status must name the running operation: {message}"
+    );
+}
+
+#[test]
+fn a_save_result_from_an_older_generation_is_rejected() {
+    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
+    let mut state = AppState::new();
+    assert!(state.load_folder(ws_root.clone()));
+
+    // Make a pending change so a save job exists (the fixture files are raw bytes, so the
+    // working copy is modified directly, as the older save tests do).
+    {
+        let sess = state.session.as_mut().expect("session");
+        let auto_doc = sess
+            .documents
+            .iter_mut()
+            .find(|d| d.entry.path_key.as_str() == "Auto")
+            .expect("Auto document");
+        auto_doc.working_bytes = b"AUTO_MODIFIED_FOR_GENERATION".to_vec();
+    }
+    let job = WorkspaceCoordinator::prepare_save(&mut state)
+        .expect("prepare")
+        .expect("a job for pending changes");
+    let payload = job.payload_clone();
+    let stale_generation = job.generation();
+    let (_, record) = job.execute().expect("inline save succeeds");
+
+    // Another operation moved the workspace on before the result arrived.
+    let advanced = state
+        .session
+        .as_mut()
+        .expect("session")
+        .session_revision
+        .wrapping_add(5);
+    state.session.as_mut().expect("session").session_revision = advanced;
+
+    let rejected =
+        WorkspaceCoordinator::apply_save(&mut state, stale_generation, &record, &payload);
+    assert!(
+        rejected.is_err(),
+        "a result built before the workspace advanced must be rejected"
+    );
+    assert_eq!(
+        state.session.as_ref().expect("session").session_revision,
+        advanced,
+        "a rejected result must not advance the session or touch its baselines"
+    );
+
+    // The same record applies when its generation still matches.
+    state.session.as_mut().expect("session").session_revision = stale_generation;
+    assert!(
+        WorkspaceCoordinator::apply_save(&mut state, stale_generation, &record, &payload).is_ok(),
+        "a matching generation applies"
+    );
+    assert!(!state.is_dirty, "an applied save clears the dirty flag");
+}
+
+#[test]
+fn the_save_job_is_send_so_it_can_run_on_a_blocking_worker() {
+    fn assert_send<T: Send>() {}
+    assert_send::<fefw_ui::state::operations::SaveJob>();
+}
+
+#[test]
+fn the_open_job_runs_on_another_thread_and_installs_a_usable_session() {
+    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
+
+    let job = fefw_ui::state::operations::OpenJob::new(ws_root.clone()).expect("open job");
+    let folder = job.folder_path().clone();
+    // Run the recovery/capture/baseline work off the test thread and hand the result back.
+    let opened = std::thread::spawn(move || job.execute())
+        .join()
+        .expect("open worker did not panic")
+        .expect("open succeeds on a worker thread");
+    let _ = folder;
+
+    let mut state = AppState::new();
+    WorkspaceCoordinator::apply_open(&mut state, opened).expect("apply open");
+
+    assert!(state.session.is_some(), "an installed session");
+    assert!(state.history_repo.is_some(), "an opened history repository");
+    assert!(
+        state.current_file_id.is_some(),
+        "the first file is selected after opening"
+    );
+    assert_eq!(
+        state.available_slots.len(),
+        state.session.as_ref().unwrap().documents.len(),
+        "every document has a navigation slot"
+    );
+}
+
+#[test]
+fn the_open_job_is_send_so_it_can_run_on_a_blocking_worker() {
+    fn assert_send<T: Send>() {}
+    assert_send::<fefw_ui::state::operations::OpenJob>();
+    assert_send::<fefw_ui::state::operations::OpenedWorkspace>();
+}
+
+/// Real save folder supplied for verification; skipped when it is not present.
+fn real_save_dir() -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("FEFW_REAL_SAVE_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/Users/fdasdfdaf/Downloads/000"));
+    path.is_dir().then_some(path)
+}
+
+fn copy_real_folder(source: &std::path::Path, destination: &std::path::Path) {
+    std::fs::create_dir_all(destination).unwrap();
+    for entry in std::fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            std::fs::copy(entry.path(), destination.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+#[test]
+fn real_save_folder_opens_on_a_worker_and_saves_a_new_version() {
+    let Some(source) = real_save_dir() else {
+        eprintln!("skipping: real save folder is not present");
+        return;
+    };
+    let (_lock, _temp, _app_dir, _unused) = setup_test_workspace();
+
+    // Copy the real folder into the test workspace so the source is never touched.
+    let workspace = _temp.path().join("real");
+    copy_real_folder(&source, &workspace);
+
+    // 1. Open through the same job the blocking worker runs.
+    let job = fefw_ui::state::operations::OpenJob::new(workspace.clone()).expect("open job");
+    let started = std::time::Instant::now();
+    let opened = std::thread::spawn(move || job.execute())
+        .join()
+        .expect("worker did not panic")
+        .expect("real folder opens");
+    let open_millis = started.elapsed().as_secs_f64() * 1000.0;
+
+    let mut state = AppState::new();
+    WorkspaceCoordinator::apply_open(&mut state, opened).expect("apply real open");
+
+    let documents = state.session.as_ref().expect("session").documents.len();
+    // 10 save slots: Global is excluded from managed documents.
+    assert_eq!(documents, 10, "the real folder has ten managed documents");
+
+    // 2. The Auto slot parses into a populated roster.
+    state.select_file(
+        state
+            .available_slots
+            .iter()
+            .find(|slot| slot.name == "Auto")
+            .and_then(|slot| slot.file_id)
+            .map(fefw_core::app::workspace::FileId)
+            .expect("Auto slot"),
+    );
+    let unit_count = state.save_file.as_ref().expect("Auto parsed").unit_count();
+    assert!(
+        unit_count >= 20,
+        "real Auto save has a populated roster: {unit_count}"
+    );
+
+    // 3. A first version exists and Save writes a new one, off a worker thread.
+    let before = state
+        .history_repo
+        .as_ref()
+        .expect("history")
+        .list_versions()
+        .expect("versions")
+        .len();
+    assert_eq!(before, 1, "opening publishes one baseline version");
+
+    // A real domain edit that definitely changes the bytes: bump the treasury.
+    let gold = state.current_gold();
+    state.set_gold(gold.wrapping_add(1));
+    assert!(state.is_dirty, "the edit marks the workspace dirty");
+
+    let job = WorkspaceCoordinator::prepare_save(&mut state)
+        .expect("prepare")
+        .expect("a job for the pending change");
+    let payload = job.payload_clone();
+    started_time(&mut state, job, &payload, open_millis);
+}
+
+fn started_time(
+    state: &mut AppState,
+    job: fefw_ui::state::operations::SaveJob,
+    payload: &[fefw_core::infra::workspace_reader::CapturedFile],
+    open_millis: f64,
+) {
+    let generation = job.generation();
+    let started = std::time::Instant::now();
+    let (run_generation, record) = std::thread::spawn(move || job.execute())
+        .join()
+        .expect("save worker did not panic")
+        .expect("real save succeeds");
+    let save_millis = started.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(run_generation, generation);
+
+    WorkspaceCoordinator::apply_save(state, generation, &record, payload).expect("apply real save");
+
+    let after = state
+        .history_repo
+        .as_ref()
+        .expect("history")
+        .list_versions()
+        .expect("versions")
+        .len();
+    assert_eq!(after, 2, "a save publishes a second version");
+    assert!(!state.is_dirty, "the save clears the dirty flag");
+
+    // Record the actual I/O cost so the design docs can cite real numbers.
+    eprintln!(
+        "real-open {open_millis:.1} ms, real-save {save_millis:.1} ms, \
+         versions=2, files={}",
+        payload.len()
+    );
+}
+
+#[test]
+fn a_history_delete_runs_on_a_worker_thread_and_keeps_the_newest_version() {
+    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
+    let mut state = AppState::new();
+    assert!(state.load_folder(ws_root.clone()));
+
+    // Two versions: baseline + one save.
+    {
+        let sess = state.session.as_mut().expect("session");
+        sess.documents
+            .iter_mut()
+            .find(|d| d.entry.path_key.as_str() == "Auto")
+            .expect("Auto")
+            .working_bytes = b"AUTO_DELETE_TEST_V2".to_vec();
+    }
+    state.save_all();
+    let versions = state
+        .history_repo
+        .as_ref()
+        .expect("history")
+        .list_versions()
+        .expect("versions");
+    assert_eq!(versions.len(), 2, "baseline plus one save");
+    let baseline_id = versions[1].version_id;
+
+    // Delete the baseline through the off-thread job.
+    let job = WorkspaceCoordinator::prepare_history_delete(&state, vec![baseline_id])
+        .expect("prepare delete");
+    let deleted = std::thread::spawn(move || job.execute())
+        .join()
+        .expect("delete worker did not panic")
+        .expect("delete succeeds on a worker thread");
+    assert_eq!(deleted, 1, "one version removed");
+
+    let remaining = state
+        .history_repo
+        .as_ref()
+        .expect("history")
+        .list_versions()
+        .expect("versions");
+    assert_eq!(
+        remaining.len(),
+        1,
+        "the newest version survives the deletion"
+    );
+    assert_eq!(remaining[0].display_number, 2);
+}
+
+#[test]
+fn the_history_delete_job_is_send() {
+    fn assert_send<T: Send>() {}
+    assert_send::<fefw_ui::state::operations::HistoryDeleteJob>();
+}
+
+#[test]
+fn a_version_export_runs_on_a_worker_thread() {
+    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
+    let mut state = AppState::new();
+    assert!(state.load_folder(ws_root.clone()));
+
+    // A baseline version exists; export it through the off-thread job.
+    let version_id = state
+        .history_repo
+        .as_ref()
+        .expect("history")
+        .list_versions()
+        .expect("versions")
+        .last()
+        .expect("baseline version")
+        .version_id;
+    let destination = _temp.path().join("exports");
+    let job = WorkspaceCoordinator::prepare_export(
+        &state,
+        version_id,
+        destination.clone(),
+        "Version #1".to_string(),
+    )
+    .expect("prepare export");
+
+    let package = std::thread::spawn(move || job.execute())
+        .join()
+        .expect("export worker did not panic")
+        .expect("export succeeds on a worker thread");
+
+    assert!(package.is_dir(), "the export produced a package directory");
+    let package_count = std::fs::read_dir(&destination)
+        .expect("exports directory")
+        .count();
+    assert_eq!(package_count, 1, "exactly one package was written");
+}
+
+#[test]
+fn the_export_job_is_send() {
+    fn assert_send<T: Send>() {}
+    assert_send::<fefw_ui::state::operations::ExportJob>();
 }

@@ -46,6 +46,8 @@ class NotVerified(VerificationError):
 class Options:
     fixture_dir: Path
     app_bin: Path = REPO_ROOT / "target/debug/fefw-ui"
+    # Production CLI used for semantic history assertions against `history.redb`.
+    cli_bin: Path = REPO_ROOT / "target/debug/fefw-editor"
     output_dir: Path = REPO_ROOT / "target/test-reports"
     scenario_plan: Path | None = None
     window_title: str = "FEFW Save Editor"

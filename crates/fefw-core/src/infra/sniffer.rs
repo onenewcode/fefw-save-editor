@@ -23,6 +23,9 @@ pub struct SlotInfo {
     pub is_auto: bool,
     pub has_backup: bool,
     pub mtime: u64,
+    /// Workspace document this slot navigates to, when the slot came from a workspace.
+    #[serde(default)]
+    pub file_id: Option<u64>,
 }
 
 fn get_home_dir() -> Option<PathBuf> {
@@ -233,6 +236,7 @@ pub fn scan_save_slots(dir: impl AsRef<Path>) -> Vec<SlotInfo> {
                         .unwrap_or(0);
 
                     slots.push(SlotInfo {
+                        file_id: None,
                         path,
                         name,
                         is_auto,

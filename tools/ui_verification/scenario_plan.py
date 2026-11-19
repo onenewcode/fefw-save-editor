@@ -31,7 +31,11 @@ def load_scenarios(
     default_ocr_language: str = "eng",
 ) -> list[Scenario]:
     if path is None:
-        return default_scenarios()
+        return default_scenarios(
+            language=default_language,
+            theme=default_theme,
+            ocr_language=default_ocr_language,
+        )
     payload = json.loads(path.read_text(encoding="utf-8"))
     rows = payload.get("scenarios") if isinstance(payload, dict) else None
     if not isinstance(rows, list) or not rows:

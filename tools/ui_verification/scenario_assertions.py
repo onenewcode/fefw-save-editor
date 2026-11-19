@@ -62,7 +62,7 @@ def evaluate_visual_oracle(
             observed=observed,
         )
 
-    visual = oracle.audit_image(screenshot)
+    visual = oracle.audit_image(screenshot, expected_theme=scenario.theme)
     result["visual_heuristics"] = visual
     checks = visual.get("checks")
     if not isinstance(checks, dict):
@@ -205,6 +205,7 @@ def evaluate_filesystem_rules(
     workspace_roots: dict[str, Path],
     fixture_manifest: dict,
     baselines: dict,
+    cli_bin=None,
 ) -> None:
     """Record each scenario persistence rule against the isolated workspace."""
     result["filesystem_observations"] = []
@@ -213,7 +214,8 @@ def evaluate_filesystem_rules(
             rule,
             roots=workspace_roots,
             fixture_manifest=fixture_manifest,
-            sqlite_baseline=baselines.get(rule.name),
+            baseline=baselines.get(rule.name),
+            cli_bin=cli_bin,
         )
         result["filesystem_observations"].append(
             {"name": rule.name, **observation}

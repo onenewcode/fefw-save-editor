@@ -26,7 +26,16 @@ class PlatformAdapter:
         self.ocr_languages = {"eng"}
         self.tesseract_data: Path | None = None
         self.native_library_path: Path | None = None
+        # A per-adapter tool directory holds compiled probes and generated scripts. It is
+        # removed with the adapter so repeated runs do not leak temp trees, and the compile
+        # stamp inside it is what makes a second run in the same process reuse the binary.
         self.tool_cache = Path(tempfile.mkdtemp(prefix="fefw-native-tools-"))
+
+    def cleanup_tools(self) -> None:
+        """Remove the per-adapter tool directory and everything compiled into it."""
+        cache = self.tool_cache
+        if cache is not None and cache.is_dir():
+            shutil.rmtree(cache, ignore_errors=True)
 
     # ---- configuration -------------------------------------------------
 

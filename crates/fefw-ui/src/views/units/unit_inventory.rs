@@ -6,9 +6,12 @@
 //! - Compact grid layout displaying all 6 carried inventory slots
 //! - Empty slots add an item through an inline search picker; occupied slots remove one
 
+use std::time::Duration;
+
+use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
-use fefw_core::app::workspace::OpaqueRecordId;
+use fefw_core::app::workspace::{FileId, OpaqueRecordId};
 
 use crate::state::AppState;
 use crate::theme::colors;
@@ -22,6 +25,22 @@ use crate::ui::{
 pub struct ItemTarget {
     pub slot: usize,
     pub replace: bool,
+}
+
+/// A closed picker's request to return focus to the slot that opened it.
+///
+/// Carries file, unit and record identity plus the slot, so a same-shaped row in another
+/// record can never take the focus request instead.
+pub type ItemFocusTarget = (Option<FileId>, usize, Option<OpaqueRecordId>, usize);
+
+fn item_focus_matches(
+    requested: Option<ItemFocusTarget>,
+    file_id: Option<FileId>,
+    unit_idx: usize,
+    record_id: Option<OpaqueRecordId>,
+    slot: usize,
+) -> bool {
+    requested == Some((file_id, unit_idx, record_id, slot))
 }
 
 /// How many inline item results to render at once.
@@ -56,6 +75,7 @@ pub fn render_unit_inventory(
     query: Signal<String>,
     units_rev: Signal<usize>,
     is_dirty: Signal<bool>,
+    restore_focus: Signal<Option<ItemFocusTarget>>,
 ) -> impl IntoElement {
     let empty_slot_lbl = state.with(|s| s.t("units.empty_slot"));
     let empty_lbl_clone = empty_slot_lbl.clone();
@@ -103,6 +123,28 @@ pub fn render_unit_inventory(
             let empty_lbl = empty_lbl_clone.clone();
             let cell_state = state;
             let cell_status = status_text;
+            // The slot owns a ref so a closed picker can hand focus back to the control that
+            // opened it, instead of leaving focus on a dialog that no longer exists.
+            let slot_ref = element_ref();
+            let focus_file = state.with(|s| s.current_file_id);
+            let focus_record = record_id;
+            effect(move || {
+                if item_focus_matches(
+                    restore_focus.get(),
+                    focus_file,
+                    unit_idx,
+                    focus_record,
+                    slot_num,
+                ) {
+                    restore_focus.set(None);
+                    let slot_ref = slot_ref;
+                    // Deferred a frame: the dialog restores its own focus during teardown.
+                    spawn(async move {
+                        timer(Duration::from_millis(0)).await;
+                        slot_ref.focus();
+                    });
+                }
+            });
 
             view()
                 .min_w(px(0.0))
@@ -199,7 +241,8 @@ pub fn render_unit_inventory(
                                         .accessibility_label({
                                             let label = replace_label.clone();
                                             move || Some(label.clone().into())
-                                        }),
+                                        })
+                                        .element_ref(&slot_ref),
                                     )
                                     .child(
                                         ui_button(
@@ -274,7 +317,8 @@ pub fn render_unit_inventory(
                                 .accessibility_label({
                                     let label = add_label.clone();
                                     move || Some(label.clone().into())
-                                }),
+                                })
+                                .element_ref(&slot_ref),
                             ),
                         )
                         .into_element()
@@ -300,6 +344,7 @@ pub fn render_unit_inventory(
         .child(render_item_picker_dialog(
             state,
             status_text,
+            unit_idx,
             record_id,
             target,
             query,
@@ -307,7 +352,58 @@ pub fn render_unit_inventory(
             search_label,
             units_rev,
             is_dirty,
+            restore_focus,
         ))
+}
+
+/// Applies the chosen item (or replaces the slot's item) and publishes the result.
+///
+/// On success the picker closes and focus returns to the originating slot; on failure the
+/// query and target stay, so the user can correct the search instead of retyping it.
+#[allow(clippy::too_many_arguments)]
+fn apply_item_choice(
+    state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    units_rev: Signal<usize>,
+    restore_focus: Signal<Option<ItemFocusTarget>>,
+    unit_idx: usize,
+    record_id: Option<OpaqueRecordId>,
+    target: Signal<Option<ItemTarget>>,
+    query: Signal<String>,
+    item_id: u32,
+) {
+    let Some(record_id) = record_id else { return };
+    let picked = target.get();
+    let outcome = state.with(|s| match picked {
+        Some(picked) if picked.replace => s.replace_unit_item(record_id, picked.slot, item_id),
+        _ => s.add_unit_item(record_id, item_id),
+    });
+    is_dirty.set(state.with(|s| s.is_dirty()));
+    units_rev.update(|revision| *revision = revision.wrapping_add(1));
+    match outcome {
+        Ok(()) => {
+            status_text.set(Some((
+                state.with(|s| s.t("units.inventory_updated")),
+                false,
+            )));
+            if let Some(picked) = picked {
+                let file_id = state.with(|s| s.current_file_id);
+                // `record_id` was unwrapped above; keep the request keyed to it.
+                restore_focus.set(Some((file_id, unit_idx, Some(record_id), picked.slot)));
+            }
+            target.set(None);
+            query.set(String::new());
+        }
+        Err(error) => {
+            // Keep the query and the open target so the edit can be retried in place.
+            tracing::warn!(%error, "failed to update carried item");
+            status_text.set(Some((
+                state.with(|s| s.t("units.inventory_edit_failed")),
+                true,
+            )));
+        }
+    }
 }
 
 /// Centered item search dialog used by both `Add` and `Swap`.
@@ -315,6 +411,7 @@ pub fn render_unit_inventory(
 fn render_item_picker_dialog(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
+    unit_idx: usize,
     record_id: Option<OpaqueRecordId>,
     target: Signal<Option<ItemTarget>>,
     query: Signal<String>,
@@ -322,6 +419,7 @@ fn render_item_picker_dialog(
     search_label: String,
     units_rev: Signal<usize>,
     is_dirty: Signal<bool>,
+    restore_focus: Signal<Option<ItemFocusTarget>>,
 ) -> impl IntoElement {
     let title = state.with(|s| s.t("units.inventory_picker_title"));
     let cancel = state.with(|s| s.t("action.cancel"));
@@ -334,7 +432,15 @@ fn render_item_picker_dialog(
             let label_for_picker = search_label.clone();
             let close_target = target;
             let close_query = query;
+            let close_record_id = record_id;
             form_dialog(title.clone(), move || {
+                // Escape/close returns focus to the slot that opened the picker.
+                let file_id = state.with(|s| s.current_file_id);
+                if let Some(picked) = close_target.get()
+                    && let Some(record_id) = close_record_id
+                {
+                    restore_focus.set(Some((file_id, unit_idx, Some(record_id), picked.slot)));
+                }
                 close_target.set(None);
                 close_query.set(String::new());
             })
@@ -374,6 +480,7 @@ fn render_item_picker_dialog(
                     .child(render_item_picker(
                         state,
                         status_text,
+                        unit_idx,
                         record_id,
                         target,
                         query,
@@ -381,6 +488,7 @@ fn render_item_picker_dialog(
                         label_for_picker,
                         units_rev,
                         is_dirty,
+                        restore_focus,
                     )),
             )
         },
@@ -392,6 +500,7 @@ fn render_item_picker_dialog(
 fn render_item_picker(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
+    unit_idx: usize,
     record_id: Option<OpaqueRecordId>,
     target: Signal<Option<ItemTarget>>,
     query: Signal<String>,
@@ -399,7 +508,120 @@ fn render_item_picker(
     search_label: String,
     units_rev: Signal<usize>,
     is_dirty: Signal<bool>,
+    restore_focus: Signal<Option<ItemFocusTarget>>,
 ) -> impl IntoElement {
+    // Keyboard path, mirroring the skill picker: Up/Down move a result highlight, Return
+    // applies it, Escape closes. It runs only while focus is inside this picker, and Return
+    // does nothing until the user has actually moved the highlight.
+    let picker_ref = element_ref();
+    let picker_focused = signal(false);
+    picker_ref.on_focus_in(move || picker_focused.set(true));
+    picker_ref.on_focus_out(move || picker_focused.set(false));
+    let highlight = signal(None::<usize>);
+    let visible: Signal<Vec<(u32, String)>> = signal(Vec::new());
+    effect(move || {
+        query.get();
+        // A new query invalidates the previous highlight; Return must not apply a stale row.
+        highlight.set(None);
+    });
+    {
+        on_key_with(
+            "down",
+            KeyOptions {
+                when: When::Always,
+                pass_through: true,
+                ..KeyOptions::default()
+            },
+            move |_| {
+                if !picker_focused.get() {
+                    return;
+                }
+                let len = visible.get().len();
+                if len > 0 {
+                    highlight.update(|index| *index = Some(index.map_or(0, |i| (i + 1) % len)));
+                }
+            },
+        );
+        on_key_with(
+            "up",
+            KeyOptions {
+                when: When::Always,
+                pass_through: true,
+                ..KeyOptions::default()
+            },
+            move |_| {
+                if !picker_focused.get() {
+                    return;
+                }
+                let len = visible.get().len();
+                if len > 0 {
+                    highlight.update(|index| {
+                        *index = Some(index.map_or(len - 1, |i| (i + len - 1) % len))
+                    });
+                }
+            },
+        );
+    }
+    {
+        let close_target = target;
+        let close_query = query;
+        let close_restore = restore_focus;
+        on_key_with(
+            "escape",
+            KeyOptions {
+                when: When::Always,
+                pass_through: true,
+                ..KeyOptions::default()
+            },
+            move |_| {
+                if !picker_focused.get() {
+                    return;
+                }
+                let file_id = state.with(|s| s.current_file_id);
+                if let Some(picked) = close_target.get() {
+                    close_restore.set(Some((file_id, unit_idx, record_id, picked.slot)));
+                }
+                close_target.set(None);
+                close_query.set(String::new());
+            },
+        );
+    }
+    {
+        let apply_highlight = move || {
+            let Some(index) = highlight.get() else {
+                return;
+            };
+            let Some((id, _)) = visible.get().get(index).cloned() else {
+                return;
+            };
+            apply_item_choice(
+                state,
+                status_text,
+                is_dirty,
+                units_rev,
+                restore_focus,
+                unit_idx,
+                record_id,
+                target,
+                query,
+                id,
+            );
+        };
+        on_key_with(
+            "return",
+            KeyOptions {
+                when: When::Always,
+                pass_through: true,
+                ..KeyOptions::default()
+            },
+            move |_| {
+                if !picker_focused.get() {
+                    return;
+                }
+                apply_highlight();
+            },
+        );
+    }
     let results =
         dynamic(move || {
             let raw = query.get().trim().to_lowercase();
@@ -422,6 +644,8 @@ fn render_item_picker(
             matches.sort_by_key(|(_, name)| name.to_lowercase());
             let total = matches.len();
             matches.truncate(ITEM_RESULT_LIMIT);
+            visible.set(matches.clone());
+            let highlighted = highlight.get().filter(|index| *index < matches.len());
             if raw.is_empty() {
                 return text(search_label.clone())
                     .text_xs()
@@ -437,6 +661,7 @@ fn render_item_picker(
             let list = view().flex_col().w_full().gap(px(1.0)).children(
                 matches.into_iter().enumerate().map(|(index, (id, name))| {
                     let label = format!("{name} 0x{id:08X}");
+                    let is_highlighted = highlighted == Some(index);
                     view()
                         .w_full()
                         .min_w(px(0.0))
@@ -447,31 +672,40 @@ fn render_item_picker(
                         .role(AccessibilityRole::Button)
                         .label(label)
                         .test_id(&format!("item-option-{index}"))
+                        // The highlight is what Return applies; expose it to assistive tech.
+                        .accessibility_state(move || AccessibilityState {
+                            selected: is_highlighted,
+                            ..AccessibilityState::default()
+                        })
                         .px(px(8.0))
                         .py(px(3.0))
                         .rounded_md()
-                        .bg(colors::BG_HEADER)
+                        .border(px(1.0))
+                        .border_color(if is_highlighted {
+                            colors::BORDER_DEFAULT
+                        } else {
+                            colors::TRANSPARENT
+                        })
+                        .bg(if is_highlighted {
+                            colors::BG_BTN_SECONDARY
+                        } else {
+                            colors::BG_HEADER
+                        })
                         .hover(|style| style.bg(colors::BG_BTN_GHOST_HOVER))
                         .active(|style| style.bg(colors::BG_BTN_SECONDARY_ACTIVE))
                         .on_press(move |_: &()| {
-                            let Some(record_id) = record_id else { return };
-                            let outcome = state.with(|s| match target.get() {
-                                Some(picked) if picked.replace => {
-                                    s.replace_unit_item(record_id, picked.slot, id)
-                                }
-                                _ => s.add_unit_item(record_id, id),
-                            });
-                            status_text.set(Some(match outcome {
-                                Ok(()) => (state.with(|s| s.t("units.inventory_updated")), false),
-                                Err(error) => {
-                                    tracing::warn!(%error, "failed to add carried item");
-                                    (state.with(|s| s.t("units.inventory_edit_failed")), true)
-                                }
-                            }));
-                            is_dirty.set(state.with(|s| s.is_dirty()));
-                            units_rev.update(|revision| *revision = revision.wrapping_add(1));
-                            target.set(None);
-                            query.set(String::new());
+                            apply_item_choice(
+                                state,
+                                status_text,
+                                is_dirty,
+                                units_rev,
+                                restore_focus,
+                                unit_idx,
+                                record_id,
+                                target,
+                                query,
+                                id,
+                            );
                         })
                         .child(
                             text(name)
@@ -521,6 +755,7 @@ fn render_item_picker(
         .w_full()
         .min_w(px(0.0))
         .gap(px(4.0))
+        .element_ref(&picker_ref)
         .child(search_input_box_auto_focus_fluid(
             state.with(|s| s.t("units.inventory_search")),
             query,

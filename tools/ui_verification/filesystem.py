@@ -144,10 +144,23 @@ def sqlite_row_counts(rule: FilesystemRule, root: Path) -> dict[str, int]:
 
 def filesystem_rule_baseline(
     rule: FilesystemRule, *, roots: dict[str, Path]
-) -> dict[str, int] | None:
-    if rule.kind != "sqlite_row_delta_min":
-        return None
-    return sqlite_row_counts(rule, roots[rule.root])
+) -> dict | None:
+    """Capture what this rule compares against, immediately before the scenario runs.
+
+    Both delta kinds need a per-scenario baseline. Using the run-initial fixture for file
+    deltas let an earlier scenario's write satisfy a later scenario's threshold, so a pass
+    could come from someone else's edit.
+    """
+    root = roots[rule.root]
+    if rule.kind == "sqlite_row_delta_min":
+        return sqlite_row_counts(rule, root)
+    if rule.kind in {"history_versions_min", "history_version_delta_min"}:
+        from .history_checks import history_baseline
+
+        return history_baseline(rule, roots=roots, cli_bin=roots.get("cli_bin"))
+    if rule.kind in {"changed_files_min_count", "unchanged_files_min_count"}:
+        return workspace_file_snapshot(root)
+    return None
 
 
 def observe_filesystem_rule(
@@ -155,14 +168,21 @@ def observe_filesystem_rule(
     *,
     roots: dict[str, Path],
     fixture_manifest: dict,
-    sqlite_baseline: dict[str, int] | None = None,
+    baseline: dict | None = None,
+    cli_bin=None,
 ) -> dict:
     root = roots[rule.root]
     if rule.kind in {"changed_files_min_count", "unchanged_files_min_count"}:
         current = workspace_file_snapshot(root)
+        # A scenario-local baseline is authoritative; the run-initial manifest is only a
+        # fallback for a plan that skipped the pre-scenario capture.
         initial = {
             row["path"]: row["sha256"] for row in fixture_manifest["files"]
         }
+        if baseline is not None:
+            initial = {
+                path: row["sha256"] for path, row in baseline.items()
+            }
         scoped = {
             path: digest
             for path, digest in initial.items()
@@ -231,7 +251,7 @@ def observe_filesystem_rule(
             for database in matches:
                 relative = database.relative_to(root).as_posix()
                 count = counts[relative]
-                before = (sqlite_baseline or {}).get(relative, 0)
+                before = (baseline or {}).get(relative, 0)
                 delta = max(0, count - before)
                 databases.append(
                     {
@@ -250,7 +270,15 @@ def observe_filesystem_rule(
                 passed = passed and observed >= (rule.min_count or 0)
             observation["databases"] = databases
             observation["required_minimum"] = rule.min_count
+        elif rule.kind in {"history_versions_min", "history_version_delta_min"}:
+            from .history_checks import observe_history_rule
+
+            observation = observe_history_rule(
+                rule,
+                roots={**roots, "cli_bin": cli_bin},
+                baseline=baseline,
+            )
         else:  # pragma: no cover - parser and this branch share one closed set.
             raise AssertionError(f"unhandled filesystem rule: {rule.kind}")
-    observation["passed"] = passed
+    observation["passed"] = observation.get("passed", passed)
     return observation

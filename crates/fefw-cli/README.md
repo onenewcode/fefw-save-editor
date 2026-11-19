@@ -55,13 +55,16 @@ fefw-editor locales
   roster. A catalog error can leave a partial report on standard output.
 - `verify` parses the block table and AST before checking the two outer container
   checksums. A load failure or a checksum mismatch exits `1`.
-- `repair-convoy <FILE>` calls `SaveFile::repair_convoy`, which searches `Transporter`
-  first and can fall back to other parsed nodes. It splices the rebuilt 1,329-slot body,
+- `repair-convoy <FILE>` calls `SaveFile::repair_convoy`, which locates the convoy node
+  only inside `Transporter` (preferring a unique full-layout node, then a unique damaged
+  candidate) and errors on a missing or ambiguous match. It splices the rebuilt 1,329-slot body,
   re-parses the AST and block table, and writes via `<FILE>.<pid>.<sequence>.tmp` and
-  rename. A report write error can return `1` after replacement. `verify` performs a
-  separate checksum check.
-- The one-time backup defaults to `<FILE>.bak`. An external `FEFW_BACKUP_DIR` uses flat
-  `<slot_name>.bak` names, so slots with the same filename share the backup path. If
+  rename. A report-write failure *after* replacement exits `1` with
+  `RepairReportAfterCommit`, stating that the target was saved and why printing failed, so
+  callers must not retry the write blindly. `verify` performs a separate checksum check.
+- The one-time backup defaults to `<FILE>.bak`. An external `FEFW_BACKUP_DIR` writes each
+  slot into a per-source-directory subdirectory (keyed by the normalized parent path) under
+  its original `<slot_name>.bak`, so slots with the same filename no longer collide. If
   directory creation fails, the backup path falls back to the slot's directory.
 
 ## Architecture

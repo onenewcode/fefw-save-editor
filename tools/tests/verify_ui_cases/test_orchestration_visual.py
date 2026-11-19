@@ -235,3 +235,59 @@ class OrchestrationVisualTests(OrchestrationBase):
                 "edge_variation",
             }.issubset(kinds)
         )
+
+    def test_uniform_frame_cannot_attest_contrast(self):
+        self.oracle = verify.load_oracle(self.root)
+        frame = self.root / "uniform.png"
+        Image.new("RGB", (1280, 840), "white").save(frame)
+        visual = self.oracle.audit_image(frame)
+        self.assertFalse(
+            visual["checks"]["wcag_contrast"],
+            "a flat frame must not report a contrast pass",
+        )
+        self.assertIn("cannot attest text contrast", " ".join(visual["findings"]))
+
+    def test_compact_window_size_is_not_rejected_as_nonstandard(self):
+        self.oracle = verify.load_oracle(self.root)
+        frame = self.root / "compact.png"
+        image = Image.new("RGB", (800, 600), "white")
+        draw = ImageDraw.Draw(image)
+        for x in range(0, 800, 40):
+            draw.line([(x, 0), (x, 600)], fill="black", width=2)
+        image.save(frame)
+        visual = self.oracle.audit_image(frame)
+        self.assertTrue(
+            visual["checks"]["geometry_aspect_ratio"],
+            "800x600 is a supported compact layout",
+        )
+
+    def test_detected_theme_is_compared_to_the_requested_theme(self):
+        self.oracle = verify.load_oracle(self.root)
+        frame = self.root / "theme.png"
+        Image.new("RGB", (1280, 840), "white").save(frame)
+
+        # A white frame reads as Light. Requested Light matches; requested Dark does not and
+        # is reported, so the brightness label is no longer asserted true unconditionally.
+        light = self.oracle.audit_image(frame, expected_theme="Light")
+        self.assertTrue(light["checks"]["theme_matches_request"])
+        self.assertTrue(light["diagnostics"]["theme_matches_request"])
+
+        dark = self.oracle.audit_image(frame, expected_theme="Dark")
+        self.assertFalse(dark["checks"]["theme_matches_request"])
+        self.assertFalse(dark["diagnostics"]["theme_matches_request"])
+        self.assertIn("requested Dark", " ".join(dark["findings"]))
+
+        # System / unspecified leaves the theme descriptive only.
+        auto = self.oracle.audit_image(frame)
+        self.assertNotIn("theme_matches_request", auto["checks"])
+
+    def test_pixel_provenance_is_recorded_apart_from_the_action(self):
+        report = self.run_report(
+            [{"id": "scene_one", "session": "loaded", "expect_text": ["Scene One"]}]
+        )
+        provenance = report["scenarios"][0]["pixel_provenance"]
+        window = report["scenarios"][0]["window"]
+        self.assertEqual(provenance["geometry"]["width"], window["width"])
+        self.assertEqual(provenance["geometry"]["height"], window["height"])
+        self.assertEqual(provenance["pixel_sha256"], report["scenarios"][0]["pixel_sha256"])
+        self.assertIn("Provenance only", provenance["note"])

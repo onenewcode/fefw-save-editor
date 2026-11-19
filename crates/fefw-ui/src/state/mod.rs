@@ -15,4 +15,4 @@ pub use navigation::{ActiveView, DocumentViewState, NavigationState, Tab};
 #[allow(unused_imports)]
 pub use operations::WorkspaceCoordinator;
 #[allow(unused_imports)]
-pub use workspace::{AppState, NO_UI_LOCALES_MESSAGE};
+pub use workspace::{AppState, NO_UI_LOCALES_MESSAGE, WorkspaceOperation, run_exclusive};
