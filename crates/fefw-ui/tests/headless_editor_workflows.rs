@@ -4034,3 +4034,26 @@ fn item_picker_supports_keyboard_selection_and_escape() -> Result<(), String> {
     headless.wait_for_gone("Search item name or id", Duration::from_secs(2))?;
     Ok(())
 }
+
+#[test]
+fn a_draft_on_an_inactive_file_still_blocks_leaving() -> Result<(), String> {
+    let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+    let mut headless = start_headless();
+    headless.wait_for("Unit Studio")?;
+    headless.wait_for_gone("Unsaved Changes", Duration::from_secs(2))?;
+
+    // Create an unsettled draft on Auto, then switch to another file so the draft is on a
+    // file that is no longer active. The leave decision must consider every draft, not the
+    // active file alone.
+    headless.clear("label:Level")?;
+    headless.type_text("label:Level", "42")?;
+    headless.press("label:Next File")?;
+    headless.wait_for("text:/Chapter_One/")?;
+    headless.wait_for("Unsaved Changes")?;
+
+    headless.press("role:button[Open Folder]")?;
+    headless.wait_for("Discard Unsaved Changes?")?;
+    headless.press("role:button[Cancel] >> nth=0")?;
+    headless.wait_for_gone("Discard Unsaved Changes?", Duration::from_secs(2))?;
+    Ok(())
+}
