@@ -344,6 +344,26 @@ impl Headless {
     }
 }
 
+/// How long an assertion that observes a reactive state waits for it to land.
+///
+/// A starved engine can apply the update behind an input after the input call returned, so
+/// reading the screen once raced it. Tests therefore poll for the expected state.
+const WAIT_FOR_STATE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Waits until the view the selector names reports the selected accessibility state.
+pub fn wait_selected(headless: &mut Headless, selector: &str, what: &str) -> Result<(), String> {
+    headless.wait_until(what, WAIT_FOR_STATE, |screen| {
+        screen.selected(selector) == Ok(true)
+    })
+}
+
+/// Waits until the view the selector names stops reporting the selected state.
+pub fn wait_deselected(headless: &mut Headless, selector: &str, what: &str) -> Result<(), String> {
+    headless.wait_until(what, WAIT_FOR_STATE, |screen| {
+        screen.selected(selector) == Ok(false)
+    })
+}
+
 /// Starts the production app root at a desktop default window size.
 pub fn start_headless() -> Headless {
     start_headless_at(1280.0, 840.0)

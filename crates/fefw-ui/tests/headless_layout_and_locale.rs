@@ -338,10 +338,11 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
         headless.press("role:radio[Points]").map_err(|error| {
             format!("pressing support Points order at {width}x{height}: {error}")
         })?;
-        assert!(
-            headless.screen().selected("role:radio[Points]")?,
-            "the support Points order pill must be pressable at {width}x{height}"
-        );
+        support::wait_selected(
+            &mut headless,
+            "role:radio[Points]",
+            &format!("the support Points order pill must be pressable at {width}x{height}"),
+        )?;
         headless.press("role:radio[Default]")?;
 
         // The flag order control lives on the search row (its own row below 1100pt); its pills
@@ -428,10 +429,11 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
         headless
             .press("role:radio[Value]")
             .map_err(|error| format!("pressing flag Value order at {width}x{height}: {error}"))?;
-        assert!(
-            headless.screen().selected("role:radio[Value]")?,
-            "the flag Value order pill must be pressable at {width}x{height}"
-        );
+        support::wait_selected(
+            &mut headless,
+            "role:radio[Value]",
+            &format!("the flag Value order pill must be pressable at {width}x{height}"),
+        )?;
         headless.press("role:radio[Hash]")?;
 
         // The warehouse order control shares the category row; its pills must stay inside the
@@ -490,15 +492,17 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
         headless
             .press("role:radio[Name]")
             .map_err(|error| format!("pressing Name order at {width}x{height}: {error}"))?;
-        assert!(
-            headless.screen().selected("role:radio[Name]")?,
-            "the Name order pill must be pressable at {width}x{height}"
-        );
+        support::wait_selected(
+            &mut headless,
+            "role:radio[Name]",
+            &format!("the Name order pill must be pressable at {width}x{height}"),
+        )?;
         headless.press("role:radio[Slot]")?;
-        assert!(
-            headless.screen().selected("role:radio[Slot]")?,
-            "the Slot order pill must be pressable at {width}x{height}"
-        );
+        support::wait_selected(
+            &mut headless,
+            "role:radio[Slot]",
+            &format!("the Slot order pill must be pressable at {width}x{height}"),
+        )?;
 
         headless.press("role:button[History]")?;
         headless.wait_for("Version History Catalog")?;

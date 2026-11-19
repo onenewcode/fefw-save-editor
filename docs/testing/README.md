@@ -33,8 +33,11 @@ Serial execution alone is not enough to make an assertion deterministic. The har
 `press_key`, `type_text`, `clear`, and `scroll` return once the input event is dispatched, while
 the state it causes can land in a later batch: a test that reads `screen()` straight afterwards
 races the engine and only passes when the runner happens to be fast enough. `support::Headless`
-therefore settles after each of those calls — the quiet wait `Headless::wait_for` performs — so
-assertions observe the state the input produced.
+therefore settles after each of those calls — the quiet wait `Headless::wait_for` performs.
+
+An assertion that observes a reactive state polls for it instead of reading the screen once:
+`support::wait_selected`, `support::wait_deselected`, and `Headless::wait_for_gone`. A starved
+engine can apply the update after the quiet window passed, and a single read would miss it.
 
 The GitHub workflow runs the same suite on Linux, macOS, and Windows with the same two
 conditions: `-- --test-threads=1`, and a per-run `FEFW_APP_DIR` under the runner's temporary
