@@ -12,34 +12,37 @@ Python stops at the fixture preparation requirement before the app launches.
 | Rust tests | Binary parsing, pointer/splice invariants, commands, mementos, aggregates, and headless UI workflows | Workspace unit and integration tests | Assertions over behaviors each test exercises |
 | Native navigation verification | Selected scene markers, checked commands, window identity, fresh captures, and image heuristics | `tools/verify_ui.py` on Linux/X11 or macOS with a prepared disposable fixture | Per-scene assertions and native command results. Unavailable or unattempted observations remain unverified. |
 
-For local workspace tests, set `FEFW_APP_DIR` to a fresh temporary directory for the duration of
-the suite. The app configuration test writes `config.json` in the resolved app directory. An unset
-`FEFW_APP_DIR` directs that write to the user's default configuration. Run the required repository
-checks on every change. The example uses POSIX shell syntax. In other terminals, set the equivalent
-environment variable to a temporary directory before running `cargo test --workspace`.
+Local workspace tests need no exported environment: every headless UI test starts its app on a
+temporary application directory it owns, so the suite never touches the user's configuration.
+`FEFW_APP_DIR` still overrides the directory for the production app. Run the required repository
+checks on every change.
 
 ```bash
 git diff --check
-FEFW_APP_DIR="$(mktemp -d)" cargo test --workspace -- --test-threads=1
+cargo test --workspace
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
 
-The headless UI integration tests each start a full NSH engine and share one process-wide
-environment lock; their engine threads accumulate across tests, so running them in parallel
-starves later waits and flakes. Run the suite single-threaded (`-- --test-threads=1`).
+The headless UI integration tests each start a full NSH engine and run in parallel. Each test
+builds its app directory under `IsolatedApp::new`; `start_headless` writes it to `FEFW_APP_DIR`
+under a lock, and the app resolves that variable once while its first frame mounts, keeping the
+directory for its lifetime. The lock therefore covers one engine start, not one test, and no two
+apps share configuration, history, or backups: `AppState` captures the directory in `new_in`, and
+`OpenJob::new` receives it from the state instead of resolving it again.
 
-Serial execution alone is not enough to make an assertion deterministic. The harness's `press`,
+Parallel execution alone is not enough to make an assertion deterministic. The harness's `press`,
 `press_key`, `type_text`, `clear`, and `scroll` return once the input event is dispatched, while
 the state it causes can land in a later batch: a test that reads `screen()` straight afterwards
 races the engine and only passes when the runner happens to be fast enough. An assertion that
 observes a reactive state therefore polls for it — `support::wait_selected`,
 `support::wait_deselected`, and `Headless::wait_for_gone` — instead of reading the screen once.
+The inline skill picker focuses its search field during the layout after it mounts and its key
+handlers ignore keys until then, so `support::open_skill_picker` waits for the field and settles
+the frame before a test types or presses arrow keys.
 
-The GitHub workflow runs the same suite on Linux, macOS, and Windows with the same two
-conditions: `-- --test-threads=1`, and a per-run `FEFW_APP_DIR` under the runner's temporary
-directory. Running it in parallel there reproduces the starvation described above as
-intermittent failures in unrelated tests, so the workflow never does.
+The GitHub workflow runs the same suite on Linux, macOS, and Windows in parallel
+(`cargo test --all-targets`), which is the configuration these fixtures are built for.
 
 ### Manual fixture for screen review
 
