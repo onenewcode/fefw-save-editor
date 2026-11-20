@@ -16,8 +16,9 @@ context. It consumes application state; it introduces no dependencies into `fefw
 
 ## Layout and navigation
 
-The first band identifies the directory and exposes Studio, Files and History, followed
-by Changes, Save All and Settings. Save All exposes its directory scope and the platform-specific Mod+S shortcut in a tooltip. The native window title already identifies the product.
+The first band keeps the product title visible, identifies the directory and exposes Studio,
+Files and History, followed by Changes, Save All and Settings. Save All exposes its directory
+scope and the platform-specific Mod+S shortcut in a tooltip.
 The second band identifies the current slot through a native Select, adjacent previous/next
 commands, and the five editor domains. The command bands and content share a 16pt inset. Groups wrap at narrower windows without changing
 the underlying state owner. An editor navigation action chooses a domain explicitly;
@@ -47,7 +48,7 @@ Failures preserve the pending work and report through the existing status strip.
 
 ## Folder transitions
 
-A dirty directory requires the existing discard confirmation before opening the chooser.
+A dirty directory requires the Change Save Folder confirmation before opening the chooser.
 Confirmation permits replacement; it does not immediately close the current session. Cancelling
 the chooser or selecting an invalid path retains the session and drafts. Empty directories are rejected before publishing a baseline. Only successful open
 installs the replacement session, clears its predecessor's drafts and resets per-file view state.
