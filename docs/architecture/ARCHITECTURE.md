@@ -13,6 +13,7 @@ Hexagonal architecture, mapped to the actual workspace source tree:
 | Domain | `crates/fefw-core/src/domain/` | [domain.md](domain.md) |
 | Infrastructure | `crates/fefw-core/src/infra/` | [infrastructure.md](infrastructure.md) |
 | Asset tool | `crates/fefw-extractor/src/` | [extractor.md](extractor.md) |
+| Build and release | `.github/` | [ci.md](ci.md) |
 | Save format | Save binary format | [save-format.md](save-format.md) |
 
 This is the top-level architecture document. It describes overall layering, workspace
@@ -121,6 +122,7 @@ flowchart TD
 ```text
 fefw-save-editor/
 ├── Cargo.toml                      # workspace + shared dependency versions
+├── .github/                        # reusable verification, release workflow, shared build setup
 ├── crates/
 │   ├── fefw-core/                  # engine + domain library (pure, no UI, no YAML)
 │   │   ├── src/
@@ -181,6 +183,7 @@ UUID dependency.
 - [Infrastructure layer](infrastructure.md) — binary container, AST, pointer relocation, atomic persistence
 - [Game catalog data](data.md) — language-free topology, on-demand catalogs, No-Fallback
 - [Asset extraction tool](extractor.md) — RomFS/MSBT asset extractor, zero-copy catalog generator, structured diagnostics
+- [CI and release](ci.md) — verification dependencies, pinned catalog artifacts, shared build setup, and complete release publication
 - [Presentation layer](presentation.md) — NSH shell, reactive state, views
 - [CLI adapter](cli.md) — `fefw-editor` commands and dependency boundary
 - [Save file format](save-format.md) — game save container, block tree, and domain field specifications

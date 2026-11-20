@@ -2,135 +2,169 @@ name: Release Multi-Platform Binaries
 
 on:
   push:
-    tags:
-      - 'v*.*.*'
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
 
-permissions:
-  contents: write
+defaults:
+  run:
+    shell: bash
 
 jobs:
+  verify:
+    name: Verify
+    uses: ./.github/workflows/verify.yml
+
   build-release:
-    name: Build Release on ${{ matrix.os }} (${{ matrix.target }})
+    name: Build ${{ matrix.target }}
+    needs: verify
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact_name: fefw-editor-windows-x64.zip
-            ui_binary: fefw-ui.exe
-            cli_binary: fefw-editor.exe
+            artifact-name: fefw-editor-windows-x64.zip
           - os: macos-latest
             target: aarch64-apple-darwin
-            artifact_name: fefw-editor-macos-arm64.tar.gz
-            ui_binary: fefw-ui
-            cli_binary: fefw-editor
-          - os: ubuntu-22.04
+            artifact-name: fefw-editor-macos-arm64.tar.gz
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            artifact_name: fefw-editor-linux-x86_64.tar.gz
-            ui_binary: fefw-ui
-            cli_binary: fefw-editor
-
+            artifact-name: fefw-editor-linux-x86_64.tar.gz
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
         with:
+          toolchain: ${{ needs.verify.outputs.toolchain }}
           targets: ${{ matrix.target }}
+          cache-group: release-${{ matrix.target }}
 
-      - name: Setup Rust Cache
-        uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
         with:
-          key: ${{ matrix.target }}-release
+          name: catalog-data
+          path: crates/fefw-assets
 
-      - name: Install Linux System Dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
-
-      - name: Fetch Game Catalog Data
-        shell: bash
+      - name: Build release binaries
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: sh tools/fetch_data.sh
+          BUILD_TARGET: ${{ matrix.target }}
+        run: cargo build --locked --release --target "$BUILD_TARGET" --bin fefw-ui --bin fefw-editor
 
-      - name: Build Release Binaries
+      - name: Package binaries, resources, and checksum
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+          ARTIFACT_NAME: ${{ matrix.artifact-name }}
+          COPYFILE_DISABLE: '1'
         run: |
-          cargo build --release --target ${{ matrix.target }} --bin fefw-ui --bin fefw-editor
+          suffix=''
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            suffix='.exe'
+          fi
+          mkdir -p dist/package
+          cp "target/$BUILD_TARGET/release/fefw-ui$suffix" dist/package/
+          cp "target/$BUILD_TARGET/release/fefw-editor$suffix" dist/package/
+          cp -R crates/fefw-assets/data dist/package/data
+          cp -R crates/fefw-ui/locales dist/package/locales
+          test -s dist/package/data/common/common.rkyv
 
-      - name: Package Artifact (Windows)
-        if: matrix.os == 'windows-latest'
-        shell: bash
-        run: |
-          mkdir dist
-          cp target/${{ matrix.target }}/release/${{ matrix.ui_binary }} dist/
-          cp target/${{ matrix.target }}/release/${{ matrix.cli_binary }} dist/
-          cp -R crates/fefw-assets/data dist/data
-          cp -R crates/fefw-ui/locales dist/locales
-          7z a ../${{ matrix.artifact_name }} dist/*
-
-      - name: Package Artifact (Unix)
-        if: matrix.os != 'windows-latest'
-        shell: bash
-        run: |
-          mkdir dist
-          cp target/${{ matrix.target }}/release/${{ matrix.ui_binary }} dist/
-          cp target/${{ matrix.target }}/release/${{ matrix.cli_binary }} dist/
-          cp -R crates/fefw-assets/data dist/data
-          cp -R crates/fefw-ui/locales dist/locales
-          tar -czvf ${{ matrix.artifact_name }} -C dist .
-
-      - name: Generate SHA256 Checksum
-        shell: bash
-        run: |
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            certutil -hashfile ${{ matrix.artifact_name }} SHA256 | findstr -v "hash" | findstr -v "CertUtil" > ${{ matrix.artifact_name }}.sha256
+          if [[ "$ARTIFACT_NAME" == *.zip ]]; then
+            (cd dist/package && 7z a -tzip "../$ARTIFACT_NAME" ./*)
+            7z t "dist/$ARTIFACT_NAME"
           else
-            shasum -a 256 ${{ matrix.artifact_name }} > ${{ matrix.artifact_name }}.sha256
+            tar -czf "dist/$ARTIFACT_NAME" -C dist/package .
+            tar -tzf "dist/$ARTIFACT_NAME" > /dev/null
           fi
 
-      - name: Upload Release Assets
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            ${{ matrix.artifact_name }}
-            ${{ matrix.artifact_name }}.sha256
-          generate_release_notes: true
+          cd dist
+          if command -v sha256sum > /dev/null; then
+            sha256sum "$ARTIFACT_NAME" > "$ARTIFACT_NAME.sha256"
+          else
+            shasum -a 256 "$ARTIFACT_NAME" > "$ARTIFACT_NAME.sha256"
+          fi
 
-  publish-catalog-data:
-    name: Publish Game Catalog Data Asset
-    runs-on: ubuntu-latest
+      - name: Upload packaged build
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            dist/${{ matrix.artifact-name }}
+            dist/${{ matrix.artifact-name }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    name: Publish complete release
+    needs: [verify, build-release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Setup Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Setup Rust Cache
-        uses: Swatinem/rust-cache@v2
+      - name: Collect all platform packages
+        uses: actions/download-artifact@v4
         with:
-          key: catalog-data-release
+          pattern: release-*
+          merge-multiple: true
+          path: dist
 
-      - name: Fetch Game Catalog Data
-        shell: bash
+      - name: Collect the catalog used by verification and builds
+        uses: actions/download-artifact@v4
+        with:
+          name: catalog-data
+          path: ${{ runner.temp }}/catalog
+
+      - name: Check release completeness and checksums
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: sh tools/fetch_data.sh
+          CATALOG_SHA256: ${{ needs.verify.outputs.catalog-sha256 }}
+        run: |
+          cp "$RUNNER_TEMP/catalog/fefw-assets-data.tar.zst" dist/
+          cp "$RUNNER_TEMP/catalog/fefw-assets-data.tar.zst.sha256" dist/
+          cd dist
+          expected=(
+            fefw-editor-windows-x64.zip
+            fefw-editor-windows-x64.zip.sha256
+            fefw-editor-macos-arm64.tar.gz
+            fefw-editor-macos-arm64.tar.gz.sha256
+            fefw-editor-linux-x86_64.tar.gz
+            fefw-editor-linux-x86_64.tar.gz.sha256
+            fefw-assets-data.tar.zst
+            fefw-assets-data.tar.zst.sha256
+          )
+          for asset in "${expected[@]}"; do
+            test -s "$asset"
+          done
+          shopt -s nullglob dotglob
+          assets=(*)
+          test "${#assets[@]}" -eq "${#expected[@]}"
+          sha256sum --check --strict ./*.sha256
+          printf '%s  %s\n' "$CATALOG_SHA256" fefw-assets-data.tar.zst | sha256sum --check --strict -
 
-      - name: Pack Catalog Data Archive
-        run: cargo run --quiet -p fefw-extractor -- data pack
-
-      - name: Upload Catalog Data Assets
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            crates/fefw-assets/fefw-assets-data.tar.zst
-            crates/fefw-assets/fefw-assets-data.tar.zst.sha256
+      - name: Upload all assets before making the release public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft > "$RUNNER_TEMP/release-is-draft"; then
+            if [[ "$(cat "$RUNNER_TEMP/release-is-draft")" != true ]]; then
+              echo "::error::Release $RELEASE_TAG is already public. Published assets are not replaced."
+              exit 1
+            fi
+          else
+            gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes --title "$RELEASE_TAG"
+          fi
+          assets=(dist/*)
+          gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          test "$(gh release view "$RELEASE_TAG" --json assets --jq '.assets | length')" -eq "${#assets[@]}"
+          gh release edit "$RELEASE_TAG" --draft=false

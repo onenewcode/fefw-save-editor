@@ -1,0 +1,44 @@
+name: Set up Rust builds
+description: Install the compiler, native dependencies, and a compatible dependency cache.
+
+inputs:
+  toolchain:
+    description: Exact Rust toolchain to install.
+    required: true
+  components:
+    description: Additional Rust components.
+    default: ''
+  targets:
+    description: Additional compilation targets.
+    default: ''
+  cache-group:
+    description: Compatible build group; compiler and platform also separate the cache.
+    required: true
+  linux-dependencies:
+    description: Whether this build needs the Linux desktop libraries.
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        toolchain: ${{ inputs.toolchain }}
+        components: ${{ inputs.components }}
+        targets: ${{ inputs.targets }}
+
+    - name: Install Linux desktop dependencies
+      if: runner.os == 'Linux' && inputs.linux-dependencies == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+
+    - name: Restore Rust dependency cache
+      uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-group }}
+        save-if: ${{ github.event_name != 'pull_request' }}
+        cache-on-failure: true

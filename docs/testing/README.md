@@ -41,8 +41,18 @@ The inline skill picker focuses its search field during the layout after it moun
 handlers ignore keys until then, so `support::open_skill_picker` waits for the field and settles
 the frame before a test types or presses arrow keys.
 
-The GitHub workflow runs the same suite on Linux, macOS, and Windows in parallel
-(`cargo test --all-targets`), which is the configuration these fixtures are built for.
+The reusable verification workflow first runs fast formatting, changed-line, workflow, and
+offline verification-tool checks. It then prepares and shares one pinned catalog artifact.
+After those jobs pass, Linux, macOS, and Windows run locked Clippy and
+`cargo test --locked --workspace --all-targets` in parallel. Linux also runs
+`cargo test --locked --workspace --doc`. A parallel Linux job runs locked workspace tests
+with the MSRV read from `Cargo.toml`. The final `CI` job requires every job to succeed;
+jobs skipped after an upstream failure cannot produce a passing result.
+
+The version-tag release workflow calls the same verification workflow before building
+binaries. Native packaging steps check archive integrity. The publisher requires all three
+platform packages, the original catalog archive, and their four SHA-256 sidecars, then
+checks every checksum and the pinned catalog digest before uploading assets.
 
 ### Manual fixture for screen review
 

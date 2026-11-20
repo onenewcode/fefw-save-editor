@@ -75,25 +75,30 @@ The generated catalog is distributed outside the Git tree as a GitHub Release as
 
 - `crates/fefw-assets/build.rs` checks for the `common/common.rkyv` file and at least one
   `<lang>/catalog.rkyv` file under the crate's `data/` directory or the build environment's
-  `FEFW_DATA_DIR`. The check covers file presence. If files are missing, any set value of
-  `FEFW_DATA_BOOTSTRAP` allows the build with a warning. Otherwise the build fails with
+  `FEFW_DATA_DIR`. The check covers file presence. If files are missing, the exact value
+  `FEFW_DATA_BOOTSTRAP=1` allows the build with a warning. Otherwise the build fails with
   fetch instructions. The runtime locator reads `FEFW_DATA_DIR` from its own environment.
 - `fefw-extractor data pack` writes the catalog archive and its `.sha256`. The archive contains
   `manifest.json` followed by the `data/` tree. The manifest records the archive layout
   version, generator, sorted languages, and the SHA-256 and byte length of each file.
   `common_format_version` comes from the build's `COMMON_CATALOG_FORMAT_VERSION` constant.
+  Packing checks that the common archive and each listed language load through the runtime
+  resolver before publishing the archive and checksum pair.
 - `fefw-extractor data verify --archive` checks paths, file lengths, and SHA-256 digests against
   the manifest inside the archive. `data verify` on an installed directory scans the current
   files to build a manifest and checks the directory against that scan.
 - `fefw-extractor data fetch` resolves a release by explicit `--tag`, then
   `FEFW_DATA_RELEASE_TAG`, then the latest release or the first match on the first release-list
-  page. Authenticated asset downloads use the GitHub API asset endpoint. Anonymous downloads
-  use the release asset's browser URL. The command checks the detached checksum if supplied
+  page. Only an explicit 404 or a successful latest-release response without the asset triggers
+  that fallback. Authenticated downloads use the API asset endpoint; anonymous downloads use
+  the browser URL. The command checks the detached checksum if supplied
   and logs a warning when it is absent. It verifies the prepared sibling staging directory
-  against the archive manifest before replacing the live directory. When a live directory
+  against the archive manifest and validates runtime loading before replacing the live directory. When a live directory
   exists, `fetch` renames it aside, then moves staging into place. The target path is absent
   between the two renames. An interruption can leave the old installation at the retired
   path, and a failed second rename triggers a best-effort restore.
+  Install and pack recover an interrupted install's retired directory and clear stale staging
+  directories before preparing another operation.
 - `fefw-extractor data upload --tag <tag>` creates the release when needed and publishes the
   archive and checksum, replacing an existing asset of the same name.
 - The language-free topology archive (`data/common/common.rkyv`) is published inside the same
@@ -101,5 +106,7 @@ The generated catalog is distributed outside the Git tree as a GitHub Release as
   language directories. `data fetch` installs both the localized and common archives.
 
 `tools/fetch_data.sh` runs `FEFW_DATA_BOOTSTRAP=1 cargo run --quiet -p fefw-extractor -- data fetch`
-for a fresh checkout and for CI. The flag allows building the extractor, which depends on
-`fefw-assets`, before the first download.
+for a fresh local checkout. The flag allows building the extractor, which depends on
+`fefw-assets`, before the first download. CI instead pins a release tag and SHA-256 in
+`.github/ci.json`, downloads and verifies that archive once, and shares the extracted data
+through one workflow artifact. Application releases attach that same original archive.

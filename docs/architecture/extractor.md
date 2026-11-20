@@ -90,24 +90,26 @@ the input is missing, unreadable, or yields an empty table.
 
 - `pack` requires `common/common.rkyv` and at least one language archive by file name. It
   hashes the visible regular files and writes `fefw-assets-data.tar.zst` (`manifest.json`
-  plus the `data/` tree in a Zstandard-compressed tar) before writing its detached `.sha256`.
+  plus the `data/` tree in a Zstandard-compressed tar) and its detached `.sha256`. Before
+  publishing the pair, it checks the common layout version and loads the common archive and
+  each language through the runtime resolver.
 - `verify --archive` checks entry paths and compares file lengths and digests with the
   embedded manifest. For an installed directory, `verify` builds a manifest from the
   current files and checks a second read against that scan.
 - `fetch` uses `--tag` or `FEFW_DATA_RELEASE_TAG` when supplied. Otherwise it checks the latest
-  release and queries the first 30 list results only when that request succeeds without the
-  asset. Authenticated downloads use the GitHub API asset endpoint. Anonymous downloads use
+  release and queries the first 30 list results when that request returns an explicit 404 or
+  succeeds without the asset. Authenticated downloads use the GitHub API asset endpoint. Anonymous downloads use
   the asset's browser URL. `fetch` checks the detached checksum when present. On its absence,
   it warns and proceeds with manifest verification. The installer verifies files in a sibling
-  staging directory, renames any existing install to a retired path, then renames staging into
+  staging directory and validates runtime loading, renames any existing install to a retired path, then renames staging into
   place. If the last rename fails, it attempts to restore the retired directory. `pack` and
   `install_archive` first call `recover_interrupted_install`, which restores a `.retired-*`
   copy when a hard kill left the data directory missing and clears stale `.staging-*`/
   `.retired-*` siblings, so install and packaging are reentrant.
-- `upload` creates the release when needed. It publishes the archive and checksum in order,
-  using each local file's basename as the release asset name and deleting any existing asset
-  of that name before replacing it. The application release workflow runs `data pack` and
-  uploads both files through its release action.
+- `upload` validates the archive, checksum, and canonical asset names before changing a release.
+  It creates the release when needed and replaces the archive before the checksum. Application
+  releases attach the original catalog archive and checksum pinned by their build configuration
+  after all platform builds pass; they do not repack the catalog.
 
 HTTP is delegated to the system `curl` binary and credentials come from `GITHUB_TOKEN`,
 `GH_TOKEN`, or `gh auth token`, so the tool adds no TLS or HTTP crate to the workspace.

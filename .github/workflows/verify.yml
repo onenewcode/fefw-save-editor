@@ -1,0 +1,227 @@
+name: Verify Workspace
+
+on:
+  workflow_call:
+    outputs:
+      toolchain:
+        description: The pinned compiler used by verification and release builds.
+        value: ${{ jobs.checks.outputs.toolchain }}
+      catalog-sha256:
+        description: The verified catalog digest used by every build in this run.
+        value: ${{ jobs.checks.outputs.catalog-sha256 }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    name: Fast checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      toolchain: ${{ steps.config.outputs.toolchain }}
+      msrv: ${{ steps.config.outputs.msrv }}
+      catalog-repository: ${{ steps.config.outputs.catalog-repository }}
+      catalog-tag: ${{ steps.config.outputs.catalog-tag }}
+      catalog-sha256: ${{ steps.config.outputs.catalog-sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: tools/.python-version
+
+      - name: Read build configuration
+        id: config
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import tomllib
+          from pathlib import Path
+
+          config = json.loads(Path('.github/ci.json').read_text())
+          workspace = tomllib.loads(Path('Cargo.toml').read_text())
+          values = {
+              'toolchain': config['toolchain'],
+              'msrv': workspace['workspace']['package']['rust-version'],
+              **{f'catalog-{key}': value for key, value in config['catalog'].items()},
+          }
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              for key, value in values.items():
+                  if not isinstance(value, str) or not value or '\n' in value or '\r' in value:
+                      raise ValueError(f'invalid build configuration: {key}')
+                  output.write(f'{key}={value}\n')
+          PY
+
+      - name: Check changed lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            git diff --check "$BASE_SHA" HEAD
+          else
+            git show --format= --check HEAD
+          fi
+
+      - name: Install rustfmt
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.config.outputs.toolchain }}
+          components: rustfmt
+
+      - name: Check Rust formatting
+        run: cargo fmt --all --check
+
+      - name: Check workflow definitions
+        uses: docker://rhysd/actionlint:1.7.7
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: tools/uv.lock
+
+      - name: Test verification tools
+        run: uv run --project tools --frozen python -m unittest discover -s tools/tests -p 'test_verify_ui.py'
+
+  catalog:
+    name: Prepare verified catalog
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ needs.checks.outputs.toolchain }}
+          cache-group: catalog
+          linux-dependencies: 'false'
+
+      - name: Restore pinned catalog
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/catalog
+          key: catalog-v1-${{ needs.checks.outputs.catalog-sha256 }}
+
+      - name: Download pinned catalog
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CATALOG_REPOSITORY: ${{ needs.checks.outputs.catalog-repository }}
+          CATALOG_TAG: ${{ needs.checks.outputs.catalog-tag }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/catalog"
+          gh release download "$CATALOG_TAG" --repo "$CATALOG_REPOSITORY" \
+            --pattern fefw-assets-data.tar.zst \
+            --pattern fefw-assets-data.tar.zst.sha256 \
+            --dir "$RUNNER_TEMP/catalog"
+
+      - name: Verify pinned digest and unpack catalog
+        working-directory: ${{ runner.temp }}/catalog
+        env:
+          CATALOG_SHA256: ${{ needs.checks.outputs.catalog-sha256 }}
+        run: |
+          printf '%s  %s\n' "$CATALOG_SHA256" fefw-assets-data.tar.zst | sha256sum --check --strict -
+          sha256sum --check --strict fefw-assets-data.tar.zst.sha256
+          tar --zstd -xf fefw-assets-data.tar.zst
+
+      - name: Verify catalog manifest with the extractor
+        env:
+          FEFW_DATA_DIR: ${{ runner.temp }}/catalog/data
+        run: |
+          cargo run --locked --quiet -p fefw-extractor -- data verify \
+            --archive "$RUNNER_TEMP/catalog/fefw-assets-data.tar.zst"
+
+      - name: Share the verified catalog with all downstream jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: catalog-data
+          path: ${{ runner.temp }}/catalog/
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    name: Test on ${{ matrix.os }}
+    needs: [checks, catalog]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ needs.checks.outputs.toolchain }}
+          components: clippy
+          cache-group: test
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: catalog-data
+          path: crates/fefw-assets
+
+      - name: Check Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Run all target tests
+        run: cargo test --locked --workspace --all-targets
+
+      - name: Run documentation tests
+        if: runner.os == 'Linux'
+        run: cargo test --locked --workspace --doc
+
+  msrv:
+    name: Minimum Supported Rust Version
+    needs: [checks, catalog]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ needs.checks.outputs.msrv }}
+          cache-group: msrv
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: catalog-data
+          path: crates/fefw-assets
+
+      - name: Test with the declared MSRV
+        run: cargo test --locked --workspace
+
+  result:
+    name: CI
+    if: always()
+    needs: [checks, catalog, test, msrv]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every verification job to succeed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          results = json.loads(os.environ['RESULTS'])
+          failed = {name: job['result'] for name, job in results.items() if job['result'] != 'success'}
+          if failed:
+              raise SystemExit(f'Verification did not pass: {failed}')
+          print('All verification jobs passed.')
+          PY
