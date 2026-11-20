@@ -78,7 +78,6 @@ This repository supports semantic code analysis and Agent Skills for AI-assisted
 
 ## Documentation
 
-- [Design system](DESIGN.md) — theme tokens, styled components, interaction states, and motion inventory
 - [Architecture](docs/architecture/ARCHITECTURE.md) — layering, source-tree map, dependency boundaries
 - [Save format](docs/architecture/save-format.md) — binary container layout, hashing, and domain schemas
 - [CLI adapter](docs/architecture/cli.md) — `fefw-editor` commands and dependency boundary
