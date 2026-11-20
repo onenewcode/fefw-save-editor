@@ -48,10 +48,10 @@ tar and Zstandard. It reads `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token
 the archive manifest and checks the detached SHA-256 when the release provides one. Rust builds
 require the common archive and a language archive.
 
-CI pins the compiler, catalog tag, and catalog SHA-256 in `ci.yml`. Each platform verifies
-the cached or downloaded archive before extraction without compiling the extractor first.
-Release jobs retain that data after verification and attach the original archive with a
-generated SHA-256 sidecar.
+CI pins the catalog tag and SHA-256 in `ci.yml`; every job uses the current stable compiler.
+Each platform verifies the cached or downloaded archive before extraction without compiling
+the extractor first. Release jobs retain that data after verification and attach the original
+archive with a generated SHA-256 sidecar.
 
 ## Native navigation verification
 

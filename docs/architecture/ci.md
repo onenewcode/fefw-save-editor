@@ -24,7 +24,8 @@ verification-tool regressions. Failure prevents the platform matrix from startin
 
 Each platform prepares its environment once, checks Clippy, and runs locked workspace tests
 for all targets. Linux also runs documentation tests. The matrix does not cancel other
-platforms when one fails. Rust 1.100.0 and the catalog tag and digest are set in `ci.yml`.
+platforms when one fails. The catalog tag and digest are set in `ci.yml`; verification and
+release builds use the current stable compiler.
 
 CI runs for the same branch or pull request supersede older runs. The release entry point
 queues repeated runs of one tag instead of cancelling an in-progress publication.
@@ -42,8 +43,7 @@ archive and a SHA-256 sidecar with its release artifact.
 
 Platform, architecture, compiler, and dependency fingerprints separate Rust caches. Normal CI
 and releases use the same cache group. Pull requests restore Rust caches without saving them;
-other runs can save dependency caches after a test failure. The workflow toolchain selector
-uses a project-specific variable outside the compiler-environment prefixes hashed by the cache.
+other runs can save dependency caches after a test failure.
 
 ## Release boundary
 
