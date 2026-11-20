@@ -48,7 +48,7 @@ fn skill_edit_enters_pending_changes_and_can_be_discarded() -> Result<(), String
     let mut headless = start_headless();
     headless.wait_for("Combat arts & skills")?;
     headless.press("role:button[Edit] >> nth=0")?;
-    headless.wait_for("Search skill name or id")?;
+    support::open_skill_picker(&mut headless)?;
     headless.type_text("label:Search skill name or id", "Battle")?;
     headless.wait_for("role:button >> text:/Battle Blow/ >> nth=0")?;
     headless.press("role:button >> text:/Battle Blow/ >> nth=0")?;

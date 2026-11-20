@@ -414,6 +414,7 @@ fn convoy_quantity_drafts_survive_navigation_and_presets() -> Result<(), String>
         "the convoy draft must be locatable in Changes: {pending}"
     );
     headless.press("role:button[Studio]")?;
+    headless.wait_for("Unit Studio")?;
     headless.press("role:button[Convoy Storage]")?;
     headless.wait_for(input)?;
 
@@ -426,6 +427,7 @@ fn convoy_quantity_drafts_survive_navigation_and_presets() -> Result<(), String>
     );
 
     headless.press("role:button[Studio]")?;
+    headless.wait_for("Unit Studio")?;
     headless.press("role:button[Convoy Storage]")?;
     headless.wait_for(input)?;
     assert_eq!(
@@ -580,6 +582,7 @@ fn economy_max_all_resets_mounted_currency_drafts() -> Result<(), String> {
     headless.press("role:button[/Save File/]")?;
     headless.wait_for("text:/Saved version #/")?;
     headless.press("role:button[Studio]")?;
+    headless.wait_for("Unit Studio")?;
     headless.press("role:button[Treasury & Rules]")?;
     headless.wait_for("Treasury & Game Currencies")?;
     headless.clear("label:Gold Treasury")?;
@@ -992,6 +995,7 @@ fn support_point_drafts_survive_navigation_and_presets() -> Result<(), String> {
         "the preset must clear the support draft: {after_preset}"
     );
     headless.press("role:button[Studio]")?;
+    headless.wait_for("Unit Studio")?;
     headless.press("role:button[Support Matrix]")?;
     headless.wait_for(input)?;
     assert_eq!(
@@ -1006,6 +1010,7 @@ fn support_point_drafts_survive_navigation_and_presets() -> Result<(), String> {
     );
 
     headless.press("role:button[Studio]")?;
+    headless.wait_for("Unit Studio")?;
     headless.press("role:button[Support Matrix]")?;
     headless.wait_for(input)?;
     assert_eq!(
@@ -1051,6 +1056,7 @@ fn support_numeric_draft_commits_on_enter_only_not_tab() -> Result<(), String> {
         "Tab must leave the value as a draft, not a pending domain change"
     );
     headless.press("role:button[Studio]")?;
+    headless.wait_for("Unit Studio")?;
     headless.press("role:button[Support Matrix]")?;
     headless.wait_for(input)?;
     headless.submit(input)?;
@@ -1121,7 +1127,7 @@ fn learned_skill_lists_add_and_remove_entries() -> Result<(), String> {
     headless.wait_for("Combat arts & skills")?;
     headless.wait_for("Learned combat arts")?;
     headless.press("role:button[Add…] >> nth=0")?;
-    headless.wait_for("Search skill name or id")?;
+    support::open_skill_picker(&mut headless)?;
     headless.type_text("label:Search skill name or id", "Battle Blow")?;
     headless.wait_for("role:button >> text:/Battle Blow/ >> nth=0")?;
     headless.press("role:button >> text:/Battle Blow/ >> nth=0")?;
@@ -1143,7 +1149,7 @@ fn skill_entry_edit_replaces_one_stored_id_and_persists() -> Result<(), String> 
     // The fixture's first unit carries one equipped art and three equipped skills.
     headless.wait_for("Equipped arts")?;
     headless.press("role:button[Edit] >> nth=0")?;
-    headless.wait_for("Search skill name or id")?;
+    support::open_skill_picker(&mut headless)?;
     // A blank picker lists named skills only; raw "Skill 0x…" placeholder rows are hidden.
     assert!(
         !headless
@@ -1238,7 +1244,7 @@ fn skill_picker_highlight_is_exposed_as_selected() -> Result<(), String> {
     let mut headless = support::start_headless_desktop();
     headless.wait_for("Combat arts & skills")?;
     headless.press("role:button[Edit] >> nth=0")?;
-    headless.wait_for("Search skill name or id")?;
+    support::open_skill_picker(&mut headless)?;
     headless.type_text("label:Search skill name or id", "Battle")?;
     headless.wait_for("id:skill-option-0")?;
     headless.wait_for("id:skill-option-1")?;
@@ -1277,7 +1283,7 @@ fn skill_picker_result_rows_are_not_tab_stops() -> Result<(), String> {
     headless.wait_for("Combat arts & skills")?;
 
     headless.press("role:button[Edit] >> nth=0")?;
-    headless.wait_for("Search skill name or id")?;
+    support::open_skill_picker(&mut headless)?;
     headless.type_text("label:Search skill name or id", "Battle")?;
     headless.wait_for("role:button >> text:/Battle Blow/ >> nth=0")?;
 
@@ -1309,7 +1315,7 @@ fn skill_picker_supports_keyboard_selection_and_escape() -> Result<(), String> {
 
     headless.wait_for("Combat arts & skills")?;
     headless.press("role:button[Edit] >> nth=0")?;
-    headless.wait_for("Search skill name or id")?;
+    support::open_skill_picker(&mut headless)?;
     // The search field autofocuses; the keyboard path is live before any click.
 
     // Return does nothing until the user has explicitly moved the highlight.
@@ -1354,7 +1360,7 @@ fn skill_picker_supports_keyboard_selection_and_escape() -> Result<(), String> {
 
     // Escape closes the picker while focus is inside it.
     headless.press("role:button[Edit] >> nth=0")?;
-    headless.wait_for("Search skill name or id")?;
+    support::open_skill_picker(&mut headless)?;
     headless.type_text("label:Search skill name or id", "Battle")?;
     headless.press_key("escape")?;
     headless.wait_for_gone("label:Search skill name or id", Duration::from_secs(10))?;
@@ -1366,7 +1372,7 @@ fn skill_picker_supports_keyboard_selection_and_escape() -> Result<(), String> {
         "picker key bindings must not leak after Escape"
     );
     headless.press("role:button[Edit] >> nth=0")?;
-    headless.wait_for("Search skill name or id")?;
+    support::open_skill_picker(&mut headless)?;
     assert_eq!(
         headless
             .screen()
@@ -1384,7 +1390,7 @@ fn skill_picker_returns_focus_to_its_change_button() -> Result<(), String> {
 
     headless.wait_for("Combat arts & skills")?;
     headless.press("role:button[Edit] >> nth=0")?;
-    headless.wait_for("Search skill name or id")?;
+    support::open_skill_picker(&mut headless)?;
     // The blank picker prompts for a query instead of dumping the catalog.
     headless.type_text("label:Search skill name or id", "Absolute")?;
     headless.wait_for("role:button >> text:/Absolute Defense/ >> nth=0")?;
@@ -1396,7 +1402,7 @@ fn skill_picker_returns_focus_to_its_change_button() -> Result<(), String> {
     // Reopening the same picker shows the applied Absolute Defense as the current entry (the
     // checkmark only shows on the edited entry).
     headless.press("role:button[Edit] >> nth=0")?;
-    headless.wait_for("Search skill name or id")?;
+    support::open_skill_picker(&mut headless)?;
     headless.type_text("label:Search skill name or id", "Absolute")?;
     headless.wait_for("text:/✓ Absolute Defense/")?;
 
@@ -1404,7 +1410,7 @@ fn skill_picker_returns_focus_to_its_change_button() -> Result<(), String> {
     headless.press("role:button[Cancel] >> nth=0")?;
     headless.wait_for_gone("Search skill name or id", Duration::from_secs(3))?;
     headless.press("role:button[Edit] >> nth=0")?;
-    headless.wait_for("Search skill name or id")?;
+    support::open_skill_picker(&mut headless)?;
     headless.type_text("label:Search skill name or id", "Absolute")?;
     headless.wait_for("text:/✓ Absolute Defense/")?;
 
@@ -1412,7 +1418,7 @@ fn skill_picker_returns_focus_to_its_change_button() -> Result<(), String> {
     headless.press_key("escape")?;
     headless.wait_for_gone("Search skill name or id", Duration::from_secs(3))?;
     headless.press("role:button[Edit] >> nth=0")?;
-    headless.wait_for("Search skill name or id")?;
+    support::open_skill_picker(&mut headless)?;
     headless.type_text("label:Search skill name or id", "Absolute")?;
     headless.wait_for("text:/✓ Absolute Defense/")?;
     Ok(())
@@ -1425,7 +1431,7 @@ fn skill_picker_autofocuses_its_search_field() -> Result<(), String> {
 
     headless.wait_for("Combat arts & skills")?;
     headless.press("role:button[Edit] >> nth=0")?;
-    headless.wait_for("Search skill name or id")?;
+    support::open_skill_picker(&mut headless)?;
 
     // No click: the picker's search field takes focus when it opens, so Down moves the
     // highlight and Return applies it.
@@ -1444,7 +1450,7 @@ fn skill_picker_keys_do_not_hijack_other_fields() -> Result<(), String> {
 
     headless.wait_for("Combat arts & skills")?;
     headless.press("role:button[Edit] >> nth=0")?;
-    headless.wait_for("Search skill name or id")?;
+    support::open_skill_picker(&mut headless)?;
 
     // Leaving the picker open must not intercept Return meant for another field.
     headless.clear("label:Level")?;
@@ -1457,7 +1463,7 @@ fn skill_picker_keys_do_not_hijack_other_fields() -> Result<(), String> {
         !headless.screen().matches("text:/Skill entry updated/")?,
         "Return in the Level field must not apply a skill"
     );
-    headless.wait_for("Search skill name or id")?;
+    support::open_skill_picker(&mut headless)?;
     Ok(())
 }
 
@@ -1610,19 +1616,20 @@ fn unit_numeric_drafts_survive_record_switches() -> Result<(), String> {
     headless.press("role:button[Studio]")?;
     headless.wait_for("label:Level")?;
 
-    // The drafts belong to record #01; the sibling record keeps its committed values.
+    // The drafts belong to record #01; the sibling record keeps its committed values. The
+    // roster selection and the inspector land on later frames, so poll them.
     headless.press("role:button >> text:/^#02$/")?;
-    assert_ne!(
-        headless.screen().input_text("label:Level")?,
-        Some("150"),
-        "a draft must not leak into another record"
-    );
+    headless.wait_until(
+        "a draft must not leak into another record",
+        Duration::from_secs(10),
+        |screen| matches!(screen.input_text("label:Level"), Ok(Some(level)) if level != "150"),
+    )?;
     headless.press("role:button >> text:/^#01$/")?;
-    assert_eq!(
-        headless.screen().input_text("label:Level")?,
-        Some("150"),
-        "an invalid Level draft must survive the record switch"
-    );
+    headless.wait_until(
+        "an invalid Level draft must survive the record switch",
+        Duration::from_secs(10),
+        |screen| matches!(screen.input_text("label:Level"), Ok(Some("150"))),
+    )?;
     assert_eq!(
         headless.screen().input_text("label:Strength")?,
         Some("99"),
@@ -1639,12 +1646,17 @@ fn unit_numeric_drafts_survive_record_switches() -> Result<(), String> {
     headless.submit("label:Level")?;
     headless.wait_for("text:/The change was applied/")?;
     headless.press("role:button >> text:/^#02$/")?;
+    headless.wait_until(
+        "the sibling record shows its own committed Level before switching back",
+        Duration::from_secs(10),
+        |screen| matches!(screen.input_text("label:Level"), Ok(Some(level)) if level != "150"),
+    )?;
     headless.press("role:button >> text:/^#01$/")?;
-    assert_eq!(
-        headless.screen().input_text("label:Level")?,
-        Some("42"),
-        "a committed value must replace its draft after switching back"
-    );
+    headless.wait_until(
+        "a committed value must replace its draft after switching back",
+        Duration::from_secs(10),
+        |screen| matches!(screen.input_text("label:Level"), Ok(Some("42"))),
+    )?;
 
     // Leave the stat draft clean for the rest of the shared fixture state.
     headless.clear("label:Strength")?;
@@ -1896,27 +1908,18 @@ fn opening_another_folder_clears_roster_and_convoy_table_state() -> Result<(), S
     headless.type_text("label:Folder path", &second.display().to_string())?;
     headless.press("role:dialog[Open Save Folder] >> role:button[Open Folder]")?;
     headless.wait_for("text:/saves-second/")?;
-    // The roster query reset lands on the next frame; poll briefly so the assertion waits for
-    // the required state instead of racing a busy machine's frame scheduling.
-    let mut roster_query = headless
-        .screen()
-        .input_text("label:Search character name")?
-        .map(str::to_owned);
-    for _ in 0..50 {
-        if roster_query.as_deref() == Some("") {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        roster_query = headless
-            .screen()
-            .input_text("label:Search character name")?
-            .map(str::to_owned);
-    }
-    assert_eq!(
-        roster_query.as_deref(),
-        Some(""),
-        "a new folder must not inherit the previous folder's roster query"
-    );
+    // The roster query reset lands on a later frame, so poll the state instead of sleeping:
+    // only pumping the engine can apply it.
+    headless.wait_until(
+        "a new folder must not inherit the previous folder's roster query",
+        Duration::from_secs(10),
+        |screen| {
+            matches!(
+                screen.input_text("label:Search character name"),
+                Ok(Some(""))
+            )
+        },
+    )?;
     assert!(
         !headless
             .screen()
