@@ -74,6 +74,7 @@ schedule. Linux uses the Ubuntu container. Windows x64 and macOS ARM64 run direc
 organization-owned nodes selected by `runner.namespace: group` and administrator-defined
 tags. Compiler host triples are checked instead of inferred from labels. Missing native
 nodes cannot produce successful three-platform verification.
+The Linux image follows the versioned uv installer's HTTPS redirect before executing it.
 
 Linux performs formatting, workflow lint, committed/local whitespace checks, UI-tool regressions,
 and CI/synchronization regressions. All platforms install the shared compiler, verify the

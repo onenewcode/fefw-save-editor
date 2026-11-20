@@ -11,5 +11,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN curl --fail --silent --show-error https://sh.rustup.rs -o /tmp/rustup.sh \
     && sh /tmp/rustup.sh -y --profile minimal --default-toolchain none \
     && rm /tmp/rustup.sh
-RUN curl --fail --silent --show-error https://astral.sh/uv/0.9.5/install.sh -o /tmp/uv.sh \
+RUN curl --fail --location --silent --show-error https://astral.sh/uv/0.9.5/install.sh -o /tmp/uv.sh \
     && sh /tmp/uv.sh && rm /tmp/uv.sh
