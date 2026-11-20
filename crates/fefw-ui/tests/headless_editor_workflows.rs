@@ -9,10 +9,10 @@ use support::{IsolatedApp, WorkspaceMode, start_headless};
 
 /// The vertical bounds of the row with `test_id` and of its nearest scrolling ancestor.
 fn bounds_by_test_id(
-    headless: &nsh_testing::Headless,
+    screen: &nsh_testing::Screen,
     test_id: &str,
 ) -> Result<(f32, f32, f32, f32), String> {
-    let nodes = headless.screen().layout_nodes();
+    let nodes = screen.layout_nodes();
     let row = nodes
         .iter()
         .find(|node| node.test_id.as_deref() == Some(test_id))
@@ -33,6 +33,21 @@ fn bounds_by_test_id(
     let bottom = top + scroll.bounds.size.height.0;
     let row_top = row.bounds.origin.y.0;
     Ok((row_top, row_top + row.bounds.size.height.0, top, bottom))
+}
+
+fn wait_for_roster_row_in_view(
+    headless: &mut nsh_testing::Headless,
+    test_id: &str,
+) -> Result<(), String> {
+    headless.wait_until(
+        &format!("{test_id} to be revealed inside the roster viewport"),
+        Duration::from_secs(10),
+        |screen| {
+            bounds_by_test_id(screen, test_id).is_ok_and(|(top, bottom, view_top, view_bottom)| {
+                top >= view_top - 0.5 && bottom <= view_bottom + 0.5
+            })
+        },
+    )
 }
 
 /// The row's vertical bounds and the vertical bounds of its nearest scrolling ancestor.
@@ -176,6 +191,7 @@ fn convoy_search_filter_pagination_quantity_repair_and_clear_are_operational() -
     )?;
     headless.wait_for("No convoy slots match the current filter or search.")?;
     headless.press("role:radio[All] >> nth=0")?;
+    headless.wait_for("label:Quantity (1–99) 1")?;
 
     headless.clear("label:Quantity (1–99) 1")?;
     headless.type_text("label:Quantity (1–99) 1", "42")?;
@@ -582,7 +598,7 @@ fn economy_max_all_resets_mounted_currency_drafts() -> Result<(), String> {
     headless.press("role:button[/Save File/]")?;
     headless.wait_for("text:/Saved version #/")?;
     headless.press("role:button[Studio]")?;
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.press("role:button[Treasury & Rules]")?;
     headless.wait_for("Treasury & Game Currencies")?;
     headless.clear("label:Gold Treasury")?;
@@ -920,7 +936,7 @@ fn support_point_drafts_survive_navigation_and_presets() -> Result<(), String> {
 
     // Leaving the tab and returning must restore the uncommitted text.
     headless.press("role:button[Studio]")?;
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.press("role:button[Support Matrix]")?;
     headless.wait_for(input)?;
     assert_eq!(
@@ -940,7 +956,7 @@ fn support_point_drafts_survive_navigation_and_presets() -> Result<(), String> {
         "the support draft must be locatable in Changes: {pending}"
     );
     headless.press("role:button[Studio]")?;
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.press("role:button[Support Matrix]")?;
     headless.wait_for(input)?;
 
@@ -995,7 +1011,7 @@ fn support_point_drafts_survive_navigation_and_presets() -> Result<(), String> {
         "the preset must clear the support draft: {after_preset}"
     );
     headless.press("role:button[Studio]")?;
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.press("role:button[Support Matrix]")?;
     headless.wait_for(input)?;
     assert_eq!(
@@ -1010,7 +1026,7 @@ fn support_point_drafts_survive_navigation_and_presets() -> Result<(), String> {
     );
 
     headless.press("role:button[Studio]")?;
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.press("role:button[Support Matrix]")?;
     headless.wait_for(input)?;
     assert_eq!(
@@ -1056,7 +1072,7 @@ fn support_numeric_draft_commits_on_enter_only_not_tab() -> Result<(), String> {
         "Tab must leave the value as a draft, not a pending domain change"
     );
     headless.press("role:button[Studio]")?;
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.press("role:button[Support Matrix]")?;
     headless.wait_for(input)?;
     headless.submit(input)?;
@@ -1732,7 +1748,9 @@ fn stat_presets_clear_stale_restored_drafts() -> Result<(), String> {
     );
 
     headless.press("role:button >> text:/^#02$/")?;
+    support::wait_input_text(&mut headless, "label:Strength", "0")?;
     headless.press("role:button >> text:/^#01$/")?;
+    support::wait_input_text(&mut headless, "label:Strength", "50")?;
     assert_eq!(
         headless.screen().input_text("label:Strength")?,
         Some("50"),
@@ -1751,7 +1769,9 @@ fn stat_presets_clear_stale_restored_drafts() -> Result<(), String> {
         "the live stat row must show the domain-confirmed value after commit"
     );
     headless.press("role:button >> text:/^#02$/")?;
+    support::wait_input_text(&mut headless, "label:Strength", "0")?;
     headless.press("role:button >> text:/^#01$/")?;
+    support::wait_input_text(&mut headless, "label:Strength", "31")?;
     assert_eq!(
         headless.screen().input_text("label:Strength")?,
         Some("31"),
@@ -2848,7 +2868,8 @@ fn roster_arrows_keep_the_active_row_in_view() -> Result<(), String> {
         "id:roster-row-10",
         "ten Downs from #01 must select #11",
     )?;
-    let (row_top, row_bottom, top, bottom) = bounds_by_test_id(&headless, "roster-row-10")?;
+    wait_for_roster_row_in_view(&mut headless, "roster-row-10")?;
+    let (row_top, row_bottom, top, bottom) = bounds_by_test_id(headless.screen(), "roster-row-10")?;
     assert!(
         row_top >= top - 0.5 && row_bottom <= bottom + 0.5,
         "arrow navigation must keep the active row in view: row {row_top}..{row_bottom}, viewport {top}..{bottom}"
@@ -2904,8 +2925,9 @@ fn roster_reports_when_the_selected_unit_is_filtered_out() -> Result<(), String>
         "id:roster-row-13",
         "Clear filter must keep the inspected record selected",
     )?;
+    wait_for_roster_row_in_view(&mut headless, "roster-row-13")?;
     let (top, bottom, viewport_top, viewport_bottom) =
-        bounds_by_test_id(&headless, "roster-row-13")?;
+        bounds_by_test_id(headless.screen(), "roster-row-13")?;
     assert!(
         top >= viewport_top - 0.5 && bottom <= viewport_bottom + 0.5,
         "Clear filter must reveal the inspected row: row {top}..{bottom}, viewport {viewport_top}..{viewport_bottom}"
@@ -2958,6 +2980,7 @@ fn roster_search_and_anchor_survive_tab_switch() -> Result<(), String> {
         "id:roster-row-13",
         "End must inspect the last record before switching tabs",
     )?;
+    wait_for_roster_row_in_view(&mut headless, "roster-row-13")?;
 
     headless.press("role:button[Convoy Storage]")?;
     headless.wait_for("Convoy Storage Warehouse")?;
@@ -2971,8 +2994,9 @@ fn roster_search_and_anchor_survive_tab_switch() -> Result<(), String> {
         "id:roster-row-13",
         "returning to the tab must keep the inspected record",
     )?;
+    wait_for_roster_row_in_view(&mut headless, "roster-row-13")?;
     let (top, bottom, viewport_top, viewport_bottom) =
-        bounds_by_test_id(&headless, "roster-row-13")?;
+        bounds_by_test_id(headless.screen(), "roster-row-13")?;
     assert!(
         top >= viewport_top - 0.5 && bottom <= viewport_bottom + 0.5,
         "returning to the tab must restore the roster anchor: row {top}..{bottom}, viewport {viewport_top}..{viewport_bottom}"
@@ -3025,22 +3049,23 @@ fn roster_page_keys_move_by_one_viewport() -> Result<(), String> {
     headless.clear("label:Search character name")?;
 
     // Derive the page size from the laid-out row and viewport, using the same 6px gap.
+    wait_for_roster_row_in_view(&mut headless, "roster-row-0")?;
     let (row_top, row_bottom, viewport_top, viewport_bottom) =
-        bounds_by_test_id(&headless, "roster-row-0")?;
+        bounds_by_test_id(headless.screen(), "roster-row-0")?;
     let row_height = row_bottom - row_top;
     let viewport_height = viewport_bottom - viewport_top;
     let page = ((viewport_height + 6.0) / (row_height + 6.0)).floor() as usize;
     assert!(page >= 2, "a page must cover several rows, got {page}");
 
     headless.press_key("pagedown")?;
-    assert!(
-        headless
-            .screen()
-            .selected(&format!("id:roster-row-{page}"))?,
-        "PageDown from #01 must land one viewport later"
-    );
+    support::wait_selected(
+        &mut headless,
+        &format!("id:roster-row-{page}"),
+        "PageDown from #01 must land one viewport later",
+    )?;
+    wait_for_roster_row_in_view(&mut headless, &format!("roster-row-{page}"))?;
     let (top, bottom, viewport_top, viewport_bottom) =
-        bounds_by_test_id(&headless, &format!("roster-row-{page}"))?;
+        bounds_by_test_id(headless.screen(), &format!("roster-row-{page}"))?;
     assert!(
         top >= viewport_top - 0.5 && bottom <= viewport_bottom + 0.5,
         "PageDown must keep the new active row visible: row {top}..{bottom}, viewport {viewport_top}..{viewport_bottom}"
@@ -3061,8 +3086,9 @@ fn roster_page_keys_move_by_one_viewport() -> Result<(), String> {
         "id:roster-row-13",
         "repeated PageDown must clamp on the last visible record",
     )?;
+    wait_for_roster_row_in_view(&mut headless, "roster-row-13")?;
     let (top, bottom, viewport_top, viewport_bottom) =
-        bounds_by_test_id(&headless, "roster-row-13")?;
+        bounds_by_test_id(headless.screen(), "roster-row-13")?;
     assert!(
         top >= viewport_top - 0.5 && bottom <= viewport_bottom + 0.5,
         "clamped PageDown must reveal the last record: row {top}..{bottom}, viewport {viewport_top}..{viewport_bottom}"

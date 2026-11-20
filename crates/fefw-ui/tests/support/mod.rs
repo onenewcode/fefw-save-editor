@@ -45,8 +45,9 @@ fn with_isolated_app_dir(build: impl FnOnce() -> Headless) -> Headless {
     let mut built = build();
     // The app root is built by the first frame, not by `Headless::start`.
     built
-        .first_render()
-        .expect("the app renders its first frame");
+        .wait_for_within("FEFW Save Editor", std::time::Duration::from_secs(15))
+        .expect("the app renders its shell before the startup lock is released");
+    built.first_render().expect("the rendered app settles");
     drop(guard);
     built
 }
@@ -348,6 +349,15 @@ pub fn wait_deselected(headless: &mut Headless, selector: &str, what: &str) -> R
     headless.wait_until(what, WAIT_FOR_STATE, |screen| {
         screen.selected(selector) == Ok(false)
     })
+}
+
+/// Waits for a mounted input to show the expected text after a reactive update.
+pub fn wait_input_text(headless: &mut Headless, selector: &str, text: &str) -> Result<(), String> {
+    headless.wait_until(
+        &format!("{selector} to display {text:?}"),
+        WAIT_FOR_STATE,
+        |screen| screen.input_text(selector).ok().flatten() == Some(text),
+    )
 }
 
 /// Starts the production app root at a desktop default window size.

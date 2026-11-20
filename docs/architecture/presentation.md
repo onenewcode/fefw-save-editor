@@ -126,14 +126,14 @@ sync it back into the session.
 | `src/views/files/` | dynamic workspace file registry (`list.rs`), raw content preview (`content.rs`), strict root `Global` metadata exclusion |
 | `src/views/pending_changes.rs` | workspace-wide pending diff viewer grouped by file, scoped discard buttons (field/document/workspace) |
 | `src/views/history/` | version catalog with operation refresh (`list.rs`), whose filter text and newest/oldest order are app-root signals restored after a tab switch (the catalog belongs to the folder, so they survive file switches and reset when another folder opens) and whose filter field carries an accessible label; per-version compare (`compare.rs`), restore preview (`restore.rs`), export (`export.rs`), and permanent delete with confirmation |
-| `tests/headless_editor_workflows.rs` | headless end-to-end studio workflows, navigation, selection, and multi-select; navigation waits for pane content and convoy sort checks wait for row layout |
+| `tests/headless_editor_workflows.rs` | headless end-to-end studio workflows, navigation, selection, and multi-select; assertions wait for pane content, restored input text, table order, and roster reveal layout |
 | `tests/headless_history_workflows.rs` | headless version history catalog, compare, restore, export, and delete workflows |
 | `tests/headless_layout_and_locale.rs` | headless 800pt compact layout constraints and locale switching verification |
 | `tests/headless_pending_changes_workflows.rs` | headless pending changes diff and scoped discard interaction tests |
 | `tests/headless_ui_workflows.rs` | headless welcome, view switching and settings access |
 | `tests/headless_workspace_workflows.rs` | headless folder selection and validation, previous/next file navigation, and save-to-history workflow |
 | `tests/locale_contract.rs` | strict locale translation parity and format parameter contract verification |
-| `tests/support/mod.rs` | shared headless test harness and app scaffolding: `IsolatedApp` builds a temporary application directory per test, `start_headless` hands it to the app through `FEFW_APP_DIR` under a lock held only until the first frame mounts, and `wait_selected`/`wait_deselected` poll reactive state instead of reading one frame |
+| `tests/support/mod.rs` | shared headless test harness and app scaffolding: `IsolatedApp` owns a temporary application directory, startup holds `FEFW_APP_DIR` stable until the shell appears within 15 seconds, and state/input helpers poll expected reactive values |
 | `tests/ui_redesign_tests.rs` | workspace open and root `Global` exclusion, scoped discard, dirty tracking, draft guards, save, restore, and clean export |
 | `tests/ui_fixture_export.rs` | opt-in export of the synthetic workspace fixture (`FEFW_EXPORT_UI_FIXTURE`) for screen-by-screen manual review |
 | `src/ui/list_item.rs` | selectable master-list rows (`ui_selectable_row`) with selection, hover, focus, and accessible name |

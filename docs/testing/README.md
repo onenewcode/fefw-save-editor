@@ -29,16 +29,20 @@ builds its app directory under `IsolatedApp::new`; `start_headless` writes it to
 under a lock, and the app resolves that variable once while its first frame mounts, keeping the
 directory for its lifetime. The lock therefore covers one engine start, not one test, and no two
 apps share configuration, history, or backups: `AppState` captures the directory in `new_in`, and
-`OpenJob::new` receives it from the state instead of resolving it again.
+`OpenJob::new` receives it from the state instead of resolving it again. Startup waits up to
+15 seconds for the app shell while holding that lock, accommodating loaded Windows runners.
 
 Parallel execution alone is not enough to make an assertion deterministic. Input steps attempt
 to settle the engine, but their completion alone does not establish that a particular reactive
 value or row layout has reached its expected state. An assertion that observes reactive state
 therefore polls for it — `support::wait_selected`,
-`support::wait_deselected`, and `Headless::wait_for_gone` — instead of reading the screen once.
+`support::wait_deselected`, `support::wait_input_text`, and `Headless::wait_for_gone` — instead
+of reading the screen once.
 Navigation tests wait for pane content such as `Character Roster`, rather than a navigation
 label that remains visible on the previous pane. Table-order assertions wait for the expected
-row positions, because a selected sort control can precede the table's updated layout.
+row positions, because a selected sort control can precede the table's updated layout. Roster
+navigation waits for the selected row to be revealed before leaving the pane or checking its
+restored anchor. Clearing a table filter waits for the editable row to return.
 The inline skill picker focuses its search field during the layout after it mounts and its key
 handlers ignore keys until then, so `support::open_skill_picker` waits for the field and settles
 the frame before a test types or presses arrow keys.
