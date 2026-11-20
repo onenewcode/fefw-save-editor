@@ -14,12 +14,6 @@ empty_state:
   title: "セーブデータが読み込まれていません"
   desc: "セーブフォルダ（例：000）を選択して編集を開始してください。"
   open_folder_btn: "セーブフォルダを開く…"
-  guarantees_title: "安全性保証と機能："
-  guarantee_atomic: "非破壊的アトミック保存（.tmp + リネーム）とオリジナル .bak の保持"
-  guarantee_snapshot: "保存実行前にセーブを不変の SHA-256 バージョンとして redb 履歴へ記録"
-  guarantee_history: "純 Rust の redb 版カタログ、ロールバック・注釈・ルート Global 除外保護"
-  guarantee_convoy: "輸送隊倉庫全域の管理と破損修復"
-  safety_badge: "安全"
 
 nav:
   units: "ユニット工房"

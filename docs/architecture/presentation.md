@@ -60,7 +60,9 @@ Win32/Direct2D on Windows, and GTK4/Cairo/Pango/GStreamer on Linux. The GUI cont
 Electron, or C-FFI bridge; it calls `fefw-core` in process.
 
 The shell provides folder loading, slot navigation, Save All with per-file replacement,
-view switching (Studio/Files/Changes/History), settings and a welcome state. The editor
+view switching (Studio/Files/Changes/History), settings and a welcome state. The welcome
+state and the toolbar's folder action both ask the system for a folder; a platform without
+file dialogs falls back to the in-app path entry so the workflow stays reachable. The editor
 panes read the active save projection. Numeric batches and edits such as roster creation
 and deletion, skills and carried items publish through `WorkspaceSession`. Legacy convoy
 repair and clearing execute application commands against the active projection and then
@@ -76,7 +78,7 @@ sync it back into the session.
 | `src/lib.rs` | presentation library root declaring modules and public re-exports |
 | `src/paths.rs` | `AppPaths` dedicated directory resolution (`app_dir`, `logs_dir`, `log_file`, `backups_dir`, `config_file`); `FEFW_APP_DIR` overrides the directory and is read once at startup |
 | `src/config.rs` | JSON configuration for `last_game_folder`, `current_language` and `theme_mode`, written through a temporary file and rename when the folder or preferences change |
-| `src/app.rs` | root layout, shell signals, route and tab selection, per-file roster and table state, history query and order, and overlays |
+| `src/app.rs` | root layout, shell signals, route and tab selection, per-file roster and table state, history query and order, and overlays; every folder entry point (system picker, in-app path entry, retry after a close) loads through one path that resets per-file view state |
 | `src/state/mod.rs` | state module definitions and unified re-exports |
 | `src/state/workspace.rs` | `AppState`, which captures its application directory in `new_in` (history and configuration paths derive from it, so a running app never rereads the process environment), document and stable-record numeric batch submission, unit-index-to-record resolution, flag display name resolution and mutation intents, legacy domain commands, language & theme preferences, and slot navigation |
 | `src/state/operations.rs` | `WorkspaceCoordinator` sequential orchestrator for workspace open (`OpenJob::new` takes the app directory from the state rather than resolving it), intent dispatch, transactional save, version restore, and export; successful save paths reconcile the legacy dirty flag |
@@ -95,7 +97,7 @@ sync it back into the session.
 | `src/ui/card.rs` | structured `card_panel` container with headers |
 | `src/ui/data_table.rs` | generic high-density paginated & scrollable `DataTable` component: the header, pager and row container are built once, only the row set is reactive (a page change never rebuilds the shell or drops pager focus), boundary buttons carry a real `disabled` state, and `ProjectionCache`/`project_cached` let callers reuse a row projection across page turns |
 | `src/ui/dialog.rs` | existing confirmation overlay with dynamic props, plus native `editor_dialog` with owner-controlled dismissal and reduced-motion presentation; generic `confirm_dialog` binds its own consuming Escape with native `close_on_escape` off |
-| `src/ui/directory_dialog.rs` | accessible in-app directory chooser shared by folder and export workflows; binds its own consuming Escape (native default off) so the app-level numeric-draft hook cannot swallow dismissal |
+| `src/ui/directory_dialog.rs` | accessible in-app path entry, used as the folder chooser's fallback where the platform has no file dialogs; binds its own consuming Escape (native default off) so the app-level numeric-draft hook cannot swallow dismissal |
 | `src/ui/filter_pills.rs` | reusable `category_filter_bar` component built with NSH segmented controls |
 | `src/ui/icons.rs` | declarative macro loader (`define_svg_icons!`) for clean SVG icons |
 | `src/ui/input.rs` | reactive single-line `text_input` (also `text_input_with_edit` to report edits to a caller listener), `search_input_box` (also `search_input_box_auto_focus`, which focuses its inner field on first layout for inline pickers, and `search_input_box_fluid`, whose `compact` flag matches the small control height in narrow side panels), and native multiline `text_area` with newline submission, caret/selection styling, and no input truncation |
@@ -105,10 +107,11 @@ sync it back into the session.
 | `src/ui/segmented.rs` | segmented controls, navigation pills (`nav_pill`), and campaign choice chips (`choice_chip`) |
 | `src/ui/settings_dialog.rs` | modal settings dialog with segmented theme & language pickers, static `GITHUB_REPO_URL`, and native `open_url`; binds its own consuming Escape (native default off) and the toolbar restores focus to the Settings trigger |
 | `src/ui/theme_switcher.rs` | supported appearance theme options (`AVAILABLE_THEMES`) |
-| `src/components/toolbar.rs` | application bar: brand and compact file context (folder / slot / index) with icon-only previous/next slot buttons and a dirty badge, a segmented workspace switcher (Studio/Files/Changes/History) whose Changes count reads a shared pending-change projection (workspace domain diffs + active-file drafts), short open-folder and save actions, and the settings launcher; wide windows keep one centered bar, narrow windows wrap the actions below without overlap, and focus returns to the Settings and Open Folder triggers after their overlays close |
+| `src/components/toolbar.rs` | application bar: brand and compact file context (folder / slot / index) with icon-only previous/next slot buttons and a dirty badge, a segmented workspace switcher (Studio/Files/Changes/History) whose Changes count reads a shared pending-change projection (workspace domain diffs + active-file drafts), short open-folder and save actions, and the settings launcher; the folder action opens the system folder picker (confirmation first while the workspace is dirty); wide windows keep one centered bar, narrow windows wrap the actions below without overlap, and focus returns to the Settings and Open Folder triggers after their overlays close |
 | `src/components/mod.rs` | layout and action component exports |
 | `src/components/workspace_shell.rs` | main workbench viewport coordinating active views, center content, inline domain navigation, and file revision updates |
-| `src/components/welcome.rs` | empty state with reactive i18n, vector folder icon, open game folder action, and updated safety & version guarantees |
+| `src/components/welcome.rs` | empty state with reactive i18n, vector folder icon and one primary action that opens the game folder |
+| `src/components/folder_picker.rs` | folder chooser: asks the system for a directory, starting at the last opened folder, and falls back to the in-app path entry where the platform has no file dialogs |
 | `src/components/domain_nav.rs` | dynamic i18n tab buttons and active selection styling |
 | `src/components/status_bar.rs` | bottom-anchored latest-operation status and file path strip |
 | `src/views/mod.rs` | view exports and active pane rendering |
