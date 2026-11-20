@@ -5,12 +5,11 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tomllib
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ARCHIVE = "fefw-assets-data.tar.zst"
@@ -67,9 +66,7 @@ def download(url, destination=None, token="", accept="application/octet-stream")
     if destination:
         command.extend(["--output", str(destination)])
     command.append(url)
-    return subprocess.run(
-        command, input=headers, text=True, capture_output=True, check=True
-    ).stdout
+    return subprocess.run(command, input=headers, text=True, capture_output=True, check=True).stdout
 
 
 def download_catalog(config, destination):
@@ -109,7 +106,9 @@ def download_catalog(config, destination):
             raise ValueError("pinned release does not contain the catalog archive")
         download(f"{api}/releases/assets/{asset['id']}", destination, token=token)
     else:
-        url = f"https://github.com/{source['repository']}/releases/download/{source['tag']}/{ARCHIVE}"
+        url = (
+            f"https://github.com/{source['repository']}/releases/download/{source['tag']}/{ARCHIVE}"
+        )
         download(url, destination)
 
 
@@ -128,9 +127,7 @@ def catalog(config):
     with archive.open("rb") as source:
         actual = hashlib.file_digest(source, "sha256").hexdigest()
     if actual != config["catalog"]["sha256"]:
-        raise ValueError(
-            "catalog SHA-256 mismatch; remove the bad cache entry before retrying"
-        )
+        raise ValueError("catalog SHA-256 mismatch; remove the bad cache entry before retrying")
     run("tar", "-xf", str(archive), "-C", str(ROOT / "crates/fefw-assets"))
     cargo(
         config["toolchain"],

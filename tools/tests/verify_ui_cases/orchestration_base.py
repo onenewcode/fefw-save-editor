@@ -1,7 +1,15 @@
 """Shared scenario-plan setup for orchestration regressions."""
 
-from .common import *  # noqa: F403
-from .test_harnesses import TestDriver, TestOracle, covered_plan
+import io
+import json
+import sys
+from contextlib import redirect_stdout
+from pathlib import Path
+
+import ui_verification as verify
+
+from .common import TemporaryTree
+from .harnesses import TestDriver, TestOracle, covered_plan
 
 
 class OrchestrationBase(TemporaryTree):
@@ -22,9 +30,7 @@ class OrchestrationBase(TemporaryTree):
 
     def run_report(self, rows=None):
         if rows is None:
-            rows = [
-                {"id": "scene_one", "session": "loaded", "expect_text": ["Scene One"]}
-            ]
+            rows = [{"id": "scene_one", "session": "loaded", "expect_text": ["Scene One"]}]
         verify.write_json(self.plan, covered_plan(rows))
 
         def factory(commands):

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import time
+from pathlib import Path
+
+from PIL import Image, ImageChops
 
 from .models import Options, Scenario, VerificationError
 
@@ -19,7 +21,6 @@ def execute_text_pointer_action(
     entry: dict,
 ) -> None:
     """Resolve a current visible text target and click or hover it."""
-    from PIL import Image
 
     target_path = directory / f"{scenario.id}.action-{index:02}.png"
     result["window"] = driver.capture(target_path)
@@ -28,9 +29,7 @@ def execute_text_pointer_action(
             result["window"]["width"],
             result["window"]["height"],
         ):
-            raise VerificationError(
-                "text-target capture dimensions do not match the native window"
-            )
+            raise VerificationError("text-target capture dimensions do not match the native window")
     location = driver.locate_text(
         target_path,
         scenario.ocr_language,
@@ -41,13 +40,8 @@ def execute_text_pointer_action(
     left, top, width, height = location["chosen"]["bounds"]
     x = left + width / 2 + action.get("offset_x", 0)
     y = top + height / 2 + action.get("offset_y", 0)
-    if not (
-        0 <= x < result["window"]["width"]
-        and 0 <= y < result["window"]["height"]
-    ):
-        raise VerificationError(
-            "resolved click_text target is outside the native window"
-        )
+    if not (0 <= x < result["window"]["width"] and 0 <= y < result["window"]["height"]):
+        raise VerificationError("resolved click_text target is outside the native window")
     resolved = {
         "kind": "click" if action["kind"] == "click_text" else "move",
         "x": x / result["window"]["width"],
@@ -109,7 +103,6 @@ def execute_focus_action(
     entry: dict,
 ) -> None:
     """Press a focus key and verify that the rendered window changed."""
-    from PIL import Image
 
     neutral = directory / f"{scenario.id}.action-{index:02}.neutral.png"
     focused = directory / f"{scenario.id}.action-{index:02}.focused.png"
@@ -138,10 +131,8 @@ def execute_focus_action(
     }
     if changed_pixels < required:
         raise VerificationError(
-            f"focus_key changed {changed_pixels} pixels, "
-            f"below the required {required}"
+            f"focus_key changed {changed_pixels} pixels, below the required {required}"
         )
-
 
 
 # A focus ring or hover wash is a visible region, not a single pixel. These floors keep a
@@ -157,7 +148,6 @@ def scoped_change(before: Path, after: Path, *, bounds: tuple[int, int, int, int
     `bounds` is the located element's `(left, top, width, height)`; a small halo accounts for
     antialiased edges and focus/hover outlines drawn just outside the glyph box.
     """
-    from PIL import Image, ImageChops
 
     with Image.open(before) as before_image, Image.open(after) as after_image:
         difference = ImageChops.difference(
@@ -190,11 +180,8 @@ def hover_change_sufficient(observation: dict, minimum: int | None) -> bool:
 
 def changed_pixels_between(before: Path, after: Path) -> int:
     """Count pixels that differ between two saved captures."""
-    from PIL import Image, ImageChops
 
-    with Image.open(before) as before_image, Image.open(
-        after
-    ) as after_image:
+    with Image.open(before) as before_image, Image.open(after) as after_image:
         return sum(
             ImageChops.difference(
                 before_image.convert("RGB"),

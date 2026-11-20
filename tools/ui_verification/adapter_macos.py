@@ -1,13 +1,14 @@
-"""macOS primitives: a compiled Swift probe, screencapture, and Tesseract."""
+"""macOS window discovery, capture, and retina capture normalization."""
 
 from __future__ import annotations
 
-from pathlib import Path
 import hashlib
 import json
-import shutil
 import sys
 import time
+from pathlib import Path
+
+from PIL import Image
 
 from .adapter_base import PlatformAdapter
 from .models import NotVerified, VerificationError
@@ -53,16 +54,12 @@ class MacOSAdapter(PlatformAdapter):
     def probe_call(self, arguments: list[str]) -> dict:
         if self.probe is None:
             raise NotVerified("the macOS probe was not compiled")
-        output = self.commands.run(
-            [str(self.probe), *arguments], timeout=15.0
-        ).strip()
+        output = self.commands.run([str(self.probe), *arguments], timeout=15.0).strip()
         line = output.splitlines()[-1] if output else ""
         try:
             payload = json.loads(line)
         except json.JSONDecodeError as error:
-            raise VerificationError(
-                f"macOS probe returned malformed output: {line!r}"
-            ) from error
+            raise VerificationError(f"macOS probe returned malformed output: {line!r}") from error
         if not isinstance(payload, dict):
             raise VerificationError("macOS probe returned a non-object payload")
         return payload
@@ -71,11 +68,7 @@ class MacOSAdapter(PlatformAdapter):
         digest = hashlib.sha256(PROBE_SOURCE.read_bytes()).hexdigest()
         binary = self.tool_cache / "macos_probe"
         stamp = self.tool_cache / "macos_probe.sha256"
-        if (
-            binary.is_file()
-            and stamp.is_file()
-            and stamp.read_text().strip() == digest
-        ):
+        if binary.is_file() and stamp.is_file() and stamp.read_text().strip() == digest:
             return binary
         staged = self.tool_cache / "macos_probe.staging"
         invoke(
@@ -140,13 +133,9 @@ class MacOSAdapter(PlatformAdapter):
             width = float(window["width"])
             height = float(window["height"])
         except (KeyError, TypeError, ValueError) as error:
-            raise VerificationError(
-                "macOS window geometry is missing or malformed"
-            ) from error
+            raise VerificationError("macOS window geometry is missing or malformed") from error
         if window_pid != pid or title.casefold() not in window_title.casefold():
-            raise VerificationError(
-                "window PID/title does not match the launched application"
-            )
+            raise VerificationError("window PID/title does not match the launched application")
         if min(width, height) < 200:
             raise VerificationError("native window geometry is missing or too small")
         return {
@@ -160,9 +149,7 @@ class MacOSAdapter(PlatformAdapter):
         }
 
     def _windows(self, pid: int, title: str) -> dict:
-        return self.probe_call(
-            ["windows", "--pid", str(pid), "--title", title]
-        )
+        return self.probe_call(["windows", "--pid", str(pid), "--title", title])
 
     def find_window(self, pid, title, timeout, require_running):
         deadline = time.monotonic() + timeout
@@ -174,9 +161,7 @@ class MacOSAdapter(PlatformAdapter):
                 window = self._select_window(payload, pid, title)
                 return window["id"], window
             if time.monotonic() >= deadline:
-                raise VerificationError(
-                    "no visible window matched the launched PID and title"
-                )
+                raise VerificationError("no visible window matched the launched PID and title")
             time.sleep(0.1)
 
     def inspect_window(self, window_id, pid, title, require_running):
@@ -229,8 +214,7 @@ class MacOSAdapter(PlatformAdapter):
                 return
             if time.monotonic() >= deadline:
                 raise VerificationError(
-                    "the launched window did not become active "
-                    f"(activation accepted: {accepted})"
+                    f"the launched window did not become active (activation accepted: {accepted})"
                 )
             self.probe_call(["activate", "--pid", str(pid)])
             time.sleep(0.1)
@@ -268,6 +252,39 @@ class MacOSAdapter(PlatformAdapter):
 
     @staticmethod
     def _normalize(path: Path, window: dict) -> None:
-        from .capture_normalize import normalize_retina_capture
-
         normalize_retina_capture(path, window)
+
+
+def normalize_retina_capture(path: Path, window: dict) -> None:
+    """Scale a Retina capture to the window's point size, rejecting wrong shapes.
+
+    Only a uniform integer scale (1×, 2×, 3× …) of the window's point size is accepted:
+    stretching an arbitrary capture would let a frame from a different surface pass the
+    size check while depicting the wrong thing. The raw size and detected scale are stored
+    on `window` so pixel provenance is recorded apart from the action that produced it.
+    """
+
+    expected = (int(window["width"]), int(window["height"]))
+    with Image.open(path) as image:
+        raw = image.size
+        if raw == expected:
+            window["capture_raw_size"] = list(raw)
+            window["capture_scale"] = 1.0
+            return
+        if expected[0] == 0 or expected[1] == 0:
+            raise VerificationError(
+                f"window reports a zero size {expected}; cannot normalize a capture"
+            )
+        scale_x = raw[0] / expected[0]
+        scale_y = raw[1] / expected[1]
+        scale = round(scale_x)
+        if scale < 1 or abs(scale_x - scale_y) > 0.02 or abs(scale_x - scale) > 0.02:
+            raise VerificationError(
+                f"macOS capture {raw} is not a uniform integer scale of the window "
+                f"{expected} (scale_x={scale_x:.3f}, scale_y={scale_y:.3f}); "
+                "refusing to stretch a differently shaped frame"
+            )
+        resized = image.convert("RGB").resize(expected, Image.Resampling.LANCZOS)
+    resized.save(path)
+    window["capture_raw_size"] = list(raw)
+    window["capture_scale"] = float(scale)

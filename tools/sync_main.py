@@ -8,16 +8,15 @@ except refs/heads/main; backup refs exist only inside the exported Git bundle.
 
 import argparse
 import base64
-from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
+from pathlib import Path
 from urllib.parse import urlsplit
-
 
 MAIN = "refs/heads/main"
 SIDES = ("github", "cnb")
@@ -40,9 +39,7 @@ def git_env():
     ):
         if token := env.get(variable):
             value = base64.b64encode(f"{username}:{token}".encode()).decode()
-            entries.append(
-                (f"http.https://{host}/.extraheader", f"Authorization: Basic {value}")
-            )
+            entries.append((f"http.https://{host}/.extraheader", f"Authorization: Basic {value}"))
     env["GIT_CONFIG_COUNT"] = str(len(entries))
     for index, (key, value) in enumerate(entries):
         env[f"GIT_CONFIG_KEY_{index}"] = key
@@ -53,9 +50,7 @@ def git_env():
 def endpoint(value):
     parsed = urlsplit(value)
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise SyncError(
-            "remote URLs must not contain credentials, queries, or fragments"
-        )
+        raise SyncError("remote URLs must not contain credentials, queries, or fragments")
     if parsed.scheme:
         if parsed.scheme != "https" or not parsed.netloc:
             raise SyncError(
@@ -143,20 +138,14 @@ class Synchronizer:
                     isinstance(sha, str) and SHA.fullmatch(sha)
                     for sha in state["observed"].values()
                 )
-                and (
-                    state["last_synced"] is None or SHA.fullmatch(state["last_synced"])
-                )
+                and (state["last_synced"] is None or SHA.fullmatch(state["last_synced"]))
             )
         except (KeyError, TypeError, ValueError) as error:
             raise SyncError("invalid state; restore a trusted snapshot") from error
         if not valid or not bundle.is_file():
-            raise SyncError(
-                "invalid state, mismatched remotes, or missing history bundle"
-            )
+            raise SyncError("invalid state, mismatched remotes, or missing history bundle")
         self.git("bundle", "verify", str(bundle.resolve()))
-        self.git(
-            "fetch", "--no-tags", str(bundle.resolve()), "refs/backups/*:refs/backups/*"
-        )
+        self.git("fetch", "--no-tags", str(bundle.resolve()), "refs/backups/*:refs/backups/*")
         for sha in [*state["observed"].values(), state["last_synced"]]:
             if sha:
                 self.git("cat-file", "-e", f"{sha}^{{commit}}")
@@ -281,11 +270,7 @@ def main():
     mode.add_argument("--resume", action="store_true")
     args = parser.parse_args()
     try:
-        print(
-            Synchronizer(args.state_dir, args.github, args.cnb).run(
-                args.initialize, args.resume
-            )
-        )
+        print(Synchronizer(args.state_dir, args.github, args.cnb).run(args.initialize, args.resume))
     except (SyncError, OSError, subprocess.TimeoutExpired) as error:
         print(f"main sync stopped: {error}", file=sys.stderr)
         return 1

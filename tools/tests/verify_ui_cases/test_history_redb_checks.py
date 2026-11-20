@@ -1,6 +1,13 @@
 """Semantic history rules must read the production redb repository."""
 
-from .common import *  # noqa: F403
+from dataclasses import replace
+from pathlib import Path
+from unittest import mock
+
+import ui_verification as verify
+from ui_verification.scenario_assertions import history_baseline, observe_history_rule
+from ui_verification.scenario_validation import _parse_filesystem_rule as parse_filesystem_rule
+
 from .orchestration_base import OrchestrationBase
 
 
@@ -26,12 +33,6 @@ class HistoryRedbRuleTests(OrchestrationBase):
         history_dir.mkdir(parents=True)
         (history_dir / "history.redb").write_bytes(b"redb")
         (app_dir / "state.sqlite3").write_bytes(b"unrelated regular file")
-
-        from ui_verification.history_checks import (
-            history_baseline,
-            observe_history_rule,
-        )
-        from ui_verification.scenario_validation import _parse_filesystem_rule as parse_filesystem_rule
 
         rule = parse_filesystem_rule(
             {
@@ -106,7 +107,7 @@ class HistoryRedbRuleTests(OrchestrationBase):
             ]
 
         with mock.patch(
-            "ui_verification.history_checks.read_history_versions",
+            "ui_verification.scenario_assertions.read_history_versions",
             side_effect=read_versions,
         ) as read_history:
             report = self.run_report(
@@ -136,8 +137,6 @@ class HistoryRedbRuleTests(OrchestrationBase):
         self.assertTrue(observation["passed"])
 
     def test_history_rule_rejects_sqlite_paths(self):
-        from ui_verification.scenario_validation import _parse_filesystem_rule as parse_filesystem_rule
-
         with self.assertRaises(verify.VerificationError):
             parse_filesystem_rule(
                 {

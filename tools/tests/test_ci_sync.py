@@ -2,12 +2,11 @@
 
 import importlib.util
 import json
-from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
-
 
 MODULE = Path(__file__).resolve().parents[1] / "sync_main.py"
 spec = importlib.util.spec_from_file_location("sync_main", MODULE)
@@ -178,9 +177,7 @@ class MainSyncTests(unittest.TestCase):
         with self.assertRaisesRegex(sync_main.SyncError, "missing"):
             self.sync()
         self.assertTrue(self.state()["frozen"])
-        self.assertEqual(
-            self.git(self.remotes["cnb"], "for-each-ref", "--format=%(refname)"), ""
-        )
+        self.assertEqual(self.git(self.remotes["cnb"], "for-each-ref", "--format=%(refname)"), "")
 
     def test_corrupt_or_missing_bundle_and_changed_remotes_fail_closed(self):
         self.sync(initialize=True)

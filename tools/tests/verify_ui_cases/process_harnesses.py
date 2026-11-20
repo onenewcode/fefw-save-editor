@@ -1,6 +1,8 @@
 """Deterministic owned-process and native-command test doubles."""
 
-from .common import *  # noqa: F403
+from PIL import Image, ImageDraw
+
+from ui_verification.driver import NativeX11Driver
 
 
 class OwnedProcess:
@@ -59,8 +61,8 @@ class NativeObservationHarness(NativeHarness):
         return self.window
 
     def capture(self, path):
-        image = Image.new("RGB", (1280, 840), "white")  # noqa: F405
-        drawing = ImageDraw.Draw(image)  # noqa: F405
+        image = Image.new("RGB", (1280, 840), "white")
+        drawing = ImageDraw.Draw(image)
         for y in range(0, 840, 40):
             for x in range(0, 1280, 80):
                 if (x // 80 + y // 40) % 2:

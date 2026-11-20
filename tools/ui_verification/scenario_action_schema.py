@@ -8,7 +8,6 @@ import re
 from .models import VerificationError
 from .scenario_validation import _finite_number
 
-
 ACTION_KEYS = {
     "click": {"kind", "id", "x", "y"},
     "click_text": {
@@ -62,8 +61,7 @@ def _validate_action(name: str, action: dict) -> None:
     unknown = set(action) - ACTION_KEYS[kind]
     if unknown:
         raise VerificationError(
-            f"{name}: {kind} contains unsupported action keys: "
-            f"{', '.join(sorted(unknown))}"
+            f"{name}: {kind} contains unsupported action keys: {', '.join(sorted(unknown))}"
         )
     _validate_action_id(name, action.get("id"))
     if kind == "click":
@@ -75,13 +73,9 @@ def _validate_action(name: str, action: dict) -> None:
         _validate_changed_pixels(name, "focus_key", action)
     elif kind in {"expect_text", "forbid_text", "wait_text"}:
         _validate_text_value(name, kind, action.get("value"))
-        timeout = _finite_number(
-            action.get("timeout", 2.0), context=f"{name}: {kind} timeout"
-        )
+        timeout = _finite_number(action.get("timeout", 2.0), context=f"{name}: {kind} timeout")
         if not 0 <= timeout <= 30:
-            raise VerificationError(
-                f"{name}: {kind} timeout must be in 0..=30 seconds"
-            )
+            raise VerificationError(f"{name}: {kind} timeout must be in 0..=30 seconds")
     elif kind in {"key", "type"}:
         _validate_text_value(name, kind, action.get("value"))
         if kind == "key":
@@ -94,8 +88,7 @@ def _validate_action(name: str, action: dict) -> None:
 
 def _validate_action_id(name: str, action_id) -> None:
     if action_id is not None and (
-        not isinstance(action_id, str)
-        or not re.fullmatch(r"[a-z][a-z0-9_-]*", action_id)
+        not isinstance(action_id, str) or not re.fullmatch(r"[a-z][a-z0-9_-]*", action_id)
     ):
         raise VerificationError(f"{name}: action id must be a lowercase identifier")
 
@@ -110,9 +103,7 @@ def _validate_raw_click(name: str, action: dict) -> None:
         or not 0 <= value <= 1
         for value in values
     ):
-        raise VerificationError(
-            f"{name}: click coordinates must be finite ratios from 0 to 1"
-        )
+        raise VerificationError(f"{name}: click coordinates must be finite ratios from 0 to 1")
     raise VerificationError(
         f"{name}: raw click coordinates are not portable; target visible text "
         "with click_text or cover the behavior in a Rust Headless workflow"
@@ -122,25 +113,19 @@ def _validate_raw_click(name: str, action: dict) -> None:
 def _validate_text_target(name: str, kind: str, action: dict) -> None:
     _validate_text_value(name, kind, action.get("value"))
     if action.get("match", "exact") not in {"exact", "prefix", "contains"}:
-        raise VerificationError(
-            f"{name}: {kind} match must be exact, prefix, or contains"
-        )
+        raise VerificationError(f"{name}: {kind} match must be exact, prefix, or contains")
     occurrence = action.get("occurrence", 0)
     if (
         isinstance(occurrence, bool)
         or not isinstance(occurrence, int)
         or not 0 <= occurrence <= 999
     ):
-        raise VerificationError(
-            f"{name}: {kind} occurrence must be in 0..=999"
-        )
+        raise VerificationError(f"{name}: {kind} occurrence must be in 0..=999")
     for key in ("offset_x", "offset_y"):
         if key in action:
             offset = _finite_number(action[key], context=f"{name}: {kind} {key}")
             if not -5000 <= offset <= 5000:
-                raise VerificationError(
-                    f"{name}: {kind} {key} must be in -5000..=5000"
-                )
+                raise VerificationError(f"{name}: {kind} {key} must be in -5000..=5000")
     if kind == "hover_text":
         _validate_changed_pixels(name, kind, action)
 
@@ -155,21 +140,13 @@ def _validate_text_value(name: str, kind: str, value) -> None:
 
 def _validate_key(name: str, action: dict, *, key_name: str) -> None:
     if not re.fullmatch(r"[A-Za-z0-9_+]+", action["value"]):
-        raise VerificationError(
-            f"{name}: {key_name} must contain one xdotool key combination"
-        )
+        raise VerificationError(f"{name}: {key_name} must contain one xdotool key combination")
 
 
 def _validate_changed_pixels(name: str, kind: str, action: dict) -> None:
     minimum = action.get("min_changed_pixels", 1)
-    if (
-        isinstance(minimum, bool)
-        or not isinstance(minimum, int)
-        or not 1 <= minimum <= 10_000_000
-    ):
-        raise VerificationError(
-            f"{name}: {kind} min_changed_pixels must be in 1..=10000000"
-        )
+    if isinstance(minimum, bool) or not isinstance(minimum, int) or not 1 <= minimum <= 10_000_000:
+        raise VerificationError(f"{name}: {kind} min_changed_pixels must be in 1..=10000000")
 
 
 def _validate_scroll(name: str, value) -> None:
@@ -179,9 +156,7 @@ def _validate_scroll(name: str, value) -> None:
         or not -20 <= value <= 20
         or value == 0
     ):
-        raise VerificationError(
-            f"{name}: scroll value must be a nonzero integer in -20..=20"
-        )
+        raise VerificationError(f"{name}: scroll value must be a nonzero integer in -20..=20")
 
 
 def _validate_workspace_write(name: str, action: dict) -> None:
@@ -196,6 +171,4 @@ def _validate_workspace_write(name: str, action: dict) -> None:
             f"{name}: write_workspace_file path must be one safe managed filename"
         )
     if not isinstance(content, str) or "\0" in content:
-        raise VerificationError(
-            f"{name}: write_workspace_file content must be text without NUL"
-        )
+        raise VerificationError(f"{name}: write_workspace_file content must be text without NUL")

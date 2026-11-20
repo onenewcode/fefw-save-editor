@@ -1,9 +1,10 @@
-"""Scenario-plan loading and cross-field validation."""
+"""Scenario plan loading, validation entry points, and built-in defaults."""
 
 from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from .models import (
@@ -11,9 +12,9 @@ from .models import (
     SUPPORTED_THEMES,
     Scenario,
     VerificationError,
+    click_text,
 )
 from .scenario_action_schema import validate_actions
-from .scenario_defaults import default_ocr_language, default_scenarios
 from .scenario_validation import (
     _parse_edge_rule,
     _parse_filesystem_rule,
@@ -39,9 +40,7 @@ def load_scenarios(
     payload = json.loads(path.read_text(encoding="utf-8"))
     rows = payload.get("scenarios") if isinstance(payload, dict) else None
     if not isinstance(rows, list) or not rows:
-        raise VerificationError(
-            "scenario plan must contain a nonempty 'scenarios' list"
-        )
+        raise VerificationError("scenario plan must contain a nonempty 'scenarios' list")
     scenarios = []
     seen = set()
     for row in rows:
@@ -72,11 +71,7 @@ def load_scenarios(
                 f"scenario contains unsupported keys: {', '.join(sorted(unknown))}"
             )
         name = row.get("id", "")
-        if (
-            not isinstance(name, str)
-            or not re.fullmatch(r"[a-z0-9_-]+", name)
-            or name in seen
-        ):
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9_-]+", name) or name in seen:
             raise VerificationError(
                 "scenario IDs must be unique lowercase names without path separators"
             )
@@ -104,13 +99,8 @@ def load_scenarios(
                     "ja-JP": "jpn+eng",
                 }[language]
             )
-        if (
-            not isinstance(ocr_language, str)
-            or not re.fullmatch(r"[A-Za-z0-9_+-]+", ocr_language)
-        ):
-            raise VerificationError(
-                f"{name}: ocr_language must be a Tesseract language expression"
-            )
+        if not isinstance(ocr_language, str) or not re.fullmatch(r"[A-Za-z0-9_+-]+", ocr_language):
+            raise VerificationError(f"{name}: ocr_language must be a Tesseract language expression")
         expectations = _text_fragments(row, "expect_text", name)
         actions = validate_actions(name, row.get("actions", []))
         window_size = row.get("window_size")
@@ -154,17 +144,11 @@ def load_scenarios(
         if not isinstance(filesystem_rows, list):
             raise VerificationError(f"{name}: filesystem_checks must be a list")
         parsed_filesystem_rules = tuple(
-            _parse_filesystem_rule(
-                check, f"{name}.filesystem_checks[{index}]"
-            )
+            _parse_filesystem_rule(check, f"{name}.filesystem_checks[{index}]")
             for index, check in enumerate(filesystem_rows)
         )
-        if len(
-            {check.name for check in parsed_filesystem_rules}
-        ) != len(parsed_filesystem_rules):
-            raise VerificationError(
-                f"{name}: filesystem-check names must be unique"
-            )
+        if len({check.name for check in parsed_filesystem_rules}) != len(parsed_filesystem_rules):
+            raise VerificationError(f"{name}: filesystem-check names must be unique")
         covers = _text_fragments(row, "covers", name)
         if any(not re.fullmatch(r"[a-z][a-z0-9_.-]*", item) for item in covers):
             raise VerificationError(f"{name}: covers entries must be identifiers")
@@ -195,3 +179,90 @@ def load_scenarios(
             )
         )
     return scenarios
+
+
+def default_ocr_language(language: str) -> str:
+    return {
+        "en-US": "eng",
+        "zh-CN": "chi_sim+eng",
+        "ja-JP": "jpn+eng",
+    }[language]
+
+
+def default_scenarios(
+    *,
+    language: str = "en-US",
+    theme: str = "Dark",
+    ocr_language: str = "eng",
+) -> list[Scenario]:
+    """Read-only navigation stimuli; each heading must actually be observed."""
+    scenarios = [
+        Scenario("welcome", "welcome", ("No Save File Loaded", "Open Game Folder")),
+        Scenario("units_studio", "loaded", ("Characters", "Unit Studio")),
+        Scenario(
+            "files_registry",
+            "loaded",
+            ("Workspace Files Registry",),
+            actions=(click_text("Files", match="contains"),),
+        ),
+        Scenario(
+            "pending_changes",
+            "loaded",
+            ("Pending Changes", "No Pending Changes"),
+            actions=(click_text("Changes", match="contains"),),
+        ),
+        Scenario(
+            "history_catalog",
+            "loaded",
+            ("Version History Catalog",),
+            actions=(click_text("History", match="contains"),),
+        ),
+        Scenario(
+            "convoy",
+            "loaded",
+            ("Storage Warehouse Operations",),
+            actions=(
+                click_text("Studio", match="contains"),
+                click_text("Convoy Storage", match="contains"),
+            ),
+        ),
+        Scenario(
+            "economy",
+            "loaded",
+            ("Treasury", "Game Currencies"),
+            actions=(
+                click_text("Studio", match="contains"),
+                click_text("Treasury & Rules", match="contains"),
+            ),
+        ),
+        Scenario(
+            "supports",
+            "loaded",
+            ("Relationship Matrix Operations",),
+            actions=(
+                click_text("Studio", match="contains"),
+                click_text("Support Matrix", match="contains"),
+            ),
+        ),
+        Scenario(
+            "flags",
+            "loaded",
+            ("Flag Registry Explorer",),
+            actions=(
+                click_text("Studio", match="contains"),
+                click_text("Flag Registry", match="contains"),
+            ),
+        ),
+        Scenario(
+            "settings",
+            "loaded",
+            ("Settings", "Appearance"),
+            actions=(click_text("Settings", match="contains"),),
+        ),
+    ]
+    # Apply the requested CLI defaults so a built-in plan honours --language/--theme/
+    # --ocr-language instead of always running the compiled-in en-US / Dark / eng.
+    return [
+        replace(scenario, language=language, theme=theme, ocr_language=ocr_language)
+        for scenario in scenarios
+    ]

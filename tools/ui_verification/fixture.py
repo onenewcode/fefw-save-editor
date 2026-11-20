@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import hashlib
 import os
-from pathlib import Path
 import stat
+from contextlib import contextmanager
+from pathlib import Path
 
 from .models import HAS_SAFE_DIR_FD, NotVerified, VerificationError
 
@@ -28,9 +28,7 @@ def canonical_root(path: Path) -> Path:
 @contextmanager
 def open_directory_without_links(path: Path):
     if not HAS_SAFE_DIR_FD:
-        raise NotVerified(
-            "safe fixture preparation needs descriptor-relative O_NOFOLLOW support"
-        )
+        raise NotVerified("safe fixture preparation needs descriptor-relative O_NOFOLLOW support")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     descriptor = os.open(path.anchor, flags)
     try:
@@ -71,9 +69,7 @@ def copy_fixture(source: Path, destination: Path) -> dict:
     source = canonical_root(absolute(source))
     destination = canonical_root(absolute(destination))
     if destination.is_relative_to(source):
-        raise VerificationError(
-            "fixture destination must not be inside the fixture source"
-        )
+        raise VerificationError("fixture destination must not be inside the fixture source")
     manifest = {
         "source": str(source),
         "copy": str(destination),
@@ -99,9 +95,7 @@ def copy_fixture(source: Path, destination: Path) -> dict:
             child_relative = relative / name
             before = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
             if stat.S_ISLNK(before.st_mode):
-                raise VerificationError(
-                    f"fixture link is not allowed: {child_relative}"
-                )
+                raise VerificationError(f"fixture link is not allowed: {child_relative}")
             if stat.S_ISDIR(before.st_mode):
                 child = os.open(
                     name,
@@ -111,9 +105,7 @@ def copy_fixture(source: Path, destination: Path) -> dict:
                 try:
                     opened = os.fstat(child)
                     if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
-                        raise VerificationError(
-                            f"fixture directory changed: {child_relative}"
-                        )
+                        raise VerificationError(f"fixture directory changed: {child_relative}")
                     (target / name).mkdir()
                     copy_directory(child, target / name, child_relative)
                     after = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
@@ -138,13 +130,12 @@ def copy_fixture(source: Path, destination: Path) -> dict:
                         )
                     digest = hashlib.sha256()
                     copied = 0
-                    with os.fdopen(child, "rb", closefd=False) as reader, (
-                        target / name
-                    ).open("xb") as writer:
+                    with (
+                        os.fdopen(child, "rb", closefd=False) as reader,
+                        (target / name).open("xb") as writer,
+                    ):
                         while copied < before.st_size:
-                            block = reader.read(
-                                min(1024 * 1024, before.st_size - copied)
-                            )
+                            block = reader.read(min(1024 * 1024, before.st_size - copied))
                             if not block:
                                 break
                             writer.write(block)
@@ -189,9 +180,7 @@ def copy_fixture(source: Path, destination: Path) -> dict:
             f"fixture preparation failed without following links: {error}"
         ) from error
     if not manifest["files"]:
-        raise VerificationError(
-            "fixture must contain at least one regular managed file"
-        )
+        raise VerificationError("fixture must contain at least one regular managed file")
     return manifest
 
 

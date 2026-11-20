@@ -17,5 +17,3 @@ child it launched.
 These observations cover selected visible states and assertions in a scenario plan. They do not
 prove unasserted edits, persistence, accessibility, or visual conformance. The Python regression
 suite uses test doubles and runs headlessly; CI does not start this native driver.
-
-See [Tools](../../tools/README.md) for installation and usage.

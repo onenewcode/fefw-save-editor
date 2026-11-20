@@ -7,3 +7,15 @@ requires-python = ">=3.12"
 dependencies = [
     "pillow>=13.0.0",
 ]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint.isort]
+known-first-party = ["ui_verification", "verify_ui"]
+
+[dependency-groups]
+dev = [
+    "ruff==0.15.4",
+]

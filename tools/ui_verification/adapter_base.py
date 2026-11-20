@@ -7,10 +7,10 @@ semantics, coordinate mapping, activation checks, OCR, and reporting in one plac
 
 from __future__ import annotations
 
-from pathlib import Path
 import shutil
 import tempfile
 import time
+from pathlib import Path
 
 from .models import NotVerified, Options, VerificationError
 from .native_tools import base_environment
@@ -71,9 +71,7 @@ class PlatformAdapter:
     ) -> tuple[str, dict]:
         raise NotVerified(f"{self.backend} window discovery is not implemented")
 
-    def inspect_window(
-        self, window_id: str, pid: int, title: str, require_running
-    ) -> dict:
+    def inspect_window(self, window_id: str, pid: int, title: str, require_running) -> dict:
         raise NotVerified(f"{self.backend} window inspection is not implemented")
 
     def resize_window(

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PIL import Image, ImageFilter, ImageStat
+
 from .models import SCRIPT_RANGES, Scenario, VerificationError
 from .scenario_assertions import record
 from .text_analysis import (
@@ -22,7 +24,6 @@ def evaluate_regions_and_edges(
     result: dict,
 ) -> list[tuple[str, str, int]]:
     """Crop scenario regions, analyze OCR/imaging, and check edge bands."""
-    from PIL import Image, ImageFilter, ImageStat
 
     result["regions"] = []
     scoped_script_exceptions: list[tuple[str, str, int]] = []
@@ -43,23 +44,15 @@ def evaluate_regions_and_edges(
                 min(image.height, box[3]),
             )
             if box[2] <= box[0] or box[3] <= box[1]:
-                raise VerificationError(
-                    f"region {region.name!r} resolves to an empty pixel crop"
-                )
+                raise VerificationError(f"region {region.name!r} resolves to an empty pixel crop")
             crop_path = directory / f"{scenario.id}.{region.name}.png"
             crop = rgb.crop(box)
             crop.save(crop_path)
-            region_text = driver.read_text(
-                crop_path, scenario.ocr_language
-            )
-            region_ocr_path = (
-                directory / f"{scenario.id}.{region.name}.ocr.txt"
-            )
+            region_text = driver.read_text(crop_path, scenario.ocr_language)
+            region_ocr_path = directory / f"{scenario.id}.{region.name}.ocr.txt"
             region_ocr_path.write_text(region_text, encoding="utf-8")
             edge_density = round(
-                ImageStat.Stat(
-                    crop.filter(ImageFilter.FIND_EDGES).convert("L")
-                ).mean[0],
+                ImageStat.Stat(crop.filter(ImageFilter.FIND_EDGES).convert("L")).mean[0],
                 3,
             )
             token_count = ocr_token_count(region_text)
@@ -73,27 +66,17 @@ def evaluate_regions_and_edges(
                 "edge_density": edge_density,
                 "ocr_token_count": token_count,
             }
-            region_analysis_text, region_script_reports = (
-                script_report_with_exceptions(
-                    region_text,
-                    tuple(SCRIPT_RANGES),
-                    region.script_exceptions,
-                )
+            region_analysis_text, region_script_reports = script_report_with_exceptions(
+                region_text,
+                tuple(SCRIPT_RANGES),
+                region.script_exceptions,
             )
-            region_report["script_exceptions"] = list(
-                region.script_exceptions
-            )
-            region_report["script_analysis_text"] = normalize_text(
-                region_analysis_text
-            )[:1200]
+            region_report["script_exceptions"] = list(region.script_exceptions)
+            region_report["script_analysis_text"] = normalize_text(region_analysis_text)[:1200]
             normalized_region_text = normalize_text(region_text)
             for exception in region.script_exceptions:
-                observed_count = normalized_region_text.count(
-                    normalize_text(exception)
-                )
-                scoped_script_exceptions.append(
-                    (region.name, exception, observed_count)
-                )
+                observed_count = normalized_region_text.count(normalize_text(exception))
+                scoped_script_exceptions.append((region.name, exception, observed_count))
             result["regions"].append(region_report)
             _record_region_assertions(
                 region,
@@ -108,9 +91,7 @@ def evaluate_regions_and_edges(
         for edge in scenario.edge_rules:
             band = min(
                 edge.band_px,
-                image.width
-                if edge.side in {"left", "right"}
-                else image.height,
+                image.width if edge.side in {"left", "right"} else image.height,
             )
             edge_box = {
                 "left": (0, 0, band, image.height),
@@ -177,14 +158,10 @@ def _record_region_assertions(
             observed=edge_density,
             scope=region.name,
         )
-    region_scripts = tuple(
-        dict.fromkeys((*region.require_scripts, *region.forbid_scripts))
-    )
+    region_scripts = tuple(dict.fromkeys((*region.require_scripts, *region.forbid_scripts)))
     if not region_scripts:
         return
-    reports = {
-        script: region_script_reports[script] for script in region_scripts
-    }
+    reports = {script: region_script_reports[script] for script in region_scripts}
     region_report["scripts"] = reports
     for script in region.require_scripts:
         record(

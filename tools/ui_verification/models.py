@@ -1,7 +1,7 @@
 """Shared value types and policy constants for UI verification."""
 
-from dataclasses import dataclass
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

@@ -1,16 +1,16 @@
-"""Report construction and status aggregation for native verification runs."""
+"""Report assembly, atomic report writing, and interruption bookkeeping."""
 
 from __future__ import annotations
 
+import json
+import os
+import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-import sys
 
-from .models import (
-    ForbiddenFunction,
-    Scenario,
-)
-from .scenario_defaults import default_scenarios
+from .models import ForbiddenFunction, Scenario
+from .scenario_plan import default_scenarios
 
 
 def new_report(
@@ -100,9 +100,7 @@ def scenario_records(scenarios: list[Scenario]) -> list[dict]:
                 }
                 for rule in scenario.filesystem_rules
             ],
-            "window_size": list(scenario.window_size)
-            if scenario.window_size is not None
-            else None,
+            "window_size": list(scenario.window_size) if scenario.window_size is not None else None,
             "fresh_launch": scenario.fresh_launch,
             "planned_actions": list(scenario.actions),
             "forbidden_function_ids": list(scenario.forbidden_function_ids),
@@ -114,9 +112,7 @@ def scenario_records(scenarios: list[Scenario]) -> list[dict]:
     ]
 
 
-def function_coverage(
-    catalog: dict[str, str], scenarios: list[Scenario]
-) -> dict:
+def function_coverage(catalog: dict[str, str], scenarios: list[Scenario]) -> dict:
     """Build required-function records with their selected scenario owners."""
     return {
         "required_count": len(catalog),
@@ -126,9 +122,7 @@ def function_coverage(
                 "id": function_id,
                 "description": description,
                 "scenarios": [
-                    scenario.id
-                    for scenario in scenarios
-                    if function_id in scenario.function_ids
+                    scenario.id for scenario in scenarios if function_id in scenario.function_ids
                 ],
                 "status": "not_verified",
             }
@@ -137,9 +131,7 @@ def function_coverage(
     }
 
 
-def forbidden_coverage(
-    catalog: dict[str, ForbiddenFunction], scenarios: list[Scenario]
-) -> dict:
+def forbidden_coverage(catalog: dict[str, ForbiddenFunction], scenarios: list[Scenario]) -> dict:
     """Build retired-function absence records with localized labels."""
     return {
         "required_count": len(catalog),
@@ -148,10 +140,7 @@ def forbidden_coverage(
             {
                 "id": function_id,
                 "description": function.description,
-                "labels": {
-                    language: list(labels)
-                    for language, labels in function.labels.items()
-                },
+                "labels": {language: list(labels) for language, labels in function.labels.items()},
                 "scenarios": [
                     scenario.id
                     for scenario in scenarios
@@ -198,19 +187,13 @@ def finalize_report(report: dict) -> None:
     for scenario in report["scenarios"]:
         if digest := scenario.get("pixel_sha256"):
             groups.setdefault(digest, []).append(scenario["id"])
-    report["identical_frame_groups"] = [
-        names for names in groups.values() if len(names) > 1
-    ]
+    report["identical_frame_groups"] = [names for names in groups.values() if len(names) > 1]
 
-    scenario_status = {
-        scenario["id"]: scenario["status"] for scenario in report["scenarios"]
-    }
+    scenario_status = {scenario["id"]: scenario["status"] for scenario in report["scenarios"]}
     scenario_assertions = {
         scenario["id"]: scenario.get("assertions", []) for scenario in report["scenarios"]
     }
-    _apply_coverage_status(
-        report["function_coverage"], scenario_status, scenario_assertions
-    )
+    _apply_coverage_status(report["function_coverage"], scenario_status, scenario_assertions)
     if forbidden := report.get("forbidden_function_coverage"):
         _apply_coverage_status(
             forbidden,
@@ -224,14 +207,12 @@ def finalize_report(report: dict) -> None:
     report["finished_at"] = datetime.now(timezone.utc).isoformat()
 
 
-
 def _proves_task(assertions: list[dict] | None, kind: str) -> bool:
     """True only when a passing assertion matches the coverage evidence kind."""
     if not assertions:
         return False
     return any(
-        assertion.get("passed") is True
-        and assertion.get("kind") == kind
+        assertion.get("passed") is True and assertion.get("kind") == kind
         for assertion in assertions
     )
 
@@ -251,9 +232,7 @@ def _apply_coverage_status(
     assertion; otherwise it stays unverified, or fails when an owner failed.
     """
     # Absence checks prove removal; positive coverage needs an observed persisted effect.
-    evidence_kind = (
-        "forbid_function_label" if absent_means_unverified else "filesystem_check"
-    )
+    evidence_kind = "forbid_function_label" if absent_means_unverified else "filesystem_check"
     for function in coverage["functions"]:
         statuses = [scenario_status[name] for name in function["scenarios"]]
         asserted = [
@@ -266,7 +245,9 @@ def _apply_coverage_status(
         if "failed" in statuses:
             function["status"] = "failed"
         elif not statuses:
-            function["status"] = "not_verified" if not absent_means_unverified else function["status"]
+            function["status"] = (
+                "not_verified" if not absent_means_unverified else function["status"]
+            )
         elif not all(asserted):
             function["status"] = "not_verified"
         elif all(status == "passed" for status in statuses):
@@ -287,3 +268,42 @@ def print_summary(report: dict, report_path: Path) -> None:
         file=sys.stdout,
         flush=True,
     )
+
+
+def write_json(path: Path, value: object) -> None:
+    """Write JSON via a same-directory temporary file and atomic replace.
+
+    A hard termination or crash mid-write must never leave a truncated final report;
+    readers always see either the previous complete file or the new complete file.
+    """
+    text = json.dumps(value, indent=2) + "\n"
+    descriptor, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def record_interruption(report: dict, active_environment: str | None = None) -> None:
+    """Mark a hard interrupt in the report instead of letting it bypass the summary.
+
+    `KeyboardInterrupt` is not an `Exception`, so without this branch it skipped the
+    aggregate and the shell saw a signal while the written report could still claim a
+    status of its own. Scenarios that never completed are downgraded to not_verified.
+    """
+    report["interrupted"] = True
+    report["errors"].append("native verification was interrupted")
+    if active_environment is not None:
+        report["interrupted_environment"] = active_environment
+    for result in report["scenarios"]:
+        if result.get("status") == "not_verified" and "reason" not in result:
+            result.update(status="not_verified", reason="interrupted before completion")

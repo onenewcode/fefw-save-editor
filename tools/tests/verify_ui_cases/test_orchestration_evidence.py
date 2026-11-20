@@ -1,6 +1,13 @@
-"""Visual oracle, frame identity, region, and interaction-state regressions."""
+"""Visual oracle, pixel attribution, and capture normalization regressions."""
 
-from .common import *  # noqa: F403
+from PIL import Image, ImageDraw
+
+import ui_verification as verify
+from ui_verification.adapter_macos import normalize_retina_capture
+from ui_verification.models import VerificationError
+from ui_verification.scenario_pointer_actions import hover_change_sufficient, scoped_change
+
+from .common import TemporaryTree
 from .orchestration_base import OrchestrationBase
 
 
@@ -23,8 +30,7 @@ class OrchestrationVisualTests(OrchestrationBase):
                 )
                 self.assertTrue(
                     any(
-                        assertion["kind"].startswith("visual_oracle")
-                        and not assertion["passed"]
+                        assertion["kind"].startswith("visual_oracle") and not assertion["passed"]
                         for assertion in report["scenarios"][0]["assertions"]
                     )
                 )
@@ -33,9 +39,7 @@ class OrchestrationVisualTests(OrchestrationBase):
         self.oracle = verify.load_oracle()
         report = self.run_report()
         self.assertEqual(report["exit_code"], 1)
-        self.assertFalse(
-            report["scenarios"][0]["visual_heuristics"]["checks"]["render_integrity"]
-        )
+        self.assertFalse(report["scenarios"][0]["visual_heuristics"]["checks"]["render_integrity"])
 
     def test_identical_frames_do_not_satisfy_different_scene_markers(self):
         report = self.run_report(
@@ -45,9 +49,7 @@ class OrchestrationVisualTests(OrchestrationBase):
             ]
         )
         self.assertEqual(report["exit_code"], 1)
-        self.assertEqual(
-            [row["status"] for row in report["scenarios"]], ["passed", "failed"]
-        )
+        self.assertEqual([row["status"] for row in report["scenarios"]], ["passed", "failed"])
         self.assertEqual(report["identical_frame_groups"], [["scene_one", "scene_two"]])
         expect_text = next(
             assertion
@@ -57,9 +59,7 @@ class OrchestrationVisualTests(OrchestrationBase):
         self.assertFalse(expect_text["passed"])
 
     def test_distinct_frame_without_assertions_is_unverified(self):
-        self.configure_driver = lambda driver: setattr(
-            driver, "colors", ["white", "red"]
-        )
+        self.configure_driver = lambda driver: setattr(driver, "colors", ["white", "red"])
         report = self.run_report(
             [
                 {"id": "scene_one", "session": "loaded", "expect_text": ["Scene One"]},
@@ -86,9 +86,7 @@ class OrchestrationVisualTests(OrchestrationBase):
             ]
         )
         self.assertEqual(report["exit_code"], 0)
-        self.assertEqual(
-            report["identical_frame_groups"], [["scene_one", "scene_one_again"]]
-        )
+        self.assertEqual(report["identical_frame_groups"], [["scene_one", "scene_one_again"]])
         self.assertIn("Diagnostic only", report["frame_hash_interpretation"])
 
     def test_action_assertions_are_bounded_and_recorded(self):
@@ -129,11 +127,7 @@ class OrchestrationVisualTests(OrchestrationBase):
         self.assertEqual(report["exit_code"], 0)
         actions = report["scenarios"][0]["actions"]
         self.assertEqual(
-            [
-                action["text_assertion"]["kind"]
-                for action in actions
-                if "text_assertion" in action
-            ],
+            [action["text_assertion"]["kind"] for action in actions if "text_assertion" in action],
             ["wait_text", "expect_text", "forbid_text"],
         )
         self.assertTrue(
@@ -143,9 +137,7 @@ class OrchestrationVisualTests(OrchestrationBase):
                 if "text_assertion" in action
             )
         )
-        text_actions = [
-            action for action in actions if "text_assertion" in action
-        ]
+        text_actions = [action for action in actions if "text_assertion" in action]
         self.assertEqual(text_actions[0]["text_assertion"]["attempts"], 2)
 
     def test_hover_and_keyboard_focus_require_observable_pixel_changes(self):
@@ -184,16 +176,8 @@ class OrchestrationVisualTests(OrchestrationBase):
         )
         self.assertEqual(report["exit_code"], 0)
         actions = report["scenarios"][0]["actions"]
-        hover = next(
-            action["hover_assertion"]
-            for action in actions
-            if "hover_assertion" in action
-        )
-        focus = next(
-            action["focus_assertion"]
-            for action in actions
-            if "focus_assertion" in action
-        )
+        hover = next(action["hover_assertion"] for action in actions if "hover_assertion" in action)
+        focus = next(action["focus_assertion"] for action in actions if "focus_assertion" in action)
         self.assertGreaterEqual(hover["changed_pixels"], 100)
         self.assertGreaterEqual(focus["changed_pixels"], 100)
 
@@ -214,17 +198,12 @@ class OrchestrationVisualTests(OrchestrationBase):
                             "min_edge_density": 0,
                         }
                     ],
-                    "edge_checks": [
-                        {"side": "right", "band_px": 2, "max_stddev": 255}
-                    ],
+                    "edge_checks": [{"side": "right", "band_px": 2, "max_stddev": 255}],
                 }
             ]
         )
         self.assertEqual(report["exit_code"], 0)
-        kinds = {
-            assertion["kind"]
-            for assertion in report["scenarios"][0]["assertions"]
-        }
+        kinds = {assertion["kind"] for assertion in report["scenarios"][0]["assertions"]}
         self.assertTrue(
             {
                 "region_expect_text",
@@ -290,3 +269,70 @@ class OrchestrationVisualTests(OrchestrationBase):
         self.assertEqual(provenance["geometry"]["height"], window["height"])
         self.assertEqual(provenance["pixel_sha256"], report["scenarios"][0]["pixel_sha256"])
         self.assertIn("Provenance only", provenance["note"])
+
+
+class OrchestrationPixelAttributionTests(TemporaryTree):
+    """A pixel change only counts when it lands on the element the action targeted."""
+
+    def test_hover_change_outside_the_target_is_not_credited(self):
+        before = self.root / "before.png"
+        after = self.root / "after.png"
+        Image.new("RGB", (400, 300), "white").save(before)
+        image = Image.new("RGB", (400, 300), "white")
+        draw = ImageDraw.Draw(image)
+        # A bright change far from the alleged hover target (a blinking clock, say).
+        draw.rectangle([300, 250, 340, 290], fill="black")
+        image.save(after)
+
+        observation = scoped_change(before, after, bounds=(10, 10, 60, 20))
+        self.assertEqual(observation["inside"], 0)
+        self.assertGreater(observation["outside"], 0)
+        self.assertFalse(
+            hover_change_sufficient(observation, 1),
+            "a change somewhere else must not prove the hover landed",
+        )
+
+    def test_hover_change_on_the_target_is_credited(self):
+        before = self.root / "hover_before.png"
+        after = self.root / "hover_after.png"
+        Image.new("RGB", (400, 300), "white").save(before)
+        image = Image.new("RGB", (400, 300), "white")
+        draw = ImageDraw.Draw(image)
+        # The wash covers the located element itself.
+        draw.rectangle([10, 10, 69, 29], fill="black")
+        image.save(after)
+
+        observation = scoped_change(before, after, bounds=(10, 10, 60, 20))
+        self.assertEqual(observation["outside"], 0)
+        self.assertGreater(observation["inside"], 0)
+        self.assertTrue(hover_change_sufficient(observation, 1))
+
+
+class CaptureNormalizationTests(TemporaryTree):
+    """A differently shaped capture must not be stretched onto the window."""
+
+    def _png(self, size, color="white"):
+        path = self.root / f"cap_{size[0]}x{size[1]}.png"
+        Image.new("RGB", size, color).save(path)
+        return path
+
+    def test_uniform_retina_scale_is_accepted_and_recorded(self):
+        path = self._png((200, 100))
+        window = {"width": 100, "height": 50}
+        normalize_retina_capture(path, window)
+        self.assertEqual(window["capture_raw_size"], [200, 100])
+        self.assertEqual(window["capture_scale"], 2.0)
+        with Image.open(path) as image:
+            self.assertEqual(image.size, (100, 50))
+
+    def test_matching_size_is_untouched(self):
+        path = self._png((100, 50))
+        window = {"width": 100, "height": 50}
+        normalize_retina_capture(path, window)
+        self.assertEqual(window["capture_scale"], 1.0)
+
+    def test_non_uniform_shape_is_rejected(self):
+        # 200×150 is not a uniform scale of 100×50 (scale_y is 3, scale_x is 2).
+        path = self._png((200, 150))
+        with self.assertRaises(VerificationError):
+            normalize_retina_capture(path, {"width": 100, "height": 50})

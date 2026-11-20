@@ -5,9 +5,9 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import os
-from pathlib import Path, PurePosixPath
 import sqlite3
 import stat
+from pathlib import Path, PurePosixPath
 
 from .fixture import fixture_exclusion_reason
 from .models import FilesystemRule, VerificationError
@@ -24,8 +24,7 @@ def _matches_glob(relative: Path, pattern: str) -> bool:
         current = pattern_parts[pattern_index]
         if current == "**":
             return rec(path_index, pattern_index + 1) or (
-                path_index < len(path_parts)
-                and rec(path_index + 1, pattern_index)
+                path_index < len(path_parts) and rec(path_index + 1, pattern_index)
             )
         return (
             path_index < len(path_parts)
@@ -103,9 +102,7 @@ def _safe_glob(root: Path, pattern: str) -> list[Path]:
                     f"filesystem assertion could not inspect {child}: {error}"
                 ) from error
             if stat.S_ISLNK(info.st_mode):
-                raise VerificationError(
-                    f"filesystem assertion encountered a link: {child}"
-                )
+                raise VerificationError(f"filesystem assertion encountered a link: {child}")
             if stat.S_ISDIR(info.st_mode):
                 walk(Path(entry.path), child)
             elif stat.S_ISREG(info.st_mode):
@@ -127,24 +124,16 @@ def sqlite_row_counts(rule: FilesystemRule, root: Path) -> dict[str, int]:
         try:
             connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
             try:
-                row = connection.execute(
-                    f'SELECT COUNT(*) FROM "{rule.table}"'
-                ).fetchone()
-                counts[database.relative_to(root).as_posix()] = (
-                    int(row[0]) if row else 0
-                )
+                row = connection.execute(f'SELECT COUNT(*) FROM "{rule.table}"').fetchone()
+                counts[database.relative_to(root).as_posix()] = int(row[0]) if row else 0
             finally:
                 connection.close()
         except sqlite3.Error as error:
-            raise VerificationError(
-                f"SQLite assertion failed for {database}: {error}"
-            ) from error
+            raise VerificationError(f"SQLite assertion failed for {database}: {error}") from error
     return counts
 
 
-def filesystem_rule_baseline(
-    rule: FilesystemRule, *, roots: dict[str, Path]
-) -> dict | None:
+def filesystem_rule_baseline(rule: FilesystemRule, *, roots: dict[str, Path]) -> dict | None:
     """Capture what this rule compares against, immediately before the scenario runs.
 
     Both delta kinds need a per-scenario baseline. Using the run-initial fixture for file
@@ -171,43 +160,25 @@ def observe_filesystem_rule(
         current = workspace_file_snapshot(root)
         # A scenario-local baseline is authoritative; the run-initial manifest is only a
         # fallback for a plan that skipped the pre-scenario capture.
-        initial = {
-            row["path"]: row["sha256"] for row in fixture_manifest["files"]
-        }
+        initial = {row["path"]: row["sha256"] for row in fixture_manifest["files"]}
         if baseline is not None:
-            initial = {
-                path: row["sha256"] for path, row in baseline.items()
-            }
+            initial = {path: row["sha256"] for path, row in baseline.items()}
         scoped = {
-            path: digest
-            for path, digest in initial.items()
-            if _matches_glob(Path(path), rule.path)
+            path: digest for path, digest in initial.items() if _matches_glob(Path(path), rule.path)
         }
         changed = sum(
-            current[path]["sha256"] != digest
-            for path, digest in scoped.items()
-            if path in current
+            current[path]["sha256"] != digest for path, digest in scoped.items() if path in current
         )
         unchanged = sum(
-            current[path]["sha256"] == digest
-            for path, digest in scoped.items()
-            if path in current
+            current[path]["sha256"] == digest for path, digest in scoped.items() if path in current
         )
         added = sorted(
-            path
-            for path in current.keys() - initial.keys()
-            if _matches_glob(Path(path), rule.path)
+            path for path in current.keys() - initial.keys() if _matches_glob(Path(path), rule.path)
         )
         removed = sorted(
-            path
-            for path in initial.keys() - current.keys()
-            if _matches_glob(Path(path), rule.path)
+            path for path in initial.keys() - current.keys() if _matches_glob(Path(path), rule.path)
         )
-        observed_count = (
-            changed
-            if rule.kind == "changed_files_min_count"
-            else unchanged
-        )
+        observed_count = changed if rule.kind == "changed_files_min_count" else unchanged
         passed = observed_count >= (rule.min_count or 0)
         observation = {
             "kind": rule.kind,
@@ -257,11 +228,7 @@ def observe_filesystem_rule(
                         "row_delta": delta,
                     }
                 )
-                observed = (
-                    delta
-                    if rule.kind == "sqlite_row_delta_min"
-                    else count
-                )
+                observed = delta if rule.kind == "sqlite_row_delta_min" else count
                 passed = passed and observed >= (rule.min_count or 0)
             observation["databases"] = databases
             observation["required_minimum"] = rule.min_count
