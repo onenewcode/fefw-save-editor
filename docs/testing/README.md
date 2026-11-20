@@ -7,6 +7,7 @@ optional local check; it is not run by CI.
 | --- | --- | --- |
 | Rust workspace tests | Save processing, application behavior, and headless UI workflows | Linux, macOS, and Windows CI jobs |
 | Python tool regressions | Fixture handling, scenario rules, reporting, and platform-driver test doubles | Linux fast-check job with `DISPLAY` unset; runs before platform builds |
+| Sync regressions | Main-only synchronization, retained history, and failure recovery | Temporary Git repositories and test doubles; no live platforms |
 | Native UI verification | Selected navigation markers against real window captures | Local Linux/X11 or macOS session with a disposable fixture |
 
 Rust tests own behavioral and layout assertions. Python regressions verify the helper package.
@@ -32,3 +33,22 @@ and cancelling or failing a confirmed directory change. The editor suite checks 
 draft review and save/discard scope. Assertions wait for restored inputs, pane content, table
 order and roster layout before checking the result. The layout suite checks both command bands
 at 800pt, 1000pt and 1280pt window widths. Native verification uses the current pane headings.
+
+## CNB verification
+
+GitHub and CNB use the current stable compiler and share catalog inputs from
+`.ci/config.json`. CNB validates main on push, manual/API triggers, and every six hours.
+Linux runs formatting, workflow lint, Python regressions, catalog/manifest verification,
+Clippy, all-target/documentation tests, UI/CLI builds, and compatibility tests on the MSRV
+from Cargo.toml. Native Windows x64 and macOS ARM64 nodes run platform tests and builds;
+missing nodes do not count as successful checks.
+
+The sync regressions cover fast-forwards in both directions, rewrites, rollback/deletion
+freezes, explicit recovery, bundle retention, failed reads/pushes, and concurrent updates:
+
+```bash
+python3 -m unittest discover -s tools/tests -p 'test_ci*.py'
+```
+
+These tests do not prove production permissions or Runner availability. See
+[CNB setup and recovery](../development/cnb.md) for deployment prerequisites.

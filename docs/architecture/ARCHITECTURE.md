@@ -13,7 +13,8 @@ Hexagonal architecture, mapped to the actual workspace source tree:
 | Domain | `crates/fefw-core/src/domain/` | [domain.md](domain.md) |
 | Infrastructure | `crates/fefw-core/src/infra/` | [infrastructure.md](infrastructure.md) |
 | Asset tool | `crates/fefw-extractor/src/` | [extractor.md](extractor.md) |
-| Build and release | `.github/` | [ci.md](ci.md) |
+| Build and release | `.github/`, `.cnb.yml`, `.cnb/`, `.ci/`, `tools/ci.py` | [ci.md](ci.md) |
+| Main synchronization | `tools/sync_main.py`, `.github/workflows/sync-main.yml` | [main-sync.md](main-sync.md) |
 | Save format | Save binary format | [save-format.md](save-format.md) |
 
 This is the top-level architecture document. It describes overall layering, workspace
@@ -122,7 +123,10 @@ flowchart TD
 ```text
 fefw-save-editor/
 ├── Cargo.toml                      # workspace + shared dependency versions
-├── .github/workflows/              # reusable CI and release publication
+├── .github/workflows/              # reusable CI, releases, main-only sync controller
+├── .cnb.yml                       # native three-platform CI and catch-up triggers
+├── .cnb/                          # Linux CI environment image
+├── .ci/config.json                # shared compiler and pinned catalog inputs
 ├── crates/
 │   ├── fefw-core/                  # engine + domain library (pure, no UI, no YAML)
 │   │   ├── src/
@@ -151,7 +155,7 @@ fefw-save-editor/
 │   └── fefw-extractor/             # extracted RomFS reader + rkyv catalog generator
 │       ├── src/                    # main, data, diagnostics, romfs, msbt, item_table, export
 │       └── tests/                  # CLI extraction logging and native item-kind regressions
-├── tools/                          # Catalog bootstrap, native UI verifier, headless regressions
+├── tools/                          # Catalog bootstrap, UI verification, native CI, main sync, regressions
 └── docs/
     ├── architecture/               # architectural specifications & save format
     ├── development/                # developer workflows (git-workflow, etc.)
@@ -183,7 +187,8 @@ UUID dependency.
 - [Infrastructure layer](infrastructure.md) — binary container, AST, pointer relocation, atomic persistence
 - [Game catalog data](data.md) — language-free topology, on-demand catalogs, No-Fallback
 - [Asset extraction tool](extractor.md) — RomFS/MSBT asset extractor, zero-copy catalog generator, structured diagnostics
-- [CI and release](ci.md) — staged checks, shared platform builds, catalog caching, and complete release publication
+- [CI and release](ci.md) — shared inputs, GitHub builds/releases, and native CNB verification
+- [Main synchronization](main-sync.md) — main-only fast-forward updates, retained objects, and persistent history protection
 - [Workspace toolbar](workspace-toolbar.md) — directory commands, slot selection, save and draft projection
 - [Presentation layer](presentation.md) — NSH shell, reactive state, views
 - [CLI adapter](cli.md) — `fefw-editor` commands and dependency boundary

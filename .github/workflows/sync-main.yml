@@ -1,0 +1,123 @@
+name: Sync main with CNB
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      initialize:
+        description: First run only; both main tips must already match.
+        type: boolean
+        default: false
+      resume:
+        description: Resume frozen sync after manually restoring and integrating history.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: cnb-main-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'onenewcode/fefw-save-editor' && github.ref == 'refs/heads/main' && vars.CNB_REPOSITORY != '' && vars.SYNC_APP_ID != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Locate the last durable snapshot
+        id: snapshot
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const { data } = await github.rest.actions.listArtifactsForRepo({
+              owner, repo, name: 'main-sync-state', per_page: 100
+            });
+            const artifact = data.artifacts.sort((a, b) => b.id - a.id)[0];
+            if (!artifact) {
+              if (context.payload.inputs?.initialize !== 'true') {
+                throw new Error('No sync snapshot: restore a trusted snapshot or initialize identical main tips manually.');
+              }
+              core.setOutput('refresh', 'true');
+              return;
+            }
+            if (context.payload.inputs?.initialize === 'true') {
+              throw new Error('Initialization cannot replace existing snapshots.');
+            }
+            if (artifact.expired) throw new Error('Latest snapshot expired; do not silently reinitialize.');
+            const { data: run } = await github.rest.actions.getWorkflowRun({
+              owner, repo, run_id: artifact.workflow_run.id
+            });
+            if (run.path !== '.github/workflows/sync-main.yml' || run.head_branch !== 'main' ||
+                !['schedule', 'workflow_dispatch'].includes(run.event) ||
+                run.head_repository.full_name !== `${owner}/${repo}`) {
+              throw new Error('Snapshot was not produced by the trusted main sync workflow.');
+            }
+            core.setOutput('artifact-id', artifact.id);
+            core.setOutput('run-id', run.id);
+            core.setOutput('refresh', String(Date.now() - Date.parse(artifact.created_at) > 7 * 86400 * 1000));
+      - name: Restore history and checkpoint
+        if: steps.snapshot.outputs.artifact-id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: main-sync-state
+          run-id: ${{ steps.snapshot.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/main-sync
+          merge-multiple: true
+      - name: Create GitHub push identity
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.SYNC_APP_ID }}
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+          repositories: fefw-save-editor
+      - name: Synchronize main without force
+        id: sync
+        env:
+          SYNC_GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          SYNC_CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          CNB_REPOSITORY: ${{ vars.CNB_REPOSITORY }}
+          INITIALIZE: ${{ inputs.initialize }}
+          RESUME: ${{ inputs.resume }}
+          SYNC_STATE: ${{ runner.temp }}/main-sync
+          REFRESH_SNAPSHOT: ${{ steps.snapshot.outputs.refresh }}
+        run: |
+          [[ "$CNB_REPOSITORY" =~ ^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$ ]]
+          test -n "$SYNC_CNB_TOKEN"
+          args=()
+          if [[ "$INITIALIZE" == true ]]; then args+=(--initialize); fi
+          if [[ "$RESUME" == true ]]; then args+=(--resume); fi
+          before=$(sha256sum "$SYNC_STATE/state.json" "$SYNC_STATE/history.bundle" 2>/dev/null || true)
+          status=0
+          python tools/sync_main.py \
+            --github "https://github.com/$GITHUB_REPOSITORY.git" \
+            --cnb "https://cnb.cool/$CNB_REPOSITORY.git" \
+            --state-dir "$SYNC_STATE" "${args[@]}" || status=$?
+          if [[ -s "$SYNC_STATE/state.json" && -s "$SYNC_STATE/history.bundle" ]]; then
+            after=$(sha256sum "$SYNC_STATE/state.json" "$SYNC_STATE/history.bundle")
+            if [[ "$before" != "$after" || "$REFRESH_SNAPSHOT" == true ]]; then
+              echo 'snapshot-ready=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          exit "$status"
+      - name: Retain checkpoint and observed Git objects, including frozen runs
+        if: ${{ !cancelled() && steps.sync.outputs.snapshot-ready == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: main-sync-state
+          path: |
+            ${{ runner.temp }}/main-sync/state.json
+            ${{ runner.temp }}/main-sync/history.bundle
+          if-no-files-found: error
+          retention-days: 90

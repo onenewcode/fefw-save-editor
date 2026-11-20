@@ -22,8 +22,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  CATALOG_TAG: data-v1
-  CATALOG_SHA256: 369faf6fed131787a53dcbb388a844a3b23258578df8562747b5f9bbe4d17b92
 
 defaults:
   run:
@@ -34,8 +32,18 @@ jobs:
     name: Fast checks
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      catalog-repository: ${{ steps.config.outputs.catalog-repository }}
+      catalog-tag: ${{ steps.config.outputs.catalog-tag }}
+      catalog-sha256: ${{ steps.config.outputs.catalog-sha256 }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Read shared build configuration
+        id: config
+        run: python tools/ci.py config
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -66,6 +74,10 @@ jobs:
     needs: checks
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    env:
+      CATALOG_REPOSITORY: ${{ needs.checks.outputs.catalog-repository }}
+      CATALOG_TAG: ${{ needs.checks.outputs.catalog-tag }}
+      CATALOG_SHA256: ${{ needs.checks.outputs.catalog-sha256 }}
     strategy:
       fail-fast: false
       matrix:
@@ -106,7 +118,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p .cache
-          gh release download "$CATALOG_TAG" --repo onenewcode/fefw-save-editor \
+          gh release download "$CATALOG_TAG" --repo "$CATALOG_REPOSITORY" \
             --pattern fefw-assets-data.tar.zst --dir .cache
       - name: Verify and extract catalog
         run: |

@@ -9,6 +9,8 @@ provide optional desktop UI verification and offline regression tests.
 | `ui_verification/` | Driver, platform adapters, OCR, visual oracle, fixture isolation, reporting |
 | `tests/` | Regression tests for the verification package (never launch the app) |
 | `fetch_data.sh` | Bootstrap `crates/fefw-assets/data/` from a GitHub Release asset |
+| `ci.py` | Validate shared CI inputs and run native CNB verification |
+| `sync_main.py` | Main-only bidirectional fast-forward sync with retained Git objects and freeze-on-rewrite |
 
 ## Setup
 
@@ -48,10 +50,33 @@ tar and Zstandard. It reads `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token
 the archive manifest and checks the detached SHA-256 when the release provides one. Rust builds
 require the common archive and a language archive.
 
-CI pins the catalog tag and SHA-256 in `ci.yml`; every job uses the current stable compiler.
-Each platform verifies the cached or downloaded archive before extraction without compiling
-the extractor first. Release jobs retain that data after verification and attach the original
-archive with a generated SHA-256 sidecar.
+CI pins catalog inputs in `.ci/config.json`; normal verification and release jobs use
+the current stable compiler. Each platform verifies cached or downloaded archives before
+extraction. Release jobs retain that data and attach the original archive and checksum.
+
+## CNB and main synchronization
+
+See [CNB setup and recovery](../docs/development/cnb.md) for repository setup, App/token
+credentials, native Windows/Mac nodes, initialization, and frozen-state recovery. The scripts
+do not provision repositories or write credentials.
+Use the official `cnb` CLI for remote repository administration, build triggering, and
+status/log checks; the guide includes the exact commands and the OAuth scope limitation
+on repository creation. Git remains responsible for transferring commits.
+
+The new tools use Python 3.12's standard library. Synchronization regressions use temporary
+local Git repositories; they never contact GitHub or CNB:
+
+```bash
+python3 -m unittest discover -s tools/tests -p 'test_ci*.py'
+```
+
+`python3 tools/ci.py config` validates shared inputs. CNB invokes `linux` for full Linux
+verification plus MSRV, or `platform --expected-host <triple>` on native Windows/Mac hosts.
+These commands install Rust and fetch the pinned catalog if absent. A corrupt cache fails
+before extraction.
+CNB uses its temporary build token to read the pinned same-repository commit attachment.
+Outside CNB, private GitHub release assets use `FEFW_CATALOG_TOKEN` (or
+`GH_TOKEN`/`GITHUB_TOKEN`) through the release-asset API.
 
 ## Native navigation verification
 
