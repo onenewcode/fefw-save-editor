@@ -74,12 +74,12 @@ sync it back into the session.
 | `locales/*.yml` | Runtime UI translation packs (`en-US`, `zh-CN`, `ja-JP`, ...) |
 | `src/main.rs` | platform entry point (`run_app`) with dual logging (console + file) and backup path init |
 | `src/lib.rs` | presentation library root declaring modules and public re-exports |
-| `src/paths.rs` | `AppPaths` dedicated directory resolution (`app_dir`, `logs_dir`, `log_file`, `backups_dir`, `config_file`) |
+| `src/paths.rs` | `AppPaths` dedicated directory resolution (`app_dir`, `logs_dir`, `log_file`, `backups_dir`, `config_file`); `FEFW_APP_DIR` overrides the directory and is read once at startup |
 | `src/config.rs` | JSON configuration for `last_game_folder`, `current_language` and `theme_mode`, written through a temporary file and rename when the folder or preferences change |
 | `src/app.rs` | root layout, shell signals, route and tab selection, per-file roster and table state, history query and order, and overlays |
 | `src/state/mod.rs` | state module definitions and unified re-exports |
-| `src/state/workspace.rs` | `AppState`, document and stable-record numeric batch submission, unit-index-to-record resolution, flag display name resolution and mutation intents, legacy domain commands, language & theme preferences, and slot navigation |
-| `src/state/operations.rs` | `WorkspaceCoordinator` sequential orchestrator for workspace open, intent dispatch, transactional save, version restore, and export; successful save paths reconcile the legacy dirty flag |
+| `src/state/workspace.rs` | `AppState`, which captures its application directory in `new_in` (history and configuration paths derive from it, so a running app never rereads the process environment), document and stable-record numeric batch submission, unit-index-to-record resolution, flag display name resolution and mutation intents, legacy domain commands, language & theme preferences, and slot navigation |
+| `src/state/operations.rs` | `WorkspaceCoordinator` sequential orchestrator for workspace open (`OpenJob::new` takes the app directory from the state rather than resolving it), intent dispatch, transactional save, version restore, and export; successful save paths reconcile the legacy dirty flag |
 | `src/state/drafts.rs` | `DraftTable`, `FieldDraft`, in-flight input tracking and validation |
 | `src/state/navigation.rs` | `ActiveView` and `Tab` enums, plus `NavigationState` and `DocumentViewState` definitions |
 | `src/state/history.rs` | History sub-mode enum, selected restore/export and comparison version IDs, and catalog revision |
@@ -133,7 +133,7 @@ sync it back into the session.
 | `tests/headless_ui_workflows.rs` | headless welcome, view switching and settings access |
 | `tests/headless_workspace_workflows.rs` | headless folder selection and validation, previous/next file navigation, and save-to-history workflow |
 | `tests/locale_contract.rs` | strict locale translation parity and format parameter contract verification |
-| `tests/support/mod.rs` | shared headless test harness and app scaffolding |
+| `tests/support/mod.rs` | shared headless test harness and app scaffolding: `IsolatedApp` builds a temporary application directory per test, `start_headless` hands it to the app through `FEFW_APP_DIR` under a lock held only until the first frame mounts, and `wait_selected`/`wait_deselected` poll reactive state instead of reading one frame |
 | `tests/ui_redesign_tests.rs` | workspace open and root `Global` exclusion, scoped discard, dirty tracking, draft guards, save, restore, and clean export |
 | `tests/ui_fixture_export.rs` | opt-in export of the synthetic workspace fixture (`FEFW_EXPORT_UI_FIXTURE`) for screen-by-screen manual review |
 | `src/ui/list_item.rs` | selectable master-list rows (`ui_selectable_row`) with selection, hover, focus, and accessible name |

@@ -1,6 +1,6 @@
 //! WorkspaceCoordinator: sequential coordinator for workspace actions, intents, save, restore, export.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use fefw_core::app::workspace::changes::{DiscardScope, PendingChangeSet};
 use fefw_core::app::workspace::coverage::CoveragePolicy;
@@ -16,7 +16,6 @@ use fefw_core::infra::persist::{self, PlanAction, PlanActionKind, SavePlan};
 use fefw_core::infra::sniffer::SlotInfo;
 use fefw_core::infra::workspace_reader::{CapturedFile, FileCapability, WorkspaceReader};
 
-use crate::paths::AppPaths;
 use crate::state::workspace::AppState;
 
 pub struct WorkspaceCoordinator;
@@ -103,7 +102,11 @@ pub struct OpenedWorkspace {
 
 impl OpenJob {
     /// Builds the job for a folder, or rejects a path that is not a directory up front.
-    pub fn new(folder_path: PathBuf) -> Result<Self> {
+    ///
+    /// `app_dir` is the running app's own directory: the caller passes the one its state captured
+    /// at startup instead of resolving it here, so an app never reads the process environment
+    /// after construction.
+    pub fn new(folder_path: PathBuf, app_dir: &Path) -> Result<Self> {
         if !folder_path.is_dir() {
             return Err(SaveError::Corrupted(format!(
                 "Path is not a directory: {:?}",
@@ -111,9 +114,7 @@ impl OpenJob {
             )));
         }
         let workspace_id = WorkspaceId::from_folder_path(&folder_path);
-        let history_dir = AppPaths::app_dir()
-            .join("history")
-            .join(workspace_id.to_string());
+        let history_dir = app_dir.join("history").join(workspace_id.to_string());
         Ok(Self {
             folder_path,
             workspace_id,
@@ -288,7 +289,7 @@ impl WorkspaceCoordinator {
 
     /// Open a save folder as a managed workspace (synchronous composition of the job).
     pub fn open_folder(state: &mut AppState, folder_path: PathBuf) -> Result<()> {
-        let job = OpenJob::new(folder_path)?;
+        let job = OpenJob::new(folder_path, &state.app_dir)?;
         let opened = job.execute()?;
         Self::apply_open(state, opened)
     }

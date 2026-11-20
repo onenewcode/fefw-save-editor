@@ -68,6 +68,12 @@ pub struct AppState {
     pub available_slots: Vec<SlotInfo>,
     pub active_slot_idx: usize,
     pub config: AppConfig,
+    /// Where this app keeps its configuration and history.
+    ///
+    /// Captured when the state is built so a running app never reads the process environment
+    /// again: one process can host several apps, each with its own directory, which is what
+    /// lets the integration tests run in parallel.
+    pub app_dir: PathBuf,
 
     // Active domain working copy for views
     pub save_file: Option<SaveFile>,
@@ -126,7 +132,12 @@ impl Default for AppState {
 #[allow(dead_code)]
 impl AppState {
     pub fn new() -> Self {
-        let config = AppConfig::load();
+        Self::new_in(crate::paths::AppPaths::app_dir())
+    }
+
+    /// Builds the state for an app that keeps its files in `app_dir`.
+    pub fn new_in(app_dir: PathBuf) -> Self {
+        let config = AppConfig::load_from(&app_dir.join("config.json"));
         let i18n = Arc::new(UiI18n::new());
         let mut status_message = if i18n.list_locales().is_empty() {
             Some((NO_UI_LOCALES_MESSAGE.to_string(), true))
@@ -186,12 +197,23 @@ impl AppState {
             available_slots: Vec::new(),
             active_slot_idx: 0,
             config,
+            app_dir,
 
             save_file: None,
             selected_unit_idx: 0,
             convoy_search: String::new(),
             flag_search: String::new(),
         }
+    }
+
+    /// Where this app keeps its configuration file.
+    pub fn config_file(&self) -> PathBuf {
+        self.app_dir.join("config.json")
+    }
+
+    /// Persists the current preferences into the app's own directory.
+    pub fn save_config(&self) {
+        self.config.save_to(&self.config_file());
     }
 
     pub fn load_last_session(&mut self) -> bool {
@@ -246,7 +268,7 @@ impl AppState {
         }
         self.current_language = self.i18n.current_locale();
         self.config.current_language = Some(self.current_language.clone());
-        self.config.save();
+        self.save_config();
         info!(
             locale = %code,
             catalog = locale.catalog_code(),
@@ -260,7 +282,7 @@ impl AppState {
     pub fn set_theme_mode(&mut self, mode: ThemeMode) {
         self.theme_mode = mode;
         self.config.theme_mode = Some(mode.config_value().to_string());
-        self.config.save();
+        self.save_config();
     }
 
     pub fn t(&self, key: &str) -> String {
@@ -474,7 +496,7 @@ impl AppState {
         }) {
             Ok(_) => {
                 self.config.last_game_folder = Some(folder);
-                self.config.save();
+                self.save_config();
                 true
             }
             Err(e) => {
