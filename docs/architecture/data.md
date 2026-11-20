@@ -107,7 +107,12 @@ The generated catalog is distributed outside the Git tree as a GitHub Release as
 
 `tools/fetch_data.sh` runs `FEFW_DATA_BOOTSTRAP=1 cargo run --quiet -p fefw-extractor -- data fetch`
 for a fresh local checkout. The flag allows building the extractor, which depends on
-`fefw-assets`, before the first download. CI pins the catalog tag and SHA-256 directly in
-`ci.yml`. Each platform verifies the cached or downloaded archive before extracting it,
-without bootstrapping the extractor. Releases reuse the verified data on the same runner
-and attach the original catalog archive with a generated SHA-256 sidecar.
+`fefw-assets`, before the first download. CI pins the catalog tag and SHA-256 in
+`.ci/config.json`. GitHub platforms verify the cached or downloaded archive before extraction,
+without bootstrapping the extractor. Releases reuse verified data on the same runner and
+attach the original catalog archive with a generated SHA-256 sidecar.
+
+CNB uses an identical bootstrap copy attached to the same repository's pinned commit in
+`cnb_catalog`. Its temporary build token downloads that attachment with code-read access;
+the same SHA-256 and extractor manifest checks apply. This adds no Git tag or persistent
+GitHub credential and does not alter the extractor's GitHub release commands.

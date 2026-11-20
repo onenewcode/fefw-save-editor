@@ -1,14 +1,16 @@
 # Tools
 
-`fetch_data.sh` prepares the catalog required by local Rust builds. The Python verifier runs
-native navigation checks; its regressions run headless.
+`fetch_data.sh` prepares the catalog required by local Rust builds. The Python tools run
+optional native UI verification and the CI/sync helpers; their regressions run headless.
 
 | Path | Purpose |
 | --- | --- |
 | `verify_ui.py` | Native navigation verification on Linux/X11 and macOS |
 | `ui_verification/` | Driver, adapters, OCR, visual oracle, fixtures, reporting |
-| `tests/` | Headless regressions for the verifier |
+| `tests/` | Headless regressions for the verifier and the sync tools |
 | `fetch_data.sh` | Bootstrap `crates/fefw-assets/data/` |
+| `ci.py` | Validate shared CI inputs and run native CNB verification |
+| `sync_main.py` | Main-only bidirectional fast-forward sync with retained objects and freeze-on-rewrite |
 
 ## Setup
 
@@ -32,6 +34,28 @@ tools/fetch_data.sh          # FEFW_DATA_RELEASE_TAG selects the release
 Fetch verifies the archive manifest and, when present, the detached SHA-256 sidecar. Rust builds
 need both the common archive and a language archive; `crates/fefw-assets/build.rs` fails without
 them.
+
+CI pins catalog inputs in `.ci/config.json`; each platform verifies cached or downloaded
+archives before extraction, and release jobs attach the original archive with a checksum.
+
+## CNB and main synchronization
+
+Setup, credentials, native Windows/Mac nodes, and frozen-state recovery are covered in
+[CNB setup](../docs/development/cnb.md); these scripts never provision repositories or write
+credentials. Use the official `cnb` CLI for repository administration, builds, and logs; Git
+remains responsible for transferring commits.
+
+`python3 tools/ci.py config` validates shared inputs. CNB runs `ci.py linux` for full Linux
+verification plus MSRV, or `ci.py platform --expected-host <triple>` on native hosts; both install
+Rust and fetch the pinned catalog when absent, and a corrupt cache fails before extraction. CNB
+reads the pinned same-repository commit attachment with its build token; outside CNB, private
+release assets use `FEFW_CATALOG_TOKEN` (or `GH_TOKEN`/`GITHUB_TOKEN`).
+
+Sync regressions run on temporary local repositories and never contact GitHub or CNB:
+
+```bash
+python3 -m unittest discover -s tools/tests -p 'test_ci*.py'
+```
 
 ## Native verification
 
