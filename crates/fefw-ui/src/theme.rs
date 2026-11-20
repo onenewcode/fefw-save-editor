@@ -62,6 +62,10 @@ pub mod colors {
     pub const BG_SIDEBAR: AdaptiveColor = AdaptiveColor::rgb(0xF1F5F9, 0x11141A); // Slate-100 sidebar / Neutral dark sidebar
     pub const BG_CARD: AdaptiveColor = AdaptiveColor::rgb(0xFFFFFF, 0x1C2128); // Pure white card / Layer-2 elevated card surface
     pub const BG_CARD_SUBTLE: AdaptiveColor = AdaptiveColor::rgb(0xF8FAFC, 0x22272E); // Raised row / Zebra alternating row
+    // Segmented-control surfaces: the track recedes from the card, and the unselected hover
+    // wash sits between the track and the chosen segment, never above it.
+    pub const BG_CONTROL_TRACK: AdaptiveColor = AdaptiveColor::rgb(0xF1F5F9, 0x161B22); // Recessed choice track
+    pub const BG_CONTROL_HOVER: AdaptiveColor = AdaptiveColor::rgb(0xE4EAF1, 0x252C35); // Unselected option hover
     pub const BG_INPUT: AdaptiveColor = AdaptiveColor::rgb(0xFFFFFF, 0x0D1117); // White input / Recessed dark input well
     pub const BG_STATUS: AdaptiveColor = AdaptiveColor::rgb(0xE2E8F0, 0x090D12); // Slate-200 status strip / Grounded baseline
     pub const BACKDROP: AdaptiveColor = AdaptiveColor::rgb(0x000000, 0x000000);

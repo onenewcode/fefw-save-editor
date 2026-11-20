@@ -16,8 +16,8 @@ use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
 use crate::components::{
-    ToolbarProps, WorkspaceShellProps, render_status_bar, render_toolbar, render_welcome_screen,
-    render_workspace_shell,
+    ToolbarProps, WorkspaceShellProps, pick_game_folder, render_status_bar, render_toolbar,
+    render_welcome_screen, render_workspace_shell,
 };
 use crate::state::{ActiveView, AppState, Tab};
 use crate::theme::colors;
@@ -114,14 +114,14 @@ pub fn FefwSaveEditorApp(
     _props: FefwSaveEditorAppProps,
     _cx: Scope<FefwSaveEditorAppEvent>,
 ) -> impl IntoElement {
-    let pending_change_count = signal(0usize);
+    let toolbar_snapshot = signal(crate::state::ToolbarSnapshot::default());
     let state = stored({
         let mut s = AppState::new();
-        s.pending_change_count = Some(pending_change_count);
+        s.toolbar_snapshot = Some(toolbar_snapshot);
         s.load_last_session();
         s
     });
-    state.with(|s| s.refresh_pending_change_count());
+    state.with(|s| s.refresh_toolbar_snapshot());
     let initial_has_save = state.with(|s| s.session.is_some());
     let initial_dirty = state.with(|s| s.is_dirty());
     let initial_status = state.with(|s| s.status_message.clone());
@@ -300,35 +300,28 @@ pub fn FefwSaveEditorApp(
     );
     effect(move || {
         let _ = file_revision.get();
-        state.with(|s| s.refresh_pending_change_count());
+        state.with(|s| s.refresh_toolbar_snapshot());
     });
     effect(move || {
         let _ = drafts_revision.get();
-        state.with(|s| s.refresh_pending_change_count());
+        state.with(|s| s.refresh_toolbar_snapshot());
     });
     effect(move || {
         let _ = is_dirty.get();
-        state.with(|s| s.refresh_pending_change_count());
+        state.with(|s| s.refresh_toolbar_snapshot());
     });
-    let confirm_folder = move || {
-        let raw_path = folder_dialog_path.get();
-        let folder = PathBuf::from(raw_path.trim());
-        if raw_path.trim().is_empty() || !folder.is_dir() {
-            folder_dialog_error.set(Some(state.with(|s| s.t("directory_dialog.invalid_path"))));
-            return;
-        }
-
+    // Every folder entry point uses one load path so a successful open resets view state exactly once.
+    let load_folder: Rc<dyn Fn(PathBuf) -> Result<(), String>> = Rc::new(move |folder: PathBuf| {
         let (loaded, status, dirty) = state.with(|s| {
-            s.load_folder(folder);
-            (s.session.is_some(), s.status_message.clone(), s.is_dirty())
+            let loaded = s.load_folder(folder);
+            (loaded, s.status_message.clone(), s.is_dirty())
         });
         status_text.set(status.clone());
         if !loaded {
-            folder_dialog_error.set(status.map(|(message, _)| message));
-            return;
+            return Err(status
+                .map(|(message, _)| message)
+                .unwrap_or_else(|| state.with(|s| s.t("status.open_failed"))));
         }
-        folder_dialog_error.set(None);
-        folder_dialog_open.set(false);
         roster_queries.borrow_mut().clear();
         roster_query_file.set(None);
         roster_search.set(String::new());
@@ -341,8 +334,6 @@ pub fn FefwSaveEditorApp(
         flags_tracked.set(None);
         supports_states.borrow_mut().clear();
         supports_tracked.set(None);
-        // The history catalog belongs to the folder, not to a file: a different folder has a
-        // different set of versions, so its filter and order start from the defaults.
         history_search.set(String::new());
         history_sort_descending.set(true);
         has_save.set(true);
@@ -350,7 +341,61 @@ pub fn FefwSaveEditorApp(
         active_tab.set(Tab::Units);
         active_view.set(ActiveView::Editor(Tab::Units));
         file_revision.update(|value| *value = value.wrapping_add(1));
+        Ok(())
+    });
+
+    let confirm_load_folder = Rc::clone(&load_folder);
+    let confirm_folder = move || {
+        let raw_path = folder_dialog_path.get();
+        let folder = PathBuf::from(raw_path.trim());
+        if raw_path.trim().is_empty() || !folder.is_dir() {
+            folder_dialog_error.set(Some(state.with(|s| s.t("directory_dialog.invalid_path"))));
+            return;
+        }
+        match (*confirm_load_folder)(folder) {
+            Ok(()) => {
+                folder_dialog_error.set(None);
+                folder_dialog_open.set(false);
+            }
+            Err(message) => folder_dialog_error.set(Some(message)),
+        }
     };
+
+    let pick_folder: Rc<dyn Fn(PathBuf)> = {
+        let load_folder = Rc::clone(&load_folder);
+        Rc::new(move |folder: PathBuf| {
+            folder_dialog_path.set(folder.display().to_string());
+            match (*load_folder)(folder) {
+                Ok(()) => {
+                    folder_dialog_error.set(None);
+                    folder_dialog_open.set(false);
+                }
+                Err(message) => {
+                    folder_dialog_error.set(Some(message));
+                    folder_dialog_open.set(true);
+                }
+            }
+        })
+    };
+    let root_owner = Owner::current();
+    let open_folder_picker: Rc<dyn Fn()> = {
+        let pick_folder = Rc::clone(&pick_folder);
+        Rc::new(move || {
+            pick_game_folder(
+                root_owner,
+                state,
+                folder_dialog_open,
+                folder_dialog_path,
+                folder_dialog_error,
+                {
+                    let pick_folder = Rc::clone(&pick_folder);
+                    move |folder: PathBuf| (*pick_folder)(folder)
+                },
+            );
+        })
+    };
+    let welcome_picker = Rc::clone(&open_folder_picker);
+    let close_confirm_picker = Rc::clone(&open_folder_picker);
 
     view()
         .flex_col()
@@ -370,14 +415,13 @@ pub fn FefwSaveEditorApp(
                 settings_open,
                 close_confirm_open,
                 folder_dialog_open,
-                folder_dialog_path,
-                folder_dialog_error,
                 lang_signal,
                 file_revision,
                 drafts_revision,
-                pending_change_count,
+                toolbar_snapshot,
                 open_folder_after_close,
             },
+            Rc::clone(&open_folder_picker),
         ))
         // 2. Main Workspace: Welcome Screen when no save, Full Workbench when save loaded
         .child(when(
@@ -387,8 +431,7 @@ pub fn FefwSaveEditorApp(
                     state,
                     lang_signal,
                     folder_dialog_open,
-                    folder_dialog_path,
-                    folder_dialog_error,
+                    Rc::clone(&welcome_picker),
                 )
             },
         ))
@@ -452,33 +495,26 @@ pub fn FefwSaveEditorApp(
             move || {
                 let _ = lang_signal.get();
                 ConfirmDialogProps {
-                    title: state.with(|s| s.t("settings.close_confirm_title")),
-                    message: state.with(|s| s.t("settings.close_confirm_desc")),
+                    title: state.with(|s| s.t("toolbar.change_folder_title")),
+                    message: state.with(|s| s.t("toolbar.change_folder_desc")),
                     variant: DialogVariant::Warning,
                     badge_text: state.with(|s| s.t("dialog.warning")),
-                    confirm_text: state.with(|s| s.t("settings.discard_close")),
+                    confirm_text: state.with(|s| s.t("toolbar.change_folder_confirm")),
                     cancel_text: state.with(|s| s.t("action.cancel")),
                 }
             },
             move || {
-                let status = state.with(|s| {
-                    s.close_file();
-                    s.status_message.clone()
-                });
-                status_text.set(status);
-                has_save.set(false);
-                is_dirty.set(false);
                 if open_folder_after_close.get() {
                     open_folder_after_close.set(false);
-                    folder_dialog_path.set(state.with(|s| {
-                        s.config
-                            .last_game_folder
-                            .as_ref()
-                            .map(|path| path.display().to_string())
-                            .unwrap_or_default()
-                    }));
-                    folder_dialog_error.set(None);
-                    folder_dialog_open.set(true);
+                    (*close_confirm_picker)();
+                } else {
+                    let status = state.with(|s| {
+                        s.close_file();
+                        s.status_message.clone()
+                    });
+                    status_text.set(status);
+                    has_save.set(false);
+                    is_dirty.set(false);
                 }
             },
             move || {

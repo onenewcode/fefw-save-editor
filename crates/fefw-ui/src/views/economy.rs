@@ -160,7 +160,7 @@ pub fn economy_pane(
                                 s.drafts.remove("economy:karma");
                             });
                             is_dirty.set(state.with(|s| s.is_dirty()));
-                            state.with(|s| s.refresh_pending_change_count());
+                            state.with(|s| s.refresh_toolbar_snapshot());
                             gold_sig.set(9_999_999);
                             renown_sig.set(999_999);
                             karma_sig.set(999_999);
@@ -282,7 +282,7 @@ pub fn economy_pane(
                                         s.is_dirty()
                                     });
                                     is_dirty.set(dirty);
-                                    state.with(|s| s.refresh_pending_change_count());
+                                    state.with(|s| s.refresh_toolbar_snapshot());
                                 },
                             )),
                         )),
@@ -328,7 +328,7 @@ fn currency_control_row(
             s.is_dirty()
         });
         is_dirty.set(dirty);
-        state.with(|s| s.refresh_pending_change_count());
+        state.with(|s| s.refresh_toolbar_snapshot());
     });
 
     // Fixed lane for the numeric field: the range hint inside it changes width with the

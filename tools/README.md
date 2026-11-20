@@ -1,57 +1,68 @@
 # Tools
 
-The catalog bootstrap script prepares game data required for Rust builds. The Python tools
-provide optional desktop UI verification and offline regression tests.
+`fetch_data.sh` prepares the catalog required by local Rust builds. The root tools provide
+optional native UI verification; CI and repository synchronization live in `tools/ci/`.
 
 | Path | Purpose |
 | --- | --- |
-| `verify_ui.py` | Native navigation verification on Linux/X11 and macOS. The Windows adapter is blocked by fixture preparation on standard Windows Python. |
-| `ui_verification/` | Driver, platform adapters, OCR, visual oracle, fixture isolation, reporting |
-| `tests/` | Regression tests for the verification package (never launch the app) |
-| `fetch_data.sh` | Bootstrap `crates/fefw-assets/data/` from a GitHub Release asset |
+| `verify_ui.py` | Native navigation verification on Linux/X11 and macOS |
+| `ui_verification/` | Driver, adapters, OCR, visual oracle, fixtures, reporting |
+| `tests/` | Headless regressions for the UI verifier |
+| `ci/tests/` | Headless regressions for GitHub/CNB main synchronization |
+| `fetch_data.sh` | Bootstrap `crates/fefw-assets/data/` |
+| `ci/ci.py` | Shared CI input validation, fast checks, and CNB Linux verification |
+| `ci/sync_main.py` | GitHub-main-to-CNB fast-forward mirror with retained history and freeze-on-rewrite |
 
 ## Setup
 
-The verifier requires Python 3.12 or later. Install its Python dependencies with `uv`.
+Python 3.12 or later, installed with `uv`:
 
 ```bash
 cd tools && uv sync
 ```
 
-Native verification needs Tesseract plus the client-specific tools listed in
-[Cross-Platform Driver](../docs/testing/cross-platform-driver.md):
+Native verification also needs `tesseract` and the platform tools: `xdotool` and ImageMagick
+`import` on Linux/X11, `swiftc` and `screencapture` on macOS, `powershell` on Windows. Standard
+Windows Python lacks the descriptor-relative `O_NOFOLLOW` support that fixture preparation needs,
+so a Windows run reports `not_verified` before launching the app.
 
-- Linux/X11: `xdotool`, ImageMagick `import`, `tesseract`, and `DISPLAY`.
-- macOS: `swiftc` (Xcode Command Line Tools), `screencapture`, and `tesseract`. The Swift probe
-  checks Accessibility trust before launch. Screen Recording access is separate and can affect
-  window discovery or capture later in the run.
-- Windows: the adapter uses `powershell` and `tesseract`. Standard Windows Python lacks the
-  descriptor-relative `O_NOFOLLOW` support needed for fixture preparation. The run returns
-  `not_verified` before launching the app or checking the adapter's tools.
-
-When preflight identifies an unavailable capability, it reports the requirement and exits 2.
-Failures while executing a tool or capturing the window can exit 1. The CLI uses native capture;
-the Python regressions supply their own test doubles.
-
-## Catalog data bootstrap
-
-`crates/fefw-assets/data/` comes from a release asset. The default command selects a release
-carrying the catalog. Use `--tag data-v1` to pin that tag, or set `FEFW_DATA_RELEASE_TAG` when
-running without `--tag`.
+## Catalog data
 
 ```bash
-tools/fetch_data.sh
+tools/fetch_data.sh          # FEFW_DATA_RELEASE_TAG selects the release
 ```
 
-The script invokes the Rust extractor, which uses `curl` for downloads and Rust libraries for
-tar and Zstandard. It reads `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`. Fetch verifies
-the archive manifest and checks the detached SHA-256 when the release provides one. Rust builds
-require the common archive and a language archive.
+Fetch verifies the archive manifest and, when present, the detached SHA-256 sidecar. Rust builds
+need both the common archive and a language archive; `crates/fefw-assets/build.rs` fails without
+them.
 
-## Native navigation verification
+CI pins catalog inputs in `.ci/config.json`; each platform verifies cached or downloaded
+archives before extraction, and release jobs attach the original archive with a checksum.
 
-From the repository root, export a synthetic save to a fresh directory. Then pass that directory
-and an existing UI binary to the verifier.
+## CNB and main synchronization
+
+GitHub is authoritative; the sync controller reads its `main` and writes only the CNB mirror.
+These scripts never provision
+repositories or write credentials. Use the official `cnb` CLI for repository administration,
+builds, and logs; Git transfers commits.
+
+`python3 tools/ci/ci.py config` validates shared inputs. GitHub Actions calls `fast` and `tools`
+before its platform jobs. CNB runs `fast` followed by `linux` on mirrored `main`, so Linux tests
+cannot start after a failed fast check. The shared script fetches the pinned catalog when absent
+and rejects a corrupt cache before extraction. CNB reads the pinned same-repository commit
+attachment with its build token; outside CNB, private release assets use `FEFW_CATALOG_TOKEN`
+(or `GH_TOKEN`/`GITHUB_TOKEN`).
+
+Sync regressions run on temporary local repositories and never contact GitHub or CNB:
+
+```bash
+python3 -m unittest discover -s tools/ci/tests -p 'test_*.py'
+```
+
+## Native verification
+
+Export a synthetic save to a fresh directory, then point the verifier at it and at an existing
+binary:
 
 ```bash
 fixture_dir="$(mktemp -d)"
@@ -62,84 +73,61 @@ tools/.venv/bin/python tools/verify_ui.py \
   --app-bin target/debug/fefw-ui
 ```
 
-An explicitly chosen real save folder can also serve as the fixture if it meets the copy
-requirements below. The runner launches the app against the private copy.
-
-### Fixture and application isolation
-
-Each invocation allocates a new retained `native-verify-*` directory under the output root and
-copies regular files and directories into its private `workspace`. The exact root entry `Global`
-is skipped by name before any stat, open, or recursion. The copy resolves the root, so ancestor
-aliases such as macOS `/var` and `/tmp` work. Pass a real directory as the final path component.
-A symbolic link in that position can pass the copy and then fail the final integrity check,
-which uses the original path spelling. Descendant links and special entries fail preparation.
-The copy uses descriptor-relative `O_NOFOLLOW`, bounds file reads to their initial length, and
-fails on detected identity changes. Keep the source quiescent during the run.
-
-Each session, language, and theme combination gets a private `FEFW_APP_DIR`, `FEFW_BACKUP_DIR`,
-and `config.json`. The loaded configuration points to the copied workspace. Welcome points to an
-absent path inside the run. A `fresh_launch` restarts the app with the same configuration and
-workspace for that combination. The runner overrides inherited application and backup paths and
-terminates only its own child. Testing window close or LeaveIntent requires a separate workflow.
-
-### Options
+Each run keeps a `native-verify-*` directory with a private workspace copy and one configuration
+per session, language, and theme. The copy skips the exact root `Global` entry, rejects
+descendant links and special files, bounds reads to their initial length, and fails on identity
+changes; keep the source quiescent. The runner overrides inherited application paths and
+terminates only its own child.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--fixture-dir` | Required | Fixture directory to copy; the source is never modified |
-| `--app-bin` | `target/debug/fefw-ui` | Existing executable to launch |
-| `--cli-bin` | `target/debug/fefw-editor` | Production CLI used for `history.redb` assertions (`history_versions_min` / `history_version_delta_min`) |
-| `--output-dir` | `target/test-reports` | Parent for a new retained run directory |
-| `--scenario-plan` | Built-in ten-scene plan | JSON plan with scenes, actions, OCR markers, and a `required_functions` mapping |
-| `--window-title` | `FEFW Save Editor` | Title fragment matched together with the launched PID |
-| `--timeout` | `8.0` | Window-discovery timeout in seconds, greater than 0 and at most 60 |
-| `--settle` | `0.4` | Delay after actions and before final capture (0–10 seconds) |
-| `--ocr-language` | `eng` | Custom-plan default Tesseract language expression |
-| `--language` | `en-US` | Custom-plan default UI and catalog locale (`en-US`, `ja-JP`, `zh-CN`) |
-| `--theme` | `Dark` | Custom-plan default appearance (`System`, `Light`, `Dark`) |
-| `--xdotool-path` | PATH lookup | Explicit `xdotool` executable |
-| `--import-path` | PATH lookup | Explicit ImageMagick `import` executable |
-| `--screencapture-path` | PATH lookup | Explicit macOS `screencapture` executable |
-| `--swiftc-path` | PATH lookup | Explicit Swift compiler for the macOS probe |
-| `--powershell-path` | PATH lookup | Explicit Windows PowerShell executable |
-| `--tesseract-path` | PATH lookup | Explicit Tesseract executable |
-| `--tesseract-data` | None | Explicit Tesseract `TESSDATA_PREFIX` directory |
-| `--native-library-path` | None | Directory prepended to `LD_LIBRARY_PATH` for the **native helper tools** (OCR and window probes), not for the application under test |
+| `--fixture-dir` | Required | Fixture directory to copy |
+| `--app-bin` | `target/debug/fefw-ui` | Application binary to launch |
+| `--cli-bin` | `target/debug/fefw-editor` | CLI used for `history.redb` assertions |
+| `--output-dir` | `target/test-reports` | Parent for the retained run directory |
+| `--scenario-plan` | Built-in ten-scene plan | Custom JSON plan |
+| `--window-title` | `FEFW Save Editor` | Title fragment matched with the launched PID |
+| `--timeout` | `8.0` | Window-discovery timeout, 0–60 seconds |
+| `--settle` | `0.4` | Delay before the final capture, 0–10 seconds |
+| `--ocr-language` | `eng` | Custom-plan OCR language expression |
+| `--language` | `en-US` | Custom-plan locale (`en-US`, `ja-JP`, `zh-CN`) |
+| `--theme` | `Dark` | Custom-plan appearance (`System`, `Light`, `Dark`) |
+| `--xdotool-path` | PATH lookup | Explicit `xdotool` |
+| `--import-path` | PATH lookup | Explicit ImageMagick `import` |
+| `--screencapture-path` | PATH lookup | Explicit macOS `screencapture` |
+| `--swiftc-path` | PATH lookup | Explicit Swift compiler |
+| `--powershell-path` | PATH lookup | Explicit PowerShell |
+| `--tesseract-path` | PATH lookup | Explicit `tesseract` |
+| `--tesseract-data` | None | Explicit `TESSDATA_PREFIX` |
+| `--native-library-path` | None | Prepended to `LD_LIBRARY_PATH` for helper tools only |
 
-Default app and output paths are relative to the repository root. Explicit relative paths are
-interpreted from the calling directory. The built-in plan always uses `en-US`, `Dark`, and `eng`
-even when the corresponding CLI options are passed. A custom scenario can set its own `language`,
-`theme`, and `ocr_language`. If its locale differs from `--language`, the default OCR expression
-comes from the scenario locale (`eng`, `jpn+eng`, or `chi_sim+eng`).
+A custom plan needs a nonempty `scenarios` array and a `required_functions` mapping whose keys
+match the union of scene `covers` IDs. A `covers` entry counts as passed only when its scenario
+also passes a filesystem assertion. Scenes verify through nonempty `expect_text` markers; scenes
+may also name `forbidden_functions` through `forbids` IDs.
 
-A custom plan requires a nonempty `scenarios` array and a nonempty `required_functions` mapping
-from identifiers to descriptions. The union of scene `covers` IDs must match the mapping keys.
-To verify a scene, supply nonempty `expect_text` markers. A plan can also declare `forbidden_functions`
-with localized labels and refer to them using scene `forbids` IDs.
+`report.json` records the backend, artifact paths, hashes, actions, OCR and heuristic results, and
+unverified scope; captures live in `snapshots/`, process output in
+`<configuration-key>-<scene>.process.log`, and the copy manifest in `fixture.json`. Exit 0 means
+every selected observation passed, 1 an attempted preparation, check, or cleanup failed, and 2
+required evidence was unavailable or incomplete. Markers prove only that fragments appeared in a
+real capture.
 
-### Results
-
-`report.json` records the backend, artifact paths, binary and fixture hashes, planned and attempted
-actions, OCR and heuristic results, native command results, and unverified scope. Captures and OCR
-text are kept in `snapshots/`. App stdout and stderr go to `<configuration-key>-<scene>.process.log`
-in the run directory. `fixture.json` describes the copy and the skipped root entries.
-
-Exit 0 means every selected observation passed. Exit 1 means an attempted preparation, check, or
-cleanup failed. Exit 2 means required evidence was unavailable or incomplete. Unselected scenes
-and unavailable capabilities stay explicit in the report. CLI usage errors also exit 2. Usage
-errors and rejections before run allocation, such as an output path inside the fixture, have
-only command-line output.
-
-Successful markers prove only that those fragments were observed in a real capture. They do not
-prove domain edits, persistence, recovery outcomes, IME or screen-reader behavior, window
-LeaveIntent, AAA contrast, minimum-size or large-text layouts, or the complete design acceptance
-matrix.
-
-### Tool regressions
+## Regressions
 
 ```bash
-tools/.venv/bin/python -m unittest discover -s tools/tests -p 'test_verify_ui.py'
+uv run --project tools --locked python -m unittest discover -s tools/tests -p 'test_*.py'
 ```
 
-The tests use temporary synthetic files, explicit test-double drivers, and synthetic images.
-They never launch `fefw-ui` and are not native UI coverage.
+These tests use temporary files, synthetic images, and test doubles. They never launch `fefw-ui`,
+need no display server, and also run one group at a time with `-p 'test_fixture.py'`. CI runs them
+on Linux with `DISPLAY` unset.
+
+`ui_verification/` groups planning (`scenario_*`, `models`), evidence (`observation`,
+`scenario_assertions`, `visual_oracle`), drivers (`driver`, `adapter_*`, `native_*`), data safety
+(`fixture`, `filesystem`), and run/report (`runner`, `runner_reporting`). `tests/` mirrors those
+areas, with doubles in `harnesses.py`, `process_harnesses.py`, and `orchestration_base.py`.
+Modules stay under 400 lines and the first-party import graph stays acyclic; `test_structure.py`
+enforces both.
+
+Python sources are formatted with `ruff`; CI rejects unformatted files and unsorted imports.

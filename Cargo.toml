@@ -9,8 +9,8 @@ members = [
 ]
 
 [workspace.package]
-# Lowest toolchain this workspace is built and tested with. It is fixed by the locked
-# dependency graph (`nsh-*` 0.5.0 require 1.97), not by the edition floor (1.85).
+# Minimum toolchain declared for workspace compatibility. The locked dependency graph
+# (`nsh-*` 0.5.0 require 1.97), not the edition floor (1.85), sets this value.
 rust-version = "1.97"
 
 [workspace.dependencies]
@@ -36,7 +36,7 @@ tempfile = "3"
 
 # NSH (Native Shell) UI dependencies.
 # `default-features = false` lives here rather than on the member's `workspace = true`
-# lines: cargo 1.97 (the declared MSRV) rejects a member that disables a feature the
+# lines: Cargo 1.97 rejects a member that disables a feature the
 # workspace dependency left enabled, so the opt-out has to be the workspace default.
 nsh-core = "0.5.0"
 nsh-base = { version = "0.5.0", default-features = false }

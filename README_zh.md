@@ -72,10 +72,7 @@ Windows 上可先将同名环境变量设为临时目录，再运行 Cargo。
 
 ## 文档
 
-- [设计系统](DESIGN.md) — 主题令牌、组件层、交互状态与动效清单
-- [架构文档](docs/architecture/ARCHITECTURE.md)
-- [存储格式规范](docs/architecture/save-format.md)
-- [CLI 适配器与命令](docs/architecture/cli.md)
+- [架构文档](docs/architecture/ARCHITECTURE.md)：分层、源码位置、存档格式与 CLI 适配器
 - [资产提取器指南](crates/fefw-extractor/README.md)
 
 ## 许可证

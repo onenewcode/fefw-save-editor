@@ -30,6 +30,9 @@ macro_rules! define_svg_icons {
 }
 
 define_svg_icons! {
+    (icon_chevron_down, "chevron-down.svg"),
+    (icon_chevron_left, "chevron-left.svg"),
+    (icon_chevron_right, "chevron-right.svg"),
     (icon_gear, "gear.svg"),
     (icon_folder, "folder.svg"),
     (icon_swords, "swords.svg"),
@@ -37,4 +40,7 @@ define_svg_icons! {
     (icon_sun, "sun.svg"),
     (icon_moon, "moon.svg"),
     (icon_shield, "shield.svg"),
+    (icon_close, "x.svg"),
+    (icon_github, "github.svg"),
+    (icon_external_link, "external-link.svg"),
 }

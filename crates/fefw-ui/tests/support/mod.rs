@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -16,7 +17,40 @@ use nsh_engine::{EngineConfig, Points, Root, Size};
 use nsh_testing::Headless;
 use tempfile::TempDir;
 
+/// Held only while an engine starts: an app reads `FEFW_APP_DIR` once, in the constructor the
+/// first frame runs, so the variable has to stay stable no longer than that.
 static ENVIRONMENT_LOCK: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    /// The app directory the test running on this thread built with [`IsolatedApp::new`].
+    static CURRENT_APP_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Starts `build`'s engine on this thread's isolated app directory.
+///
+/// `FEFW_APP_DIR` is process-wide, so setting it is serialized; the app resolves it once, while
+/// its first frame mounts, and keeps that directory. Later tests may point the variable
+/// elsewhere while this engine keeps running, which is what lets the suite run in parallel.
+fn with_isolated_app_dir(build: impl FnOnce() -> Headless) -> Headless {
+    let app_dir = CURRENT_APP_DIR
+        .with(|dir| dir.borrow().clone())
+        .expect("start_headless* must run after IsolatedApp::new: the app directory is per test");
+    let guard = ENVIRONMENT_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // SAFETY: the lock serializes the write, and the first frame below is what reads it.
+    unsafe {
+        std::env::set_var("FEFW_APP_DIR", &app_dir);
+    }
+    let mut built = build();
+    // The app root is built by the first frame, not by `Headless::start`.
+    built
+        .wait_for_within("FEFW Save Editor", std::time::Duration::from_secs(15))
+        .expect("the app renders its shell before the startup lock is released");
+    built.first_render().expect("the rendered app settles");
+    drop(guard);
+    built
+}
 
 /// How the isolated app relates to its synthetic workspace at startup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,17 +229,14 @@ pub fn synthetic_empty_save_bytes() -> Vec<u8> {
 
 /// Creates an isolated app directory and optional synthetic save folder.
 pub struct IsolatedApp {
-    _lock: std::sync::MutexGuard<'static, ()>,
     _directory: TempDir,
+    app_dir: PathBuf,
     workspace: Option<PathBuf>,
 }
 
 impl IsolatedApp {
     /// Creates isolated application state with deterministic save files.
     pub fn new(language: &str, theme: &str, mode: WorkspaceMode) -> Self {
-        let lock = ENVIRONMENT_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let directory = tempfile::tempdir().expect("temporary test directory");
         let app_dir = directory.path().join("app");
         fs::create_dir_all(&app_dir).expect("application directory");
@@ -237,14 +268,10 @@ impl IsolatedApp {
         )
         .expect("isolated configuration");
 
-        // SAFETY: integration-test binaries serialize environment mutation.
-        unsafe {
-            std::env::set_var("FEFW_APP_DIR", &app_dir);
-            std::env::set_var("FEFW_BACKUP_DIR", app_dir.join("backups"));
-        }
+        CURRENT_APP_DIR.with(|current| *current.borrow_mut() = Some(app_dir.clone()));
         Self {
-            _lock: lock,
             _directory: directory,
+            app_dir,
             workspace,
         }
     }
@@ -273,6 +300,35 @@ impl IsolatedApp {
     pub fn workspace(&self) -> Option<&Path> {
         self.workspace.as_deref()
     }
+
+    /// The isolated application directory this test's engine resolves at startup.
+    pub fn app_dir(&self) -> &Path {
+        &self.app_dir
+    }
+}
+
+impl Drop for IsolatedApp {
+    /// Clears this test's directory so the next test on this thread cannot inherit it: starting
+    /// an engine without a fresh [`IsolatedApp`] then fails loudly instead of sharing state.
+    fn drop(&mut self) {
+        CURRENT_APP_DIR.with(|current| {
+            let mut current = current.borrow_mut();
+            if current.as_deref() == Some(self.app_dir.as_path()) {
+                *current = None;
+            }
+        });
+    }
+}
+
+/// Opens the inline skill picker and lets its search field take focus.
+///
+/// The picker focuses the field during the layout after it mounts, and its key handlers drop
+/// keys until that focus lands. Waiting for the field's label alone can return one frame early,
+/// so settle before the test starts typing or pressing arrow keys.
+pub fn open_skill_picker(headless: &mut Headless) -> Result<(), String> {
+    headless.wait_for("Search skill name or id")?;
+    let _ = headless.settle();
+    Ok(())
 }
 
 /// How long an assertion that observes a reactive state waits for it to land.
@@ -295,6 +351,15 @@ pub fn wait_deselected(headless: &mut Headless, selector: &str, what: &str) -> R
     })
 }
 
+/// Waits for a mounted input to show the expected text after a reactive update.
+pub fn wait_input_text(headless: &mut Headless, selector: &str, text: &str) -> Result<(), String> {
+    headless.wait_until(
+        &format!("{selector} to display {text:?}"),
+        WAIT_FOR_STATE,
+        |screen| screen.input_text(selector).ok().flatten() == Some(text),
+    )
+}
+
 /// Starts the production app root at a desktop default window size.
 pub fn start_headless() -> Headless {
     start_headless_at(1280.0, 840.0)
@@ -302,24 +367,28 @@ pub fn start_headless() -> Headless {
 
 /// Starts the app with a desktop environment so Tab moves view focus in headless tests.
 pub fn start_headless_desktop() -> Headless {
-    let environment = nsh_core::platform::Environment {
-        os: nsh_core::platform::Os::MacOs,
-        idiom: nsh_core::platform::Idiom::Desktop,
-        ..nsh_core::platform::Environment::default()
-    };
-    Headless::start(EngineConfig {
-        viewport: Size::new(Points(1280.0), Points(840.0)),
-        environment,
-        ..EngineConfig::new(Root::of::<fefw_ui::app::FefwSaveEditorApp>())
+    with_isolated_app_dir(|| {
+        let environment = nsh_core::platform::Environment {
+            os: nsh_core::platform::Os::MacOs,
+            idiom: nsh_core::platform::Idiom::Desktop,
+            ..nsh_core::platform::Environment::default()
+        };
+        Headless::start(EngineConfig {
+            viewport: Size::new(Points(1280.0), Points(840.0)),
+            environment,
+            ..EngineConfig::new(Root::of::<fefw_ui::app::FefwSaveEditorApp>())
+        })
+        .expect("headless desktop UI should start")
     })
-    .expect("headless desktop UI should start")
 }
 
 /// Starts the production app root at an explicit logical window size.
 pub fn start_headless_at(width: f32, height: f32) -> Headless {
-    Headless::start(EngineConfig {
-        viewport: Size::new(Points(width), Points(height)),
-        ..EngineConfig::new(Root::of::<fefw_ui::app::FefwSaveEditorApp>())
+    with_isolated_app_dir(|| {
+        Headless::start(EngineConfig {
+            viewport: Size::new(Points(width), Points(height)),
+            ..EngineConfig::new(Root::of::<fefw_ui::app::FefwSaveEditorApp>())
+        })
+        .expect("headless UI should start")
     })
-    .expect("headless UI should start")
 }

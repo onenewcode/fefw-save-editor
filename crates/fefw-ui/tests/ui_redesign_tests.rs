@@ -1,7 +1,6 @@
 //! Comprehensive integration test suite verifying the UI interaction redesign contracts.
 
 use std::fs;
-use std::sync::Mutex;
 use tempfile::tempdir;
 
 use fefw_core::app::workspace::changes::DiscardScope;
@@ -9,15 +8,7 @@ use fefw_core::infra::history::version::VersionSourceKind;
 use fefw_ui::state::operations::WorkspaceCoordinator;
 use fefw_ui::state::{AppState, WorkspaceOperation};
 
-static TEST_MUTEX: Mutex<()> = Mutex::new(());
-
-fn setup_test_workspace() -> (
-    std::sync::MutexGuard<'static, ()>,
-    tempfile::TempDir,
-    std::path::PathBuf,
-    std::path::PathBuf,
-) {
-    let lock = TEST_MUTEX.lock().unwrap();
+fn setup_test_workspace() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let temp = tempdir().unwrap();
     let app_dir = temp.path().join("app_data");
     let ws_root = temp.path().join("000");
@@ -26,25 +17,20 @@ fn setup_test_workspace() -> (
     fs::create_dir_all(&ws_root).unwrap();
     fs::create_dir_all(ws_root.join("subdir")).unwrap();
 
-    // Set isolated app dir for AppPaths
-    unsafe {
-        std::env::set_var("FEFW_APP_DIR", &app_dir);
-    }
-
     // Populate workspace
     fs::write(ws_root.join("Auto"), b"AUTO_SAVE_DATA_BYTES").unwrap();
     fs::write(ws_root.join("Chapter_1"), b"CHAPTER_1_DATA_BYTES").unwrap();
     fs::write(ws_root.join("subdir/Global"), b"SUBDIR_GLOBAL_BYTES").unwrap();
     fs::write(ws_root.join("Global"), b"ROOT_GLOBAL_PROTECTED_DATA").unwrap();
 
-    (lock, temp, app_dir, ws_root)
+    (temp, app_dir, ws_root)
 }
 
 #[test]
 fn test_ui_workspace_open_and_global_exclusion() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
 
-    let mut state = AppState::new();
+    let mut state = AppState::new_in(app_dir.clone());
     let loaded = state.load_folder(ws_root.clone());
     assert!(loaded, "Failed to load workspace folder");
 
@@ -96,7 +82,7 @@ fn test_ui_workspace_open_and_global_exclusion() {
 
     // 5. Re-opening the same folder reuses WorkspaceId and retains history
     let first_ws_id = state.workspace_id.unwrap();
-    let mut state2 = AppState::new();
+    let mut state2 = AppState::new_in(app_dir.clone());
     assert!(state2.load_folder(ws_root));
     assert_eq!(state2.workspace_id.unwrap(), first_ws_id);
     let repo2 = state2.history_repo.as_ref().unwrap();
@@ -110,9 +96,9 @@ fn test_ui_workspace_open_and_global_exclusion() {
 
 #[test]
 fn test_ui_scoped_discard_and_dirty_tracking() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
 
-    let mut state = AppState::new();
+    let mut state = AppState::new_in(app_dir.clone());
     assert!(state.load_folder(ws_root));
 
     // Initially clean
@@ -152,8 +138,8 @@ fn test_ui_scoped_discard_and_dirty_tracking() {
 
 #[test]
 fn no_change_save_preserves_history_and_unsettled_input_is_never_erased() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
-    let mut state = AppState::new();
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
+    let mut state = AppState::new_in(app_dir.clone());
     assert!(state.load_folder(ws_root.clone()));
     let original = fs::read(ws_root.join("Auto")).unwrap();
     let outcome = WorkspaceCoordinator::save_all(&mut state).unwrap();
@@ -196,9 +182,9 @@ fn no_change_save_preserves_history_and_unsettled_input_is_never_erased() {
 
 #[test]
 fn test_ui_save_all_and_version_restore() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
 
-    let mut state = AppState::new();
+    let mut state = AppState::new_in(app_dir.clone());
     assert!(state.load_folder(ws_root.clone()));
 
     {
@@ -251,9 +237,9 @@ fn test_ui_save_all_and_version_restore() {
 
 #[test]
 fn test_ui_managed_export_package() {
-    let (_lock, temp, _app_dir, ws_root) = setup_test_workspace();
+    let (temp, app_dir, ws_root) = setup_test_workspace();
 
-    let mut state = AppState::new();
+    let mut state = AppState::new_in(app_dir.clone());
     assert!(state.load_folder(ws_root));
 
     let repo = state.history_repo.as_ref().unwrap();
@@ -280,9 +266,9 @@ fn test_ui_managed_export_package() {
 
 #[test]
 fn test_ui_restore_removes_absent_files_and_rejects_dirty_restore() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
 
-    let mut state = AppState::new();
+    let mut state = AppState::new_in(app_dir.clone());
     assert!(state.load_folder(ws_root.clone()));
 
     let repo = state.history_repo.as_ref().unwrap();
@@ -357,9 +343,9 @@ fn test_ui_restore_removes_absent_files_and_rejects_dirty_restore() {
 
 #[test]
 fn test_ui_draft_lifecycle_and_unsettled_save_rejection() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
 
-    let mut state = AppState::new();
+    let mut state = AppState::new_in(app_dir.clone());
     assert!(state.load_folder(ws_root.clone()));
     assert!(!state.is_dirty());
 
@@ -426,7 +412,8 @@ fn test_ui_recovery_runs_before_baseline_capture() {
     use fefw_core::app::workspace::WorkspaceId;
     use fefw_core::infra::hash::content_sha256;
 
-    let (_lock, _temp, app_dir, ws_root) = setup_test_workspace();
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
+    let state_app_dir = app_dir.clone();
     let ws_id = WorkspaceId::from_folder_path(&ws_root);
     let history_dir = app_dir.join("history").join(ws_id.to_string());
     fs::create_dir_all(history_dir.join("pending").join("5")).unwrap();
@@ -450,7 +437,7 @@ fn test_ui_recovery_runs_before_baseline_capture() {
     )
     .unwrap();
 
-    let mut state = AppState::new();
+    let mut state = AppState::new_in(state_app_dir);
     assert!(state.load_folder(ws_root.clone()));
 
     // The interrupted save was rolled back before the capture.
@@ -482,11 +469,11 @@ fn test_ui_recovery_runs_before_baseline_capture() {
 
 #[test]
 fn test_toolbar_identity_follows_the_selected_file_id() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
     // A name that sorts before the others, the way `00-note.txt` would in a real folder.
     fs::write(ws_root.join("00-note.txt"), b"READ_ONLY_NOTE").unwrap();
 
-    let mut state = AppState::new();
+    let mut state = AppState::new_in(app_dir.clone());
     assert!(state.load_folder(ws_root.clone()), "load workspace");
 
     let documents: Vec<(fefw_core::app::workspace::FileId, String)> = state
@@ -531,8 +518,8 @@ fn test_toolbar_identity_follows_the_selected_file_id() {
 
 #[test]
 fn a_save_is_refused_while_another_workspace_operation_holds_the_disk() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
-    let mut state = AppState::new();
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
+    let mut state = AppState::new_in(app_dir.clone());
     assert!(state.load_folder(ws_root.clone()));
 
     // Pretend a long operation is in flight: the save must not build a plan against bytes
@@ -565,8 +552,8 @@ fn a_save_is_refused_while_another_workspace_operation_holds_the_disk() {
 
 #[test]
 fn an_open_is_refused_while_another_workspace_operation_holds_the_disk() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
-    let mut state = AppState::new();
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
+    let mut state = AppState::new_in(app_dir.clone());
     assert!(state.load_folder(ws_root.clone()));
 
     state.busy_operation = Some(WorkspaceOperation::Save);
@@ -587,8 +574,8 @@ fn an_open_is_refused_while_another_workspace_operation_holds_the_disk() {
 
 #[test]
 fn a_save_result_from_an_older_generation_is_rejected() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
-    let mut state = AppState::new();
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
+    let mut state = AppState::new_in(app_dir.clone());
     assert!(state.load_folder(ws_root.clone()));
 
     // Make a pending change so a save job exists (the fixture files are raw bytes, so the
@@ -647,9 +634,10 @@ fn the_save_job_is_send_so_it_can_run_on_a_blocking_worker() {
 
 #[test]
 fn the_open_job_runs_on_another_thread_and_installs_a_usable_session() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
 
-    let job = fefw_ui::state::operations::OpenJob::new(ws_root.clone()).expect("open job");
+    let job =
+        fefw_ui::state::operations::OpenJob::new(ws_root.clone(), &app_dir).expect("open job");
     let folder = job.folder_path().clone();
     // Run the recovery/capture/baseline work off the test thread and hand the result back.
     let opened = std::thread::spawn(move || job.execute())
@@ -658,7 +646,7 @@ fn the_open_job_runs_on_another_thread_and_installs_a_usable_session() {
         .expect("open succeeds on a worker thread");
     let _ = folder;
 
-    let mut state = AppState::new();
+    let mut state = AppState::new_in(app_dir.clone());
     WorkspaceCoordinator::apply_open(&mut state, opened).expect("apply open");
 
     assert!(state.session.is_some(), "an installed session");
@@ -705,14 +693,15 @@ fn real_save_folder_opens_on_a_worker_and_saves_a_new_version() {
         eprintln!("skipping: real save folder is not present");
         return;
     };
-    let (_lock, _temp, _app_dir, _unused) = setup_test_workspace();
+    let (_temp, app_dir, _unused) = setup_test_workspace();
 
     // Copy the real folder into the test workspace so the source is never touched.
     let workspace = _temp.path().join("real");
     copy_real_folder(&source, &workspace);
 
     // 1. Open through the same job the blocking worker runs.
-    let job = fefw_ui::state::operations::OpenJob::new(workspace.clone()).expect("open job");
+    let job =
+        fefw_ui::state::operations::OpenJob::new(workspace.clone(), &app_dir).expect("open job");
     let started = std::time::Instant::now();
     let opened = std::thread::spawn(move || job.execute())
         .join()
@@ -720,7 +709,7 @@ fn real_save_folder_opens_on_a_worker_and_saves_a_new_version() {
         .expect("real folder opens");
     let open_millis = started.elapsed().as_secs_f64() * 1000.0;
 
-    let mut state = AppState::new();
+    let mut state = AppState::new_in(app_dir.clone());
     WorkspaceCoordinator::apply_open(&mut state, opened).expect("apply real open");
 
     let documents = state.session.as_ref().expect("session").documents.len();
@@ -802,8 +791,8 @@ fn started_time(
 
 #[test]
 fn a_history_delete_runs_on_a_worker_thread_and_keeps_the_newest_version() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
-    let mut state = AppState::new();
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
+    let mut state = AppState::new_in(app_dir.clone());
     assert!(state.load_folder(ws_root.clone()));
 
     // Two versions: baseline + one save.
@@ -856,8 +845,8 @@ fn the_history_delete_job_is_send() {
 
 #[test]
 fn a_version_export_runs_on_a_worker_thread() {
-    let (_lock, _temp, _app_dir, ws_root) = setup_test_workspace();
-    let mut state = AppState::new();
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
+    let mut state = AppState::new_in(app_dir.clone());
     assert!(state.load_folder(ws_root.clone()));
 
     // A baseline version exists; export it through the off-thread job.

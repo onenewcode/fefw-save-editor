@@ -88,6 +88,7 @@ pub struct FlagItemDisplay {
     pub entry_index: usize,
     pub hex_str: String,
     pub name: String,
+    pub search_text: String,
     pub category: FlagCategory,
     pub value: i32,
     pub is_wide: bool,
@@ -129,6 +130,7 @@ fn extract_flags(state: Stored<AppState>) -> Vec<FlagItemDisplay> {
         for (map_idx, map) in registry.maps.iter().enumerate() {
             for (entry_idx, entry) in map.flags.iter().enumerate() {
                 let (name, category) = s.flag_display_info(entry.hash);
+                let search_text = format!("{name} {}", s.flag_search_text(entry.hash));
                 items.push(FlagItemDisplay {
                     row_key: format!("flag:{map_idx}:{entry_idx}:{:08X}", entry.hash),
                     hash: entry.hash,
@@ -136,6 +138,7 @@ fn extract_flags(state: Stored<AppState>) -> Vec<FlagItemDisplay> {
                     entry_index: entry_idx,
                     hex_str: format!("0x{:08X}", entry.hash),
                     name,
+                    search_text,
                     category,
                     value: entry.value,
                     is_wide: entry.is_wide,
@@ -157,7 +160,12 @@ fn filter_flags(
     } else {
         let mut engine = SearchEngine::new();
         for flag in &flags {
-            engine.add_item(SearchResultType::Flag, &flag.name, &flag.hex_str, flag.hash);
+            engine.add_item(
+                SearchResultType::Flag,
+                &flag.search_text,
+                &flag.hex_str,
+                flag.hash,
+            );
         }
         let results = engine.query(query_str, 5000);
         let mut set = HashSet::with_capacity(results.len());
@@ -492,13 +500,14 @@ mod tests {
     use fefw_assets::FlagCategory;
 
     #[test]
-    fn flag_display_keeps_the_only_available_name_and_falls_back_only_when_empty() {
+    fn flag_display_uses_a_localized_placeholder_for_incompatible_catalog_text() {
         let mut state = AppState::new();
         state.current_language = "en-US".to_string();
-        // The catalog carries one source string per flag; a hex placeholder would hide it.
+        assert!(state.i18n.set_locale("en-US"));
+        // The shipped flag catalogs can contain Japanese source identifiers even for English.
         assert_eq!(
             state.flag_display_name(0x8244_B3EA, "機能開放_市場", "機能開放_市場"),
-            "機能開放_市場"
+            "Flag 0x8244B3EA"
         );
         assert_eq!(
             state.flag_display_name(0x8244_B3EA, "Market unlocked", ""),
@@ -508,20 +517,26 @@ mod tests {
             state.flag_display_name(0x8244_B3EA, "", ""),
             "Flag 0x8244B3EA"
         );
+        assert_eq!(
+            state.flag_display_name(0x8244_B3EA, "MID_LGV_TEST", "<TH>"),
+            "Flag 0x8244B3EA"
+        );
     }
 
     #[test]
-    fn localized_flag_display_keeps_cjk_game_text() {
+    fn localized_flag_display_matches_the_active_ui_language() {
         let mut state = AppState::new();
         state.current_language = "ja-JP".to_string();
+        assert!(state.i18n.set_locale("ja-JP"));
         assert_eq!(
             state.flag_display_name(0x8244_B3EA, "機能開放_市場", "機能開放_市場"),
             "機能開放_市場"
         );
         state.current_language = "zh-CN".to_string();
+        assert!(state.i18n.set_locale("zh-CN"));
         assert_eq!(
             state.flag_display_name(0x8244_B3EA, "機能開放_アイテム", ""),
-            "機能開放_アイテム"
+            "标记 0x8244B3EA"
         );
         assert_eq!(
             state.flag_display_name(0x8244_B3EA, "功能开放_市场", ""),

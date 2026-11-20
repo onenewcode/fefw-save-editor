@@ -34,6 +34,24 @@ use crate::theme::ThemeMode;
 pub const NO_UI_LOCALES_MESSAGE: &str =
     "No UI locale packs found. Check the locales/ directory or set FEFW_LOCALES_DIR.";
 
+/// A consistent directory-level snapshot consumed without borrowing the mutable app state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolbarSnapshot {
+    pub pending_count: usize,
+    pub draft_count: usize,
+    pub slots: Vec<ToolbarSlot>,
+}
+
+/// One stable document identity and its status in the save-slot selector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolbarSlot {
+    pub file_id: FileId,
+    pub path: String,
+    pub changed: bool,
+    pub has_drafts: bool,
+    pub editable: bool,
+}
+
 /// Central state container for the FEFW Save Editor application.
 #[allow(dead_code)]
 pub struct AppState {
@@ -58,8 +76,8 @@ pub struct AppState {
     /// they run one at a time. A second request while one is in flight is refused with a
     /// visible busy status instead of racing the first one's plan.
     pub busy_operation: Option<WorkspaceOperation>,
-    /// Toolbar projection of pending domain changes plus active-file drafts.
-    pub pending_change_count: Option<nsh_core::prelude::Signal<usize>>,
+    /// Toolbar projection of pending domain changes and drafts across the directory.
+    pub toolbar_snapshot: Option<nsh_core::prelude::Signal<ToolbarSnapshot>>,
     pub i18n: Arc<UiI18n>,
     pub catalog: Arc<RwLock<CatalogResolver>>,
     pub current_language: String,
@@ -68,6 +86,12 @@ pub struct AppState {
     pub available_slots: Vec<SlotInfo>,
     pub active_slot_idx: usize,
     pub config: AppConfig,
+    /// Where this app keeps its configuration and history.
+    ///
+    /// Captured when the state is built so a running app never reads the process environment
+    /// again: one process can host several apps, each with its own directory, which is what
+    /// lets the integration tests run in parallel.
+    pub app_dir: PathBuf,
 
     // Active domain working copy for views
     pub save_file: Option<SaveFile>,
@@ -126,7 +150,12 @@ impl Default for AppState {
 #[allow(dead_code)]
 impl AppState {
     pub fn new() -> Self {
-        let config = AppConfig::load();
+        Self::new_in(crate::paths::AppPaths::app_dir())
+    }
+
+    /// Builds the state for an app that keeps its files in `app_dir`.
+    pub fn new_in(app_dir: PathBuf) -> Self {
+        let config = AppConfig::load_from(&app_dir.join("config.json"));
         let i18n = Arc::new(UiI18n::new());
         let mut status_message = if i18n.list_locales().is_empty() {
             Some((NO_UI_LOCALES_MESSAGE.to_string(), true))
@@ -177,7 +206,7 @@ impl AppState {
 
             status_message,
             busy_operation: None,
-            pending_change_count: None,
+            toolbar_snapshot: None,
             i18n,
             catalog: Arc::new(RwLock::new(catalog)),
             current_language,
@@ -186,12 +215,23 @@ impl AppState {
             available_slots: Vec::new(),
             active_slot_idx: 0,
             config,
+            app_dir,
 
             save_file: None,
             selected_unit_idx: 0,
             convoy_search: String::new(),
             flag_search: String::new(),
         }
+    }
+
+    /// Where this app keeps its configuration file.
+    pub fn config_file(&self) -> PathBuf {
+        self.app_dir.join("config.json")
+    }
+
+    /// Persists the current preferences into the app's own directory.
+    pub fn save_config(&self) {
+        self.config.save_to(&self.config_file());
     }
 
     pub fn load_last_session(&mut self) -> bool {
@@ -246,7 +286,7 @@ impl AppState {
         }
         self.current_language = self.i18n.current_locale();
         self.config.current_language = Some(self.current_language.clone());
-        self.config.save();
+        self.save_config();
         info!(
             locale = %code,
             catalog = locale.catalog_code(),
@@ -260,7 +300,7 @@ impl AppState {
     pub fn set_theme_mode(&mut self, mode: ThemeMode) {
         self.theme_mode = mode;
         self.config.theme_mode = Some(mode.config_value().to_string());
-        self.config.save();
+        self.save_config();
     }
 
     pub fn t(&self, key: &str) -> String {
@@ -395,19 +435,28 @@ impl AppState {
     }
 
     pub fn flag_display_name(&self, hash: u32, name: &str, label: &str) -> String {
-        // Flag names have no per-language alternative in the catalog: every language archive
-        // carries the same source strings. Showing that name is more useful than a hex
-        // placeholder even when its script differs from the UI language, so only an empty name
-        // falls back to the hash.
-        let display = if label.trim().is_empty() || name == label {
-            name.trim()
+        let name = name.trim();
+        let label = label.trim();
+        // A different label is the catalog's display text; the name is the technical identity.
+        // Keep that identity out of the table when the display text is missing or belongs to a
+        // different script. The hash remains visible in its own column and the raw values stay
+        // searchable through `flag_search_text`.
+        let display = if !label.is_empty() && name != label {
+            if Self::is_flag_placeholder(label) {
+                ""
+            } else {
+                label
+            }
         } else {
-            return format!("{} ({})", name.trim(), label.trim());
+            name
         };
-        if display.is_empty() {
-            format!("Flag 0x{hash:08X}")
-        } else {
+        if !display.is_empty()
+            && !Self::is_flag_placeholder(display)
+            && self.catalog_text_is_compatible(display)
+        {
             display.to_string()
+        } else {
+            self.flag_id_label(hash)
         }
     }
 
@@ -419,8 +468,26 @@ impl AppState {
             let category = info.flag_category();
             return (name, category);
         }
-        let fallback = format!("Flag 0x{hash:08X}");
-        (fallback, FlagCategory::General)
+        (self.flag_id_label(hash), FlagCategory::General)
+    }
+
+    /// Raw catalog identity and label used by flag search, even when the visible name is
+    /// replaced by a localized hash placeholder.
+    pub fn flag_search_text(&self, hash: u32) -> String {
+        self.catalog
+            .read()
+            .ok()
+            .and_then(|catalog| {
+                catalog
+                    .flag_info(hash)
+                    .map(|info| format!("{} {}", info.name, info.label))
+            })
+            .unwrap_or_default()
+    }
+
+    fn flag_id_label(&self, hash: u32) -> String {
+        self.t("catalog.flag_id")
+            .replace("{id}", &format!("0x{hash:08X}"))
     }
 
     pub(crate) fn catalog_text_or(&self, value: &str, fallback: &str) -> String {
@@ -450,6 +517,15 @@ impl AppState {
         }
     }
 
+    fn is_flag_placeholder(value: &str) -> bool {
+        let value = value.trim();
+        let lowercase = value.to_lowercase();
+        (value.starts_with('<') && value.ends_with('>'))
+            || ["flag 0x", "unknown flag 0x", "标记 0x", "フラグ 0x"]
+                .iter()
+                .any(|prefix| lowercase.starts_with(prefix))
+    }
+
     pub fn is_dirty(&self) -> bool {
         if self.is_dirty {
             return true;
@@ -474,7 +550,7 @@ impl AppState {
         }) {
             Ok(_) => {
                 self.config.last_game_folder = Some(folder);
-                self.config.save();
+                self.save_config();
                 true
             }
             Err(e) => {
@@ -604,7 +680,7 @@ impl AppState {
     }
 
     pub fn save_all(&mut self) {
-        if !self.drafts.is_empty_for(self.current_file_id) {
+        if !self.drafts.is_empty() {
             self.status_message = Some((self.t("status.unsettled_before_save"), true));
             return;
         }
@@ -664,7 +740,7 @@ impl AppState {
             Ok(_) => {
                 match &scope {
                     DiscardScope::Workspace => {
-                        self.drafts.clear_visible_for(self.current_file_id);
+                        self.drafts.clear();
                     }
                     DiscardScope::Document { file_id } => self.drafts.clear_file(*file_id),
                     DiscardScope::Field {
@@ -1010,7 +1086,7 @@ impl AppState {
             .session
             .as_ref()
             .is_some_and(WorkspaceSession::has_pending_changes);
-        self.refresh_pending_change_count();
+        self.refresh_toolbar_snapshot();
         Ok(outcome)
     }
 
@@ -1020,13 +1096,34 @@ impl AppState {
             .as_ref()
             .map(|session| session.compute_pending_changes().len())
             .unwrap_or(0);
-        domain + self.drafts.len_for(self.current_file_id)
+        domain + self.drafts.drafts.len()
     }
 
-    /// Publishes the current pending-change count to the toolbar projection.
-    pub fn refresh_pending_change_count(&self) {
-        if let Some(count) = self.pending_change_count.as_ref() {
-            count.set(self.pending_change_count());
+    /// Publishes directory counts and slot states together without exposing the app borrow.
+    pub fn refresh_toolbar_snapshot(&self) {
+        if let Some(snapshot) = self.toolbar_snapshot.as_ref() {
+            let slots = self
+                .session
+                .as_ref()
+                .map(|session| {
+                    session
+                        .documents
+                        .iter()
+                        .map(|doc| ToolbarSlot {
+                            file_id: doc.entry.file_id,
+                            path: doc.entry.display_path.clone(),
+                            changed: doc.has_changes(),
+                            has_drafts: self.drafts.len_for(Some(doc.entry.file_id)) > 0,
+                            editable: doc.is_domain_editable(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            snapshot.set(ToolbarSnapshot {
+                pending_count: self.pending_change_count(),
+                draft_count: self.drafts.drafts.len(),
+                slots,
+            });
         }
     }
 
@@ -1041,7 +1138,7 @@ impl AppState {
                     self.sync_from_active_save_file();
                     self.status_message = Some((success_message.clone(), false));
                     info!(command = %desc, "executed command successfully");
-                    self.refresh_pending_change_count();
+                    self.refresh_toolbar_snapshot();
                     Ok(success_message)
                 }
                 Err(e) => {
@@ -1234,7 +1331,7 @@ impl AppState {
             let result = session.apply_intent(intent).map_err(|e| e.to_string())?;
             self.sync_active_save_file();
             self.is_dirty = self.is_dirty();
-            self.refresh_pending_change_count();
+            self.refresh_toolbar_snapshot();
             if let EditResult::Applied { .. } = result {
                 self.status_message = Some((self.t("status.command_succeeded"), false));
             }
@@ -1269,7 +1366,7 @@ impl AppState {
         let result = session.apply_intent(intent).map_err(|e| e.to_string())?;
         self.sync_active_save_file();
         self.is_dirty = self.is_dirty();
-        self.refresh_pending_change_count();
+        self.refresh_toolbar_snapshot();
         if let EditResult::Applied { .. } = result {
             self.status_message = Some((self.t("status.command_succeeded"), false));
         }

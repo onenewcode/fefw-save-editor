@@ -15,7 +15,7 @@ fn save_level(
     headless.type_text("label:Level", level)?;
     headless.submit("label:Level")?;
     headless.wait_for("Unsaved Changes")?;
-    headless.press("role:button[/Save File/]")?;
+    headless.press("role:button[/Save All/]")?;
     headless.wait_for(&format!("text:/version #{version}/"))
 }
 

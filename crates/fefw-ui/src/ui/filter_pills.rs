@@ -23,7 +23,7 @@ pub fn category_filter_bar<S: AsRef<str>>(
                 .number_of_lines(1u32)
                 .text_color(move || {
                     if is_selected() {
-                        colors::TEXT_HEADING
+                        colors::TEXT_ON_PRIMARY
                     } else {
                         colors::TEXT_SECONDARY
                     }

@@ -72,5 +72,5 @@ fefw-editor locales
 This crate is a presentation adapter. Integration tests exercise command behavior through
 the `fefw_cli` library target and the `fefw-editor` binary. `src/main.rs` initializes
 tracing, parses arguments, runs the command, and maps errors to the runtime failure exit
-code. The adapter's dependencies and call paths are described in the
-[CLI architecture](../../docs/architecture/cli.md).
+code. See the [architecture document map](../../docs/architecture/ARCHITECTURE.md#document-map)
+for the CLI adapter's dependencies and call paths.

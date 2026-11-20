@@ -1,10 +1,4 @@
-//! Main workspace shell coordinating active views and responsive domain navigation.
-//!
-//! Follows NSH Design Guides & Architecture Specification (04-nsh-interface.md §2.1 & §4.1):
-//! - Fixed layout shell preserving view state across switches
-//! - Clean dispatch to Files, PendingChanges, History, Recovery, and Editor domains
-//! - Domain navigation in the page header instead of a permanent side column
-//! - Dynamic tab headers and tab pane routing
+//! Workspace viewport routing the toolbar's selection to its document or directory pane.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -12,7 +6,6 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use crate::components::render_domain_nav;
 use crate::state::{ActiveView, AppState, Tab};
 use crate::theme::colors;
 use crate::views::{
@@ -94,7 +87,7 @@ pub fn render_workspace_shell(
         match active_view.get() {
             ActiveView::Files => scroll()
                 .flex_1()
-                .p(px(20.0))
+                .p_4()
                 .bg(colors::BG_APP)
                 .child(files_list_pane(
                     state,
@@ -105,13 +98,13 @@ pub fn render_workspace_shell(
                 .into_element(),
             ActiveView::FileContent => scroll()
                 .flex_1()
-                .p(px(20.0))
+                .p_4()
                 .bg(colors::BG_APP)
                 .child(file_content_pane(state, active_view))
                 .into_element(),
             ActiveView::PendingChanges => scroll()
                 .flex_1()
-                .p(px(20.0))
+                .p_4()
                 .bg(colors::BG_APP)
                 .child(pending_changes_pane(
                     state,
@@ -124,7 +117,7 @@ pub fn render_workspace_shell(
                 .into_element(),
             ActiveView::History => scroll()
                 .flex_1()
-                .p(px(20.0))
+                .p_4()
                 .bg(colors::BG_APP)
                 .child(history_pane(
                     state,
@@ -196,63 +189,6 @@ fn render_editor_workspace(
     drafts_revision: Signal<u64>,
     compact: bool,
 ) -> AnyElement {
-    let title = view()
-        .flex_col()
-        .min_w(px(0.0))
-        .gap(px(4.0))
-        .child(
-            text(move || {
-                let _ = lang_signal.get();
-                let key = match active_tab.get() {
-                    Tab::Units => "tab_headers.units_title",
-                    Tab::Convoy => "tab_headers.convoy_title",
-                    Tab::Economy => "tab_headers.economy_title",
-                    Tab::Supports => "tab_headers.supports_title",
-                    Tab::Flags => "tab_headers.flags_title",
-                };
-                state.with(|s| s.t(key))
-            })
-            .text_xl()
-            .font_weight(FontWeight::BOLD)
-            .text_color(colors::TEXT_HEADING),
-        )
-        .child(
-            text(move || {
-                let _ = lang_signal.get();
-                let key = match active_tab.get() {
-                    Tab::Units => "tab_headers.units_desc",
-                    Tab::Convoy => "tab_headers.convoy_desc",
-                    Tab::Economy => "tab_headers.economy_desc",
-                    Tab::Supports => "tab_headers.supports_desc",
-                    Tab::Flags => "tab_headers.flags_desc",
-                };
-                state.with(|s| s.t(key))
-            })
-            .text_xs()
-            .text_color(colors::TEXT_MUTED),
-        );
-    let navigation = render_domain_nav(active_tab, state, lang_signal, compact);
-    let header = if compact {
-        view()
-            .flex_col()
-            .w_full()
-            .items_start()
-            .gap(px(8.0))
-            .child(title)
-            .child(navigation)
-            .into_element()
-    } else {
-        view()
-            .flex_row()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap(px(20.0))
-            .child(title)
-            .child(navigation)
-            .into_element()
-    };
-
     view()
         .flex_1()
         .flex_col()
@@ -260,10 +196,9 @@ fn render_editor_workspace(
         .min_h(px(0.0))
         .w_full()
         .h_full()
-        .p(px(if compact { 16.0 } else { 20.0 }))
+        .p_4()
         .gap(px(if compact { 12.0 } else { 16.0 }))
         .bg(colors::BG_APP)
-        .child(header)
         .child(
             view()
                 .flex_1()

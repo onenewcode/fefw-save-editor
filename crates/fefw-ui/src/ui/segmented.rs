@@ -1,26 +1,37 @@
 //! Segmented control and selectable option components following NSH Design Guides.
 //!
 //! Follows NSH Design Guides & Impeccable Design Standards:
-//! - Persistent selection state with elevated surface and subtle border
-//! - Transparent rest state against subtle container surface
+//! - The chosen option carries the app's filled selection (same `BG_BTN_ACTIVE` as the
+//!   workspace tabs), so selection is legible at rest in both appearances instead of a
+//!   faint outline that reads like an input boundary.
+//! - Transparent rest state against a recessed track; hover stays quieter than selection.
 //! - Avoids misusing focus ring (`BORDER_FOCUS`) for selection state
-//! - Fluid hover and active feedback
+//! - Fluid hover, pressed scale, and a 120ms color transition (instant under reduced motion)
 
-use nsh_base::button;
+use nsh_base::{RadioGroupElement, button, radio, radio_group};
 use nsh_core::prelude::*;
 
-use crate::theme::colors;
+use crate::theme::{colors, motion};
 
 /// Container wrapper for segmented control groups.
 pub fn segmented_container() -> View {
-    view()
+    segmented_track(view())
+}
+
+/// A segmented radio group with native arrow navigation and one Tab stop.
+pub fn segmented_radio_group() -> RadioGroupElement {
+    segmented_track(radio_group())
+}
+
+fn segmented_track<E: Styled>(element: E) -> E {
+    element
         .flex_row()
         .flex_wrap()
         .items_center()
         .gap(px(4.0))
         .p(px(3.0))
         .rounded_md()
-        .bg(colors::BG_CARD_SUBTLE)
+        .bg(colors::BG_CONTROL_TRACK)
         .border(px(1.0))
         .border_color(colors::BORDER_SUBTLE)
 }
@@ -31,7 +42,29 @@ pub fn segmented_item(
     content: impl IntoElement + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    button()
+    segment_chrome(button(), is_selected)
+        .selected(is_selected)
+        .role(AccessibilityRole::Radio)
+        .child(content)
+        .on_press(move |_: &()| on_press())
+}
+
+/// A styled native radio; its group owns arrow navigation and checked semantics.
+pub fn segmented_radio(
+    is_selected: impl Fn() -> bool + 'static + Copy,
+    content: impl IntoElement + 'static,
+    on_select: impl Fn() + 'static,
+) -> impl IntoElement {
+    segment_chrome(radio().checked(is_selected), is_selected)
+        .on_change(move |_: &bool| on_select())
+        .child(content)
+}
+
+fn segment_chrome<E: Styled + ComponentBuilder>(
+    element: E,
+    is_selected: impl Fn() -> bool + 'static + Copy,
+) -> E {
+    element
         .flex_1()
         .flex_row()
         .items_center()
@@ -42,27 +75,49 @@ pub fn segmented_item(
         .min_w(px(72.0))
         .rounded_md()
         .border(px(1.0))
-        .border_color(move || {
-            if is_selected() {
-                colors::BORDER_DEFAULT
-            } else {
-                colors::TRANSPARENT
-            }
-        })
+        .border_color(colors::TRANSPARENT)
         .bg(move || {
             if is_selected() {
-                colors::BG_CARD
+                colors::BG_BTN_ACTIVE
             } else {
                 colors::TRANSPARENT
             }
         })
-        .hover(|style| style.bg(colors::BG_BTN_SECONDARY_HOVER))
-        .active(|s| s.bg(colors::BG_BTN_PRIMARY_ACTIVE))
+        .transition_colors()
+        .duration(move || {
+            if reduce_motion() {
+                0.0
+            } else {
+                motion::DUR_INSTANT
+            }
+        })
+        .hover(move |style| {
+            style.bg(move || {
+                if is_selected() {
+                    colors::BG_BTN_ACTIVE
+                } else {
+                    colors::BG_CONTROL_HOVER
+                }
+            })
+        })
+        .active(move |style| {
+            style
+                .bg(move || {
+                    if is_selected() {
+                        colors::BG_BTN_PRIMARY_ACTIVE
+                    } else {
+                        colors::BG_CONTROL_HOVER
+                    }
+                })
+                .scale(move || {
+                    if reduce_motion() {
+                        1.0
+                    } else {
+                        motion::SCALE_PRESS
+                    }
+                })
+        })
         .focus_visible(|style| style.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
-        .selected(is_selected)
-        .role(AccessibilityRole::Radio)
-        .child(content)
-        .on_press(move |_: &()| on_press())
 }
 
 /// Surface treatment of a navigation pill.

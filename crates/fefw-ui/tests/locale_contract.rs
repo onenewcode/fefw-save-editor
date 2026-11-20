@@ -347,22 +347,27 @@ fn retired_application_actions_do_not_return_to_the_ui() {
 }
 
 #[test]
-fn about_metadata_and_canonical_repository_url_are_shipped() {
+fn settings_metadata_and_canonical_repository_url_are_shipped() {
     assert_eq!(
         GITHUB_REPO_URL,
         "https://github.com/onenewcode/fefw-save-editor"
     );
     for (code, entries) in load_locales() {
+        assert!(
+            entries
+                .get("settings.github")
+                .is_some_and(|value| !value.trim().is_empty()),
+            "{code} must ship the visible repository action"
+        );
         for key in [
             "settings.about",
+            "settings.about_desc",
             "settings.about_details",
-            "settings.github",
+            "settings.preferences",
         ] {
             assert!(
-                entries
-                    .get(key)
-                    .is_some_and(|value| !value.trim().is_empty()),
-                "{code} must ship visible About metadata at {key}"
+                !entries.contains_key(key),
+                "{code} still ships retired settings copy at {key}"
             );
         }
     }
@@ -376,7 +381,8 @@ fn language_switch_rejects_a_missing_catalog_without_changing_state() {
     // UI bundles stay available.
     let empty = tempfile::tempdir().expect("catalog directory");
     let previous = std::env::var_os("FEFW_DATA_DIR");
-    // SAFETY: integration-test binaries in this crate serialize environment mutation.
+    // SAFETY: this binary's only environment writer, and no other test in it resolves a catalog
+    // while the variable is set.
     unsafe {
         std::env::set_var("FEFW_DATA_DIR", empty.path());
     }

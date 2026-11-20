@@ -66,7 +66,7 @@ FEFW_APP_DIR="$(mktemp -d)" cargo test --workspace
 Point `FEFW_APP_DIR` at a disposable directory for local tests. The UI configuration test writes
 `config.json` there. On Windows, set the same variable to a temporary directory before running Cargo.
 
-The desktop app targets macOS, Windows, and Linux (on Linux, `fefw-ui` requires GTK 4 and GStreamer: `sudo apt install libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev` on Debian/Ubuntu). Workspace tests cover the existing engine and adapters. The desktop panes read loaded save data and expose editing controls; platform targets and passing unit tests do not establish complete UI workflow coverage.
+The desktop app targets macOS, Windows, and Linux (on Linux, `fefw-ui` requires GTK 4.14 or later and GStreamer: `sudo apt install libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev` on Ubuntu 24.04 or a compatible distribution). Workspace tests cover the existing engine and adapters. The desktop panes read loaded save data and expose editing controls; platform targets and passing unit tests do not establish complete UI workflow coverage.
 
 ## Development
 
@@ -78,10 +78,7 @@ This repository supports semantic code analysis and Agent Skills for AI-assisted
 
 ## Documentation
 
-- [Design system](DESIGN.md) — theme tokens, styled components, interaction states, and motion inventory
-- [Architecture](docs/architecture/ARCHITECTURE.md) — layering, source-tree map, dependency boundaries
-- [Save format](docs/architecture/save-format.md) — binary container layout, hashing, and domain schemas
-- [CLI adapter](docs/architecture/cli.md) — `fefw-editor` commands and dependency boundary
+- [Architecture](docs/architecture/ARCHITECTURE.md) — layering, source-tree map, save format, and CLI adapter
 - [Asset extractor](crates/fefw-extractor/README.md) — RomFS/MSBT extraction guide
 
 ## License

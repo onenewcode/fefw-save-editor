@@ -1,27 +1,37 @@
-//! Dedicated application settings dialog (Appearance, Language, About).
+//! Dedicated application settings sheet (Appearance and Language).
 //!
 //! Follows NSH Design Guides:
-//! - Centered high-contrast modal backdrop
-//! - Unified segmented controls for Appearance and Internationalization
-//! - Zero misuse of focus ring (`BORDER_FOCUS`) for selection states
-//! - Immediate reactive feedback when changing themes or locales
-//! - Clean SVG static assets (no unicode emojis)
-//! - Safe dismiss via Close button (✕) or Done action
+//! - A compact preferences sheet, not a document: two label-left rows instead of prose
+//!   sections, headings and dividers
+//! - Filled segmented selection (the app's `BG_BTN_ACTIVE`), so the chosen option reads at
+//!   rest in both appearances
+//! - Build identity is a footer: crate version, runtime platform, and the marked GitHub action
+//! - No Save or Done action: appearance and language apply immediately, so a redundant
+//!   confirmation would add ceremony to an instant change; the header close, Escape and the
+//!   backdrop dismiss
+//! - SVG close icon, no text glyph standing in for an icon
 
+use nsh_core::element::AdaptiveColor;
 use nsh_core::keymap::When;
+use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::theme::{ThemeMode, colors};
-use crate::ui::icons::{icon_gear, icon_monitor, icon_moon, icon_shield, icon_sun};
+use crate::ui::icons::{
+    icon_close, icon_external_link, icon_gear, icon_github, icon_monitor, icon_moon, icon_sun,
+};
 use crate::ui::language_switcher::AVAILABLE_LOCALES;
 use crate::ui::theme_switcher::AVAILABLE_THEMES;
-use crate::ui::{ButtonSize, ButtonVariant, segmented_container, segmented_item, ui_button};
+use crate::ui::{
+    ButtonSize, ButtonVariant, segmented_radio, segmented_radio_group, ui_button_with_icon,
+    ui_icon_button,
+};
 
 /// Canonical repository URL for the project.
 pub const GITHUB_REPO_URL: &str = "https://github.com/onenewcode/fefw-save-editor";
 
-/// Renders the modal settings dialog over the application viewport.
+/// Renders the compact settings sheet over the application viewport.
 pub fn render_settings_dialog(
     is_open: Signal<bool>,
     state: Stored<AppState>,
@@ -45,7 +55,7 @@ pub fn render_settings_dialog(
                 move |_| is_open.set(false),
             );
             nsh_base::dialog()
-                .label(move || state.with(|s| s.t("settings.title")))
+                .label(localized_label(lang_signal, state, "settings.title"))
                 .close_on_escape(false)
                 .close_on_backdrop_press(true)
                 .close_on_swipe(false)
@@ -59,28 +69,28 @@ pub fn render_settings_dialog(
                     }
                 })
                 .flex_1()
-                .bg(colors::BACKDROP.opacity(0.65))
+                .bg(colors::BACKDROP.opacity(0.72))
                 .flex_col()
                 .items_center()
                 .justify_center()
                 .p(px(16.0))
-                .child(dynamic(move || {
-                    let _ = lang_signal.get();
-                    let _ = theme_signal.get();
-
-                    let title_text = state.with(|s| s.t("settings.title"));
-                    let close_dialog_lbl = state.with(|s| s.t("settings.close_dialog"));
+                .child({
+                    let title_text = localized_label(lang_signal, state, "settings.title");
+                    let close_lbl = localized_label(lang_signal, state, "settings.close_dialog");
+                    let github_lbl = localized_label(lang_signal, state, "settings.github");
 
                     view()
                         .flex_col()
-                        .w(px(540.0))
+                        .w_full()
+                        .max_w(px(480.0))
                         .p(px(24.0))
                         .bg(colors::BG_CARD)
                         .rounded_lg()
                         .border(px(1.0))
-                        .border_color(colors::BORDER_DEFAULT)
-                        .gap(px(18.0))
-                        // Header: Icon + Title + Badge + Close button
+                        .border_color(colors::BORDER_SUBTLE)
+                        .shadow_md()
+                        .gap(px(20.0))
+                        // Header: the sheet's name and its one dismissal affordance
                         .child(
                             view()
                                 .flex_row()
@@ -91,7 +101,11 @@ pub fn render_settings_dialog(
                                         .flex_row()
                                         .items_center()
                                         .gap(px(10.0))
-                                        .child(icon_gear(18.0))
+                                        .child(
+                                            view()
+                                                .text_color(colors::TEXT_SECONDARY)
+                                                .child(icon_gear(16.0)),
+                                        )
                                         .child(
                                             text(title_text)
                                                 .text_lg()
@@ -100,54 +114,81 @@ pub fn render_settings_dialog(
                                         ),
                                 )
                                 .child(
-                                    ui_button(
-                                        "✕",
-                                        ButtonVariant::Ghost,
-                                        ButtonSize::Sm,
+                                    ui_icon_button(
+                                        close_lbl,
+                                        view()
+                                            .text_color(colors::TEXT_SECONDARY)
+                                            .child(icon_close(16.0)),
                                         move || {
                                             is_open.set(false);
                                         },
                                     )
-                                    .accessibility_label(close_dialog_lbl.clone())
                                     .element_ref(&close_button),
                                 ),
                         )
-                        // Section 1: Appearance Theme
-                        .child(render_appearance_section(theme_signal, state, status_text))
-                        // Divider
-                        .child(view().w_full().h(px(1.0)).bg(colors::BORDER_SUBTLE))
-                        // Section 2: Language & Catalog
-                        .child(render_language_section(lang_signal, state, status_text))
-                        // Divider
-                        .child(view().w_full().h(px(1.0)).bg(colors::BORDER_SUBTLE))
-                        // Section 3: About Workbench & Safety
-                        .child(render_about_section(state))
-                        // Footer: Done Action
+                        // The two settings, as labeled rows: scan the label, act on the control
                         .child(
                             view()
-                                .flex_row()
-                                .items_center()
-                                .justify_end()
-                                .child(ui_button(
-                                    close_dialog_lbl,
-                                    ButtonVariant::Primary,
-                                    ButtonSize::Md,
-                                    move || {
-                                        is_open.set(false);
-                                    },
-                                )),
+                                .flex_col()
+                                .gap(px(12.0))
+                                .child(render_appearance_row(
+                                    theme_signal,
+                                    lang_signal,
+                                    state,
+                                    status_text,
+                                ))
+                                .child(render_language_row(lang_signal, state, status_text)),
                         )
-                }))
+                        // Footer: build identity on the reading edge, the one external action
+                        // on the trailing edge
+                        .child(
+                            view().flex_col().gap(px(16.0)).child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(16.0))
+                                    .child(
+                                        text(build_metadata())
+                                            .text_xs()
+                                            .text_color(colors::TEXT_MUTED)
+                                            .number_of_lines(1u32),
+                                    )
+                                    .child(
+                                        ui_button_with_icon(
+                                            view()
+                                                .text_color(colors::TEXT_PRIMARY)
+                                                .child(icon_github(16.0)),
+                                            github_lbl,
+                                            ButtonVariant::Secondary,
+                                            ButtonSize::Md,
+                                            move || {
+                                                spawn(async move {
+                                                    let _ = open_url(GITHUB_REPO_URL).await;
+                                                });
+                                            },
+                                        )
+                                        .child(
+                                            view()
+                                                .text_color(colors::TEXT_MUTED)
+                                                .child(icon_external_link(13.0)),
+                                        ),
+                                    ),
+                            ),
+                        )
+                })
         },
     )
 }
 
-fn render_appearance_section(
+/// The appearance row: a visible label and a radio group that applies the theme immediately.
+fn render_appearance_row(
     theme_signal: Signal<ThemeMode>,
+    lang_signal: Signal<String>,
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
 ) -> impl IntoElement {
-    let mut options_row = segmented_container();
+    let mut options_row = segmented_radio_group();
 
     for &(mode, label_key) in &AVAILABLE_THEMES {
         let is_selected = move || theme_signal.get() == mode;
@@ -158,27 +199,22 @@ fn render_appearance_section(
             ThemeMode::Dark => icon_moon(14.0).into_elements(),
         };
 
-        let label_text = state.with(|s| s.t(label_key));
+        let label_text = localized_label(lang_signal, state, label_key);
+        let tint = segment_text_color(is_selected);
 
-        options_row = options_row.child(segmented_item(
+        options_row = options_row.child(segmented_radio(
             is_selected,
             view()
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
-                .child(icon_el)
+                .child(view().text_color(tint).child(icon_el))
                 .child(
                     text(label_text)
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .number_of_lines(1u32)
-                        .text_color(move || {
-                            if is_selected() {
-                                colors::TEXT_HEADING
-                            } else {
-                                colors::TEXT_SECONDARY
-                            }
-                        }),
+                        .text_color(tint),
                 ),
             move || {
                 if theme_signal.get() != mode {
@@ -193,73 +229,30 @@ fn render_appearance_section(
         ));
     }
 
-    let appearance_lbl = state.with(|s| s.t("settings.appearance"));
-    let appearance_desc = state.with(|s| s.t("settings.appearance_desc"));
-
-    view()
-        .flex_col()
-        .gap(px(8.0))
-        .child(
-            view()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    text(appearance_lbl)
-                        .text_sm()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(colors::TEXT_PRIMARY),
-                )
-                .child(
-                    text(appearance_desc)
-                        .text_xs()
-                        .text_color(colors::TEXT_MUTED),
-                ),
-        )
-        .child(options_row)
+    labeled_row(
+        localized_label(lang_signal, state, "settings.appearance"),
+        options_row,
+    )
 }
 
-fn render_language_section(
+/// The language row: a visible label and a radio group that switches interface and data copy.
+fn render_language_row(
     lang_signal: Signal<String>,
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
 ) -> impl IntoElement {
-    let mut options_row = segmented_container();
+    let mut options_row = segmented_radio_group();
 
-    for &(code, code_badge, label_key) in &AVAILABLE_LOCALES {
+    for &(code, name) in &AVAILABLE_LOCALES {
         let is_selected = move || lang_signal.get() == code;
-        let label = state.with(|s| s.t(label_key));
 
-        options_row = options_row.child(segmented_item(
+        options_row = options_row.child(segmented_radio(
             is_selected,
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    text(code_badge)
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(move || {
-                            if is_selected() {
-                                colors::TEXT_HEADING
-                            } else {
-                                colors::TEXT_MUTED
-                            }
-                        }),
-                )
-                .child(
-                    text(label)
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .number_of_lines(1u32)
-                        .text_color(move || {
-                            if is_selected() {
-                                colors::TEXT_HEADING
-                            } else {
-                                colors::TEXT_SECONDARY
-                            }
-                        }),
-                ),
+            text(name)
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1u32)
+                .text_color(segment_text_color(is_selected)),
             move || {
                 if lang_signal.get() != code {
                     let (changed, status) =
@@ -273,63 +266,82 @@ fn render_language_section(
         ));
     }
 
-    let lang_lbl = state.with(|s| s.t("settings.language"));
-    let lang_desc = state.with(|s| s.t("settings.language_desc"));
-
-    view()
-        .flex_col()
-        .gap(px(8.0))
-        .child(
-            view()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    text(lang_lbl)
-                        .text_sm()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(colors::TEXT_PRIMARY),
-                )
-                .child(text(lang_desc).text_xs().text_color(colors::TEXT_MUTED)),
-        )
-        .child(options_row)
+    labeled_row(
+        localized_label(lang_signal, state, "settings.language"),
+        options_row,
+    )
 }
 
-fn render_about_section(state: Stored<AppState>) -> impl IntoElement {
-    let about_lbl = state.with(|s| s.t("settings.about"));
-    let about_desc = state.with(|s| s.t("settings.about_details"));
-    let github_lbl = state.with(|s| s.t("settings.github"));
-
+/// A settings row: label on the leading edge, control filling the rest, equal label column
+/// so both rows align. NSH 0.5's RadioGroup has no label prop, so a named parent group
+/// supplies the setting's context while the native group owns keyboard navigation.
+fn labeled_row(
+    label: impl Fn() -> String + Copy + 'static,
+    control: nsh_base::RadioGroupElement,
+) -> impl IntoElement {
     view()
-        .flex_col()
-        .gap(px(8.0))
+        .flex_row()
+        .items_center()
+        .gap(px(16.0))
+        .role(AccessibilityRole::Group)
+        .label(label)
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(icon_shield(14.0))
-                        .child(
-                            text(about_lbl)
-                                .text_xs()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(colors::TEXT_PRIMARY),
-                        ),
-                )
-                .child(ui_button(
-                    github_lbl,
-                    ButtonVariant::Secondary,
-                    ButtonSize::Sm,
-                    move || {
-                        spawn(async move {
-                            let _ = open_url(GITHUB_REPO_URL).await;
-                        });
-                    },
-                )),
+            text(label)
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(colors::TEXT_PRIMARY)
+                .w(px(88.0))
+                .number_of_lines(1u32),
         )
-        .child(text(about_desc).text_xs().text_color(colors::TEXT_MUTED))
+        .child(control.flex_1())
+}
+
+fn localized_label(
+    lang_signal: Signal<String>,
+    state: Stored<AppState>,
+    key: &'static str,
+) -> impl Fn() -> String + Copy {
+    move || {
+        let _ = lang_signal.get();
+        state.with(|s| s.t(key))
+    }
+}
+
+fn segment_text_color(
+    is_selected: impl Fn() -> bool + 'static + Copy,
+) -> impl Fn() -> AdaptiveColor + Copy + 'static {
+    move || {
+        if is_selected() {
+            colors::TEXT_ON_PRIMARY
+        } else {
+            colors::TEXT_SECONDARY
+        }
+    }
+}
+
+/// The app version and the platform it is running on, e.g. `v0.1.0 · macOS 27.0 · Apple Silicon`.
+///
+/// The version comes from the crate, not a hand-maintained string; the OS version is NSH's
+/// runtime environment and the architecture is the compiled target.
+fn build_metadata() -> String {
+    let (major, minor) = os_version();
+    let platform = match os() {
+        Os::MacOs => "macOS",
+        Os::Ios => "iOS",
+        Os::Android => "Android",
+        Os::Windows => "Windows",
+        Os::Linux => "Linux",
+        Os::Web => "Web",
+    };
+    let architecture = match (os(), std::env::consts::ARCH) {
+        (Os::MacOs, "aarch64") => "Apple Silicon",
+        (Os::MacOs, "x86_64") => "Intel",
+        (_, architecture) => architecture,
+    };
+    let version = env!("CARGO_PKG_VERSION");
+    if major == 0 && minor == 0 {
+        format!("v{version} · {platform} · {architecture}")
+    } else {
+        format!("v{version} · {platform} {major}.{minor} · {architecture}")
+    }
 }

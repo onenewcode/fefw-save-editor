@@ -1,24 +1,24 @@
 # FEFW Save Editor — Architecture
 
 Native save studio for *Fire Emblem: Fortune's Weave* (Rust 2024 / Longbridge NSH).
-Hexagonal architecture, mapped to the actual workspace source tree:
+This index maps the hexagonal architecture to the workspace source tree. Detail documents
+live under their owning crate and link from this index only.
 
-| Layer | Source location | Document |
+## Document map
+
+| Crate | Document | Source location |
 | :--- | :--- | :--- |
-| Presentation | `crates/fefw-ui/src/` | [presentation.md](presentation.md) |
-| CLI adapter | `crates/fefw-cli/src/` | [cli.md](cli.md) |
-| Game catalog | `crates/fefw-assets/` | [data.md](data.md) |
-| Application | `crates/fefw-core/src/app/` | [application.md](application.md) |
-| Workspace editing | `crates/fefw-core/src/app/workspace/` | [workspace-editing.md](workspace-editing.md) |
-| Domain | `crates/fefw-core/src/domain/` | [domain.md](domain.md) |
-| Infrastructure | `crates/fefw-core/src/infra/` | [infrastructure.md](infrastructure.md) |
-| Asset tool | `crates/fefw-extractor/src/` | [extractor.md](extractor.md) |
-| Save format | Save binary format | [save-format.md](save-format.md) |
+| `fefw-core` | [Application and workspace](fefw-core/application.md) | `crates/fefw-core/src/app/` |
+| `fefw-core` | [Domain model](fefw-core/domain.md) | `crates/fefw-core/src/domain/` |
+| `fefw-core` | [Infrastructure](fefw-core/infrastructure.md) | `crates/fefw-core/src/infra/` |
+| `fefw-core` | [Save file format](fefw-core/save-format.md) | `crates/fefw-core/src/infra/`, `crates/fefw-core/src/domain/` |
+| `fefw-ui` | [Presentation](fefw-ui/presentation.md) | `crates/fefw-ui/src/` |
+| `fefw-cli` | [CLI adapter](fefw-cli/cli.md) | `crates/fefw-cli/src/` |
+| `fefw-assets` | [Game catalog data](fefw-assets/data.md) | `crates/fefw-assets/` |
+| `fefw-extractor` | [Asset extraction tool](fefw-extractor/extractor.md) | `crates/fefw-extractor/src/` |
 
-This is the top-level architecture document. It describes overall layering, workspace
-decomposition, and architectural dependency boundaries, and links to detailed documents
-for each layer, subsystem, and the save format specification. Detailed documents never
-link back to it.
+This document describes overall layering, workspace decomposition, and architectural dependency
+boundaries. Detailed documents never link back to it.
 
 ---
 
@@ -34,7 +34,7 @@ flowchart TD
     subgraph Presentation["Presentation (crates/fefw-ui)"]
         Shell["NSH app shell + reactive state"]
         Views["Views: units / convoy / economy / supports / flags"]
-        Components["Components: toolbar / domain_nav / status_bar / welcome / workspace_shell"]
+        Components["Components: toolbar / folder_picker / save_action / status_bar / welcome / workspace_shell"]
         UiI18n["UiI18n (crates/fefw-ui/locales/*.yml)"]
     end
 
@@ -121,6 +121,10 @@ flowchart TD
 ```text
 fefw-save-editor/
 ├── Cargo.toml                      # workspace + shared dependency versions
+├── .github/workflows/              # reusable CI, releases, main-only sync controller
+├── .cnb.yml                       # CNB fast checks, Linux verification, and catch-up triggers
+├── .cnb/                          # Linux CI environment image
+├── .ci/config.json                # shared compiler and pinned catalog inputs
 ├── crates/
 │   ├── fefw-core/                  # engine + domain library (pure, no UI, no YAML)
 │   │   ├── src/
@@ -149,10 +153,17 @@ fefw-save-editor/
 │   └── fefw-extractor/             # extracted RomFS reader + rkyv catalog generator
 │       ├── src/                    # main, data, diagnostics, romfs, msbt, item_table, export
 │       └── tests/                  # CLI extraction logging and native item-kind regressions
-├── tools/                          # UI verification and test tools (verify_ui, probe)
+├── tools/                          # Catalog bootstrap, UI verification, CI helpers, regressions
+│   └── ci/                         # Shared CI checks and GitHub/CNB main sync
 └── docs/
-    ├── architecture/               # architectural specifications & save format
-    ├── development/                # developer workflows (git-workflow, etc.)
+    ├── architecture/
+    │   ├── ARCHITECTURE.md          # this index
+    │   ├── fefw-assets/             # game catalog
+    │   ├── fefw-cli/               # CLI adapter
+    │   ├── fefw-core/              # application, domain, infrastructure, save format
+    │   ├── fefw-extractor/         # asset extraction
+    │   └── fefw-ui/                # presentation
+    ├── development/                # shared VCS workflow and developer guides
     └── testing/                    # test architecture, cross-platform driver, visual oracle
 ```
 
@@ -163,7 +174,7 @@ per-OS `nsh-platform-{macos,windows,linux}` backend selected with `cfg(target_os
 features stay off: the editor composes base widgets only, so the workspace dependency entries for
 `nsh-base`, `nsh-engine`, `nsh-testing`, and the per-OS platform crates carry
 `default-features = false` — in the workspace table, not on each member's `workspace = true` line,
-because cargo 1.97 (the declared MSRV) rejects a member that disables a feature the workspace entry
+because Cargo 1.97 rejects a member that disables a feature the workspace entry
 left enabled — and the JS engine, syntax highlighter, rich-text editor, terminal, math, plot,
 emoji-picker, and shader stacks are not compiled in. `clap` is used by `fefw-cli` and
 `fefw-extractor`, not by `fefw-core`. The UI uses
@@ -172,15 +183,3 @@ on `sha2` for hex digests in catalog release manifests. Identities are plain `u6
 (`infra::id::next_id` for minted ids,
 `WorkspaceId::from_folder_path` for the deterministic folder id), so the workspace has no
 UUID dependency.
-
-## 3. Architecture & format documents
-
-- [Domain model](domain.md) — `SaveFile` aggregate root and child aggregates
-- [Application layer](application.md) — commands, memento, diff, search, batch
-- [Workspace editing](workspace-editing.md) — accepted baselines, working documents, stable record identities, typed edit intents, and scoped discard
-- [Infrastructure layer](infrastructure.md) — binary container, AST, pointer relocation, atomic persistence
-- [Game catalog data](data.md) — language-free topology, on-demand catalogs, No-Fallback
-- [Asset extraction tool](extractor.md) — RomFS/MSBT asset extractor, zero-copy catalog generator, structured diagnostics
-- [Presentation layer](presentation.md) — NSH shell, reactive state, views
-- [CLI adapter](cli.md) — `fefw-editor` commands and dependency boundary
-- [Save file format](save-format.md) — game save container, block tree, and domain field specifications
