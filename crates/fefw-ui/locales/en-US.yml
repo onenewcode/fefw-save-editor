@@ -14,12 +14,6 @@ empty_state:
   title: "No Save File Loaded"
   desc: "Select a game save folder (e.g., 000) to begin editing."
   open_folder_btn: "Open Game Folder…"
-  guarantees_title: "Safety Guarantees & Features:"
-  guarantee_atomic: "Non-destructive atomic save (.tmp + swap) with original virgin .bak preservation"
-  guarantee_snapshot: "Every save is recorded as an immutable SHA-256 version in the redb history catalog before files change"
-  guarantee_history: "Pure-Rust redb version catalog with rollback, annotations, and root Global protection"
-  guarantee_convoy: "Full convoy item warehouse with auto-repair and defragmentation"
-  safety_badge: "Safety"
 
 nav:
   units: "Unit Studio"

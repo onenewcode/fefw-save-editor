@@ -1,4 +1,5 @@
-//! Accessible in-app directory chooser shared by folder and export workflows.
+//! Accessible in-app path entry: the folder chooser's fallback where the platform has no
+//! file dialogs.
 
 use std::rc::Rc;
 

@@ -14,12 +14,6 @@ empty_state:
   title: "未加载任何存档"
   desc: "请选择游戏存档目录（如 000）以开始编辑战役数据。"
   open_folder_btn: "打开存档目录…"
-  guarantees_title: "安全机制与工坊特性："
-  guarantee_atomic: "非破坏性原子写入（.tmp + 重命名）并保留原始 .bak 备份"
-  guarantee_snapshot: "每次写入前将存档作为不可变 SHA-256 版本记录到 redb 历史目录"
-  guarantee_history: "纯 Rust redb 版本目录，支持回滚、批注与根目录 Global 排除保护"
-  guarantee_convoy: "完整支持运输队仓库槽位及坏档修复整理"
-  safety_badge: "安全"
 
 nav:
   units: "角色工坊"

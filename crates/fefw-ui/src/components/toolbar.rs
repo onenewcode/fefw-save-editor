@@ -7,6 +7,7 @@
 //! - Reactive internationalization updating instantly on language change
 //! - Static SVG vector gear icon
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use fefw_core::error::SaveError;
@@ -30,8 +31,6 @@ pub struct ToolbarProps {
     pub settings_open: Signal<bool>,
     pub close_confirm_open: Signal<bool>,
     pub folder_dialog_open: Signal<bool>,
-    pub folder_dialog_path: Signal<String>,
-    pub folder_dialog_error: Signal<Option<String>>,
     pub lang_signal: Signal<String>,
     pub file_revision: Signal<u64>,
     pub drafts_revision: Signal<u64>,
@@ -39,10 +38,13 @@ pub struct ToolbarProps {
     pub open_folder_after_close: Signal<bool>,
 }
 
+/// Renders the top application bar. `open_folder` asks for a game folder: the system's own
+/// folder picker, or the in-app path entry where the platform has none.
 pub fn render_toolbar(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     props: ToolbarProps,
+    open_folder: Rc<dyn Fn()>,
 ) -> impl IntoElement {
     let ToolbarProps {
         has_save,
@@ -52,8 +54,6 @@ pub fn render_toolbar(
         settings_open,
         close_confirm_open,
         folder_dialog_open,
-        folder_dialog_path,
-        folder_dialog_error,
         lang_signal,
         file_revision,
         drafts_revision,
@@ -180,6 +180,7 @@ pub fn render_toolbar(
     };
 
     let render_actions = move || {
+        let open_folder = Rc::clone(&open_folder);
         view()
             .flex_row()
             .flex_wrap()
@@ -190,6 +191,7 @@ pub fn render_toolbar(
             .child(when(
                 move || has_save.get(),
                 move || {
+                    let open_folder = Rc::clone(&open_folder);
                     ui_button(
                         move || {
                             let _ = lang_signal.get();
@@ -203,15 +205,7 @@ pub fn render_toolbar(
                                 close_confirm_open.set(true);
                                 return;
                             }
-                            folder_dialog_path.set(state.with(|s| {
-                                s.config
-                                    .last_game_folder
-                                    .as_ref()
-                                    .map(|path| path.display().to_string())
-                                    .unwrap_or_default()
-                            }));
-                            folder_dialog_error.set(None);
-                            folder_dialog_open.set(true);
+                            (*open_folder)();
                         },
                     )
                     .element_ref(&folder_ref)

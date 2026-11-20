@@ -35,7 +35,7 @@ flowchart TD
     subgraph Presentation["Presentation (crates/fefw-ui)"]
         Shell["NSH app shell + reactive state"]
         Views["Views: units / convoy / economy / supports / flags"]
-        Components["Components: toolbar / domain_nav / status_bar / welcome / workspace_shell"]
+        Components["Components: toolbar / folder_picker / domain_nav / status_bar / welcome / workspace_shell"]
         UiI18n["UiI18n (crates/fefw-ui/locales/*.yml)"]
     end
 
