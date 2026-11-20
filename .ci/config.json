@@ -1,0 +1,8 @@
+{
+  "toolchain": "stable",
+  "catalog": {
+    "repository": "onenewcode/fefw-save-editor",
+    "tag": "data-v1",
+    "sha256": "369faf6fed131787a53dcbb388a844a3b23258578df8562747b5f9bbe4d17b92"
+  }
+}
