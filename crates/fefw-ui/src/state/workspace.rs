@@ -34,6 +34,24 @@ use crate::theme::ThemeMode;
 pub const NO_UI_LOCALES_MESSAGE: &str =
     "No UI locale packs found. Check the locales/ directory or set FEFW_LOCALES_DIR.";
 
+/// A consistent directory-level snapshot consumed without borrowing the mutable app state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolbarSnapshot {
+    pub pending_count: usize,
+    pub draft_count: usize,
+    pub slots: Vec<ToolbarSlot>,
+}
+
+/// One stable document identity and its status in the save-slot selector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolbarSlot {
+    pub file_id: FileId,
+    pub path: String,
+    pub changed: bool,
+    pub has_drafts: bool,
+    pub editable: bool,
+}
+
 /// Central state container for the FEFW Save Editor application.
 #[allow(dead_code)]
 pub struct AppState {
@@ -58,8 +76,8 @@ pub struct AppState {
     /// they run one at a time. A second request while one is in flight is refused with a
     /// visible busy status instead of racing the first one's plan.
     pub busy_operation: Option<WorkspaceOperation>,
-    /// Toolbar projection of pending domain changes plus active-file drafts.
-    pub pending_change_count: Option<nsh_core::prelude::Signal<usize>>,
+    /// Toolbar projection of pending domain changes and drafts across the directory.
+    pub toolbar_snapshot: Option<nsh_core::prelude::Signal<ToolbarSnapshot>>,
     pub i18n: Arc<UiI18n>,
     pub catalog: Arc<RwLock<CatalogResolver>>,
     pub current_language: String,
@@ -188,7 +206,7 @@ impl AppState {
 
             status_message,
             busy_operation: None,
-            pending_change_count: None,
+            toolbar_snapshot: None,
             i18n,
             catalog: Arc::new(RwLock::new(catalog)),
             current_language,
@@ -662,7 +680,7 @@ impl AppState {
     }
 
     pub fn save_all(&mut self) {
-        if !self.drafts.is_empty_for(self.current_file_id) {
+        if !self.drafts.is_empty() {
             self.status_message = Some((self.t("status.unsettled_before_save"), true));
             return;
         }
@@ -722,7 +740,7 @@ impl AppState {
             Ok(_) => {
                 match &scope {
                     DiscardScope::Workspace => {
-                        self.drafts.clear_visible_for(self.current_file_id);
+                        self.drafts.clear();
                     }
                     DiscardScope::Document { file_id } => self.drafts.clear_file(*file_id),
                     DiscardScope::Field {
@@ -1068,7 +1086,7 @@ impl AppState {
             .session
             .as_ref()
             .is_some_and(WorkspaceSession::has_pending_changes);
-        self.refresh_pending_change_count();
+        self.refresh_toolbar_snapshot();
         Ok(outcome)
     }
 
@@ -1078,13 +1096,34 @@ impl AppState {
             .as_ref()
             .map(|session| session.compute_pending_changes().len())
             .unwrap_or(0);
-        domain + self.drafts.len_for(self.current_file_id)
+        domain + self.drafts.drafts.len()
     }
 
-    /// Publishes the current pending-change count to the toolbar projection.
-    pub fn refresh_pending_change_count(&self) {
-        if let Some(count) = self.pending_change_count.as_ref() {
-            count.set(self.pending_change_count());
+    /// Publishes directory counts and slot states together without exposing the app borrow.
+    pub fn refresh_toolbar_snapshot(&self) {
+        if let Some(snapshot) = self.toolbar_snapshot.as_ref() {
+            let slots = self
+                .session
+                .as_ref()
+                .map(|session| {
+                    session
+                        .documents
+                        .iter()
+                        .map(|doc| ToolbarSlot {
+                            file_id: doc.entry.file_id,
+                            path: doc.entry.display_path.clone(),
+                            changed: doc.has_changes(),
+                            has_drafts: self.drafts.len_for(Some(doc.entry.file_id)) > 0,
+                            editable: doc.is_domain_editable(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            snapshot.set(ToolbarSnapshot {
+                pending_count: self.pending_change_count(),
+                draft_count: self.drafts.drafts.len(),
+                slots,
+            });
         }
     }
 
@@ -1099,7 +1138,7 @@ impl AppState {
                     self.sync_from_active_save_file();
                     self.status_message = Some((success_message.clone(), false));
                     info!(command = %desc, "executed command successfully");
-                    self.refresh_pending_change_count();
+                    self.refresh_toolbar_snapshot();
                     Ok(success_message)
                 }
                 Err(e) => {
@@ -1292,7 +1331,7 @@ impl AppState {
             let result = session.apply_intent(intent).map_err(|e| e.to_string())?;
             self.sync_active_save_file();
             self.is_dirty = self.is_dirty();
-            self.refresh_pending_change_count();
+            self.refresh_toolbar_snapshot();
             if let EditResult::Applied { .. } = result {
                 self.status_message = Some((self.t("status.command_succeeded"), false));
             }
@@ -1327,7 +1366,7 @@ impl AppState {
         let result = session.apply_intent(intent).map_err(|e| e.to_string())?;
         self.sync_active_save_file();
         self.is_dirty = self.is_dirty();
-        self.refresh_pending_change_count();
+        self.refresh_toolbar_snapshot();
         if let EditResult::Applied { .. } = result {
             self.status_message = Some((self.t("status.command_succeeded"), false));
         }

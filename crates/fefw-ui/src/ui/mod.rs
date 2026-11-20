@@ -16,6 +16,7 @@ pub mod number_input;
 pub mod segmented;
 pub mod settings_dialog;
 pub mod theme_switcher;
+pub mod workspace_controls;
 
 pub use badge::{BadgeVariant, ui_badge};
 pub use button::{
@@ -46,3 +47,7 @@ pub use segmented::{
     segmented_radio_group,
 };
 pub use settings_dialog::render_settings_dialog;
+pub use workspace_controls::{
+    workspace_command, workspace_destination, workspace_icon_button, workspace_slot_select,
+    workspace_tooltip,
+};

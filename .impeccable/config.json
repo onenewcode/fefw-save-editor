@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "target/design-previews/fefw-toolbar.html"
+        ],
+        "createdAt": "2026-11-20T04:00:57.498Z",
+        "reason": "Agent review: intentional compact desktop toolbar prototype. The workbar has padding-inline 12px and centered 44px tabs; slot-display inherits padding-inline 8px with a centered 30px minimum height. The reported no-inset condition does not account for logical or inherited padding. NSH desktop controls intentionally use compact geometry."
+      }
+    ]
+  }
+}

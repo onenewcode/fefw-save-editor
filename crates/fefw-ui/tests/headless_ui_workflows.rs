@@ -30,7 +30,7 @@ fn welcome_screen_is_rendered_headlessly() -> Result<(), String> {
     )?;
     headless.submit("label:Folder path")?;
     headless.wait_for("Unit Studio")?;
-    assert!(headless.screen().matches("text:/Characters/")?);
+    headless.wait_for("Character Roster")?;
     assert!(app.path().join("app").is_dir());
     Ok(())
 }
@@ -61,16 +61,16 @@ fn workspace_navigation_and_settings_are_headless_accessible() -> Result<(), Str
     assert!(files.contains("Global"));
     assert!(files.contains("Excluded"));
 
-    headless.press("role:button[Studio]")?;
-    headless.wait_for("Characters & Unit Studio")?;
+    headless.press("role:button[Unit Studio]")?;
+    headless.wait_for("Character Roster")?;
     headless.press("role:button[Convoy Storage]")?;
-    headless.wait_for("Convoy Storage Warehouse")?;
+    headless.wait_for("Storage Warehouse Operations")?;
     headless.press("role:button[Treasury & Rules]")?;
-    headless.wait_for("Treasury, Rules & Progression")?;
+    headless.wait_for("Treasury & Game Currencies")?;
     headless.press("role:button[Support Matrix]")?;
-    headless.wait_for("Social Relationship Matrix")?;
+    headless.wait_for("Relationship Matrix Operations")?;
     headless.press("role:button[Flag Registry]")?;
-    headless.wait_for("Game Flag Registry")?;
+    headless.wait_for("Flag Registry Explorer")?;
 
     headless.press("role:button[History]")?;
     headless.wait_for("Version History Catalog")?;

@@ -44,7 +44,7 @@ def default_scenarios(
         Scenario(
             "convoy",
             "loaded",
-            ("Convoy Storage Warehouse",),
+            ("Storage Warehouse Operations",),
             actions=(
                 click_text("Studio", match="contains"),
                 click_text("Convoy Storage", match="contains"),
@@ -53,7 +53,7 @@ def default_scenarios(
         Scenario(
             "economy",
             "loaded",
-            ("Treasury", "Rules", "Progression"),
+            ("Treasury", "Game Currencies"),
             actions=(
                 click_text("Studio", match="contains"),
                 click_text("Treasury & Rules", match="contains"),
@@ -62,7 +62,7 @@ def default_scenarios(
         Scenario(
             "supports",
             "loaded",
-            ("Social Relationship Matrix",),
+            ("Relationship Matrix Operations",),
             actions=(
                 click_text("Studio", match="contains"),
                 click_text("Support Matrix", match="contains"),
@@ -71,7 +71,7 @@ def default_scenarios(
         Scenario(
             "flags",
             "loaded",
-            ("Game Flag Registry",),
+            ("Flag Registry Explorer",),
             actions=(
                 click_text("Studio", match="contains"),
                 click_text("Flag Registry", match="contains"),

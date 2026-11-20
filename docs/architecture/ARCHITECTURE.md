@@ -35,7 +35,7 @@ flowchart TD
     subgraph Presentation["Presentation (crates/fefw-ui)"]
         Shell["NSH app shell + reactive state"]
         Views["Views: units / convoy / economy / supports / flags"]
-        Components["Components: toolbar / folder_picker / domain_nav / status_bar / welcome / workspace_shell"]
+        Components["Components: toolbar / save_action / status_bar / welcome / workspace_shell"]
         UiI18n["UiI18n (crates/fefw-ui/locales/*.yml)"]
     end
 
@@ -122,7 +122,7 @@ flowchart TD
 ```text
 fefw-save-editor/
 ├── Cargo.toml                      # workspace + shared dependency versions
-├── .github/workflows/              # reusable CI and release publication
+├── .github/                        # reusable verification, release workflow, shared build setup
 ├── crates/
 │   ├── fefw-core/                  # engine + domain library (pure, no UI, no YAML)
 │   │   ├── src/
@@ -151,7 +151,7 @@ fefw-save-editor/
 │   └── fefw-extractor/             # extracted RomFS reader + rkyv catalog generator
 │       ├── src/                    # main, data, diagnostics, romfs, msbt, item_table, export
 │       └── tests/                  # CLI extraction logging and native item-kind regressions
-├── tools/                          # Catalog bootstrap, native UI verifier, headless regressions
+├── tools/                          # UI verification and test tools (verify_ui, probe)
 └── docs/
     ├── architecture/               # architectural specifications & save format
     ├── development/                # developer workflows (git-workflow, etc.)
@@ -183,7 +183,8 @@ UUID dependency.
 - [Infrastructure layer](infrastructure.md) — binary container, AST, pointer relocation, atomic persistence
 - [Game catalog data](data.md) — language-free topology, on-demand catalogs, No-Fallback
 - [Asset extraction tool](extractor.md) — RomFS/MSBT asset extractor, zero-copy catalog generator, structured diagnostics
-- [CI and release](ci.md) — staged checks, shared platform builds, catalog caching, and complete release publication
+- [CI and release](ci.md) — verification dependencies, pinned catalog artifacts, shared build setup, and complete release publication
+- [Workspace toolbar](workspace-toolbar.md) — directory commands, slot selection, save and draft projection
 - [Presentation layer](presentation.md) — NSH shell, reactive state, views
 - [CLI adapter](cli.md) — `fefw-editor` commands and dependency boundary
 - [Save file format](save-format.md) — game save container, block tree, and domain field specifications

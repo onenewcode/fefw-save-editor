@@ -114,14 +114,14 @@ pub fn FefwSaveEditorApp(
     _props: FefwSaveEditorAppProps,
     _cx: Scope<FefwSaveEditorAppEvent>,
 ) -> impl IntoElement {
-    let pending_change_count = signal(0usize);
+    let toolbar_snapshot = signal(crate::state::ToolbarSnapshot::default());
     let state = stored({
         let mut s = AppState::new();
-        s.pending_change_count = Some(pending_change_count);
+        s.toolbar_snapshot = Some(toolbar_snapshot);
         s.load_last_session();
         s
     });
-    state.with(|s| s.refresh_pending_change_count());
+    state.with(|s| s.refresh_toolbar_snapshot());
     let initial_has_save = state.with(|s| s.session.is_some());
     let initial_dirty = state.with(|s| s.is_dirty());
     let initial_status = state.with(|s| s.status_message.clone());
@@ -300,54 +300,49 @@ pub fn FefwSaveEditorApp(
     );
     effect(move || {
         let _ = file_revision.get();
-        state.with(|s| s.refresh_pending_change_count());
+        state.with(|s| s.refresh_toolbar_snapshot());
     });
     effect(move || {
         let _ = drafts_revision.get();
-        state.with(|s| s.refresh_pending_change_count());
+        state.with(|s| s.refresh_toolbar_snapshot());
     });
     effect(move || {
         let _ = is_dirty.get();
-        state.with(|s| s.refresh_pending_change_count());
+        state.with(|s| s.refresh_toolbar_snapshot());
     });
-    // Every folder entry point (the system picker, the in-app path entry, a retry after a
-    // close) loads through this one path, so the workspace state and the per-file view state
-    // reset exactly once per opened folder.
-    let load_folder: Rc<dyn Fn(PathBuf) -> Result<(), String>> =
-        Rc::new(move |folder: PathBuf| -> Result<(), String> {
-            let (loaded, status, dirty) = state.with(|s| {
-                let loaded = s.load_folder(folder);
-                (loaded, s.status_message.clone(), s.is_dirty())
-            });
-            status_text.set(status.clone());
-            if !loaded {
-                return Err(status
-                    .map(|(message, _)| message)
-                    .unwrap_or_else(|| state.with(|s| s.t("status.open_failed"))));
-            }
-            roster_queries.borrow_mut().clear();
-            roster_query_file.set(None);
-            roster_search.set(String::new());
-            roster_sorts.borrow_mut().clear();
-            roster_sort_file.set(None);
-            roster_scrolls.get_untracked().borrow_mut().clear();
-            convoy_states.borrow_mut().clear();
-            convoy_tracked.set(None);
-            flags_states.borrow_mut().clear();
-            flags_tracked.set(None);
-            supports_states.borrow_mut().clear();
-            supports_tracked.set(None);
-            // The history catalog belongs to the folder, not to a file: a different folder has a
-            // different set of versions, so its filter and order start from the defaults.
-            history_search.set(String::new());
-            history_sort_descending.set(true);
-            has_save.set(true);
-            is_dirty.set(dirty);
-            active_tab.set(Tab::Units);
-            active_view.set(ActiveView::Editor(Tab::Units));
-            file_revision.update(|value| *value = value.wrapping_add(1));
-            Ok(())
+    // Every folder entry point uses one load path so a successful open resets view state exactly once.
+    let load_folder: Rc<dyn Fn(PathBuf) -> Result<(), String>> = Rc::new(move |folder: PathBuf| {
+        let (loaded, status, dirty) = state.with(|s| {
+            let loaded = s.load_folder(folder);
+            (loaded, s.status_message.clone(), s.is_dirty())
         });
+        status_text.set(status.clone());
+        if !loaded {
+            return Err(status
+                .map(|(message, _)| message)
+                .unwrap_or_else(|| state.with(|s| s.t("status.open_failed"))));
+        }
+        roster_queries.borrow_mut().clear();
+        roster_query_file.set(None);
+        roster_search.set(String::new());
+        roster_sorts.borrow_mut().clear();
+        roster_sort_file.set(None);
+        roster_scrolls.get_untracked().borrow_mut().clear();
+        convoy_states.borrow_mut().clear();
+        convoy_tracked.set(None);
+        flags_states.borrow_mut().clear();
+        flags_tracked.set(None);
+        supports_states.borrow_mut().clear();
+        supports_tracked.set(None);
+        history_search.set(String::new());
+        history_sort_descending.set(true);
+        has_save.set(true);
+        is_dirty.set(dirty);
+        active_tab.set(Tab::Units);
+        active_view.set(ActiveView::Editor(Tab::Units));
+        file_revision.update(|value| *value = value.wrapping_add(1));
+        Ok(())
+    });
 
     let confirm_load_folder = Rc::clone(&load_folder);
     let confirm_folder = move || {
@@ -366,8 +361,6 @@ pub fn FefwSaveEditorApp(
         }
     };
 
-    // A folder chosen in the system picker loads directly; one it rejects is shown back in the
-    // path entry, where the user can correct it.
     let pick_folder: Rc<dyn Fn(PathBuf)> = {
         let load_folder = Rc::clone(&load_folder);
         Rc::new(move |folder: PathBuf| {
@@ -384,9 +377,6 @@ pub fn FefwSaveEditorApp(
             }
         })
     };
-
-    // The dialog is owned by the app root: the close confirmation that can open it unmounts
-    // in the same turn, and the picker must outlive that trigger.
     let root_owner = Owner::current();
     let open_folder_picker: Rc<dyn Fn()> = {
         let pick_folder = Rc::clone(&pick_folder);
@@ -404,9 +394,6 @@ pub fn FefwSaveEditorApp(
             );
         })
     };
-
-    // Each long-lived closure below owns its own handle: the picker opens a fresh dialog per
-    // press, so sharing one `Rc` is just a handle, not shared dialog state.
     let welcome_picker = Rc::clone(&open_folder_picker);
     let close_confirm_picker = Rc::clone(&open_folder_picker);
 
@@ -431,7 +418,7 @@ pub fn FefwSaveEditorApp(
                 lang_signal,
                 file_revision,
                 drafts_revision,
-                pending_change_count,
+                toolbar_snapshot,
                 open_folder_after_close,
             },
             Rc::clone(&open_folder_picker),
@@ -508,25 +495,26 @@ pub fn FefwSaveEditorApp(
             move || {
                 let _ = lang_signal.get();
                 ConfirmDialogProps {
-                    title: state.with(|s| s.t("settings.close_confirm_title")),
-                    message: state.with(|s| s.t("settings.close_confirm_desc")),
+                    title: state.with(|s| s.t("toolbar.change_folder_title")),
+                    message: state.with(|s| s.t("toolbar.change_folder_desc")),
                     variant: DialogVariant::Warning,
                     badge_text: state.with(|s| s.t("dialog.warning")),
-                    confirm_text: state.with(|s| s.t("settings.discard_close")),
+                    confirm_text: state.with(|s| s.t("toolbar.change_folder_confirm")),
                     cancel_text: state.with(|s| s.t("action.cancel")),
                 }
             },
             move || {
-                let status = state.with(|s| {
-                    s.close_file();
-                    s.status_message.clone()
-                });
-                status_text.set(status);
-                has_save.set(false);
-                is_dirty.set(false);
                 if open_folder_after_close.get() {
                     open_folder_after_close.set(false);
                     (*close_confirm_picker)();
+                } else {
+                    let status = state.with(|s| {
+                        s.close_file();
+                        s.status_message.clone()
+                    });
+                    status_text.set(status);
+                    has_save.set(false);
+                    is_dirty.set(false);
                 }
             },
             move || {

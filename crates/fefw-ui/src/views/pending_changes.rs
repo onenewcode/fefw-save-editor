@@ -132,7 +132,6 @@ pub fn pending_changes_pane(
         title,
         no_workspace,
         discard_all,
-        save_all,
         empty_title,
         empty_desc,
         summary_fields,
@@ -149,14 +148,11 @@ pub fn pending_changes_pane(
         draft_invalid_badge,
         discard_draft,
         draft_discarded,
-        other_drafts_notice,
-        discard_nothing_active,
     ) = state.with(|s| {
         (
             s.t("pending.title"),
             s.t("pending.no_workspace"),
             s.t("pending.discard_all"),
-            s.t("pending.save_all"),
             s.t("pending.empty_title"),
             s.t("pending.empty_desc"),
             s.t("pending.summary_fields"),
@@ -173,8 +169,6 @@ pub fn pending_changes_pane(
             s.t("pending.draft_invalid_badge"),
             s.t("pending.discard_draft"),
             s.t("pending.draft_discarded"),
-            s.t("pending.other_drafts_notice"),
-            s.t("pending.discard_nothing_active"),
         )
     });
     view()
@@ -210,7 +204,7 @@ pub fn pending_changes_pane(
                                              {summary_drafts}: {}",
                                             changes.len(),
                                             changes.affected_file_count(),
-                                            s.drafts.len_for(s.current_file_id)
+                                            s.drafts.drafts.len()
                                         )
                                     } else {
                                         no_workspace.clone()
@@ -225,21 +219,19 @@ pub fn pending_changes_pane(
                     let _ = changes_revision.get();
                     let _ = drafts_revision.get();
                     let _ = file_revision.get();
-                    let (workspace_has_pending, current_has_pending) = state.with(|s| {
+                    let workspace_has_pending = state.with(|s| {
                         let changes = s
                             .session
                             .as_ref()
                             .is_some_and(|session| !session.compute_pending_changes().is_empty());
                         let drafts = !s.drafts.drafts.is_empty();
-                        let current_drafts = s.drafts.len_for(s.current_file_id) > 0;
-                        (changes || drafts, changes || current_drafts)
+                        changes || drafts
                     });
                     if !workspace_has_pending {
                         // Nothing to save or discard: the actions stay absent instead of
                         // offering an enabled destructive action for an empty state.
                         return view().flex_row();
                     }
-                    let discard_nothing_active = discard_nothing_active.clone();
                     view()
                         .flex_row()
                         .items_center()
@@ -251,22 +243,8 @@ pub fn pending_changes_pane(
                             ButtonSize::Sm,
                             move || {
                                 let (message, dirty) = state.with(|s| {
-                                    let active_changes = s
-                                        .session
-                                        .as_ref()
-                                        .map(|session| session.compute_pending_changes().len())
-                                        .unwrap_or(0);
-                                    let active_drafts = s.drafts.len_for(s.current_file_id);
                                     s.discard_scope(DiscardScope::Workspace);
-                                    let message = if active_changes == 0
-                                        && active_drafts == 0
-                                        && !s.drafts.is_empty()
-                                    {
-                                        (discard_nothing_active.clone(), false)
-                                    } else {
-                                        s.status_message.clone().unwrap_or_default()
-                                    };
-                                    (message, s.is_dirty())
+                                    (s.status_message.clone().unwrap_or_default(), s.is_dirty())
                                 });
                                 status_text.set(Some(message));
                                 is_dirty.set(dirty);
@@ -278,31 +256,6 @@ pub fn pending_changes_pane(
                                 });
                             },
                         ))
-                        // Save All
-                        .child(when(move || current_has_pending, {
-                            let save_all = save_all.clone();
-                            move || {
-                                ui_button(
-                                    save_all.clone(),
-                                    ButtonVariant::Primary,
-                                    ButtonSize::Sm,
-                                    move || {
-                                        let (message, dirty) = state.with(|s| {
-                                            s.save_all();
-                                            (s.status_message.clone(), s.is_dirty())
-                                        });
-                                        status_text.set(message);
-                                        is_dirty.set(dirty);
-                                        changes_revision.update(|value| {
-                                            *value = value.wrapping_add(1);
-                                        });
-                                        drafts_revision.update(|value| {
-                                            *value = value.wrapping_add(1);
-                                        });
-                                    },
-                                )
-                            }
-                        }))
                 })),
         )
         // Grouped Pending Diffs
@@ -311,7 +264,7 @@ pub fn pending_changes_pane(
             let _ = is_dirty.get();
             let _ = drafts_revision.get();
             let _ = file_revision.get();
-            let (diffs, drafts, is_empty, other_drafts) = state.with(|s| {
+            let (diffs, drafts, is_empty) = state.with(|s| {
                 let c = s
                     .session
                     .as_ref()
@@ -321,37 +274,44 @@ pub fn pending_changes_pane(
                     .drafts
                     .drafts
                     .iter()
-                    .filter(|(_, draft)| {
-                        draft.file_id.is_none() || draft.file_id == s.current_file_id
-                    })
                     .map(|(key, draft)| {
+                        let file = draft
+                            .file_id
+                            .and_then(|id| {
+                                s.session
+                                    .as_ref()
+                                    .and_then(|session| session.get_document(id))
+                            })
+                            .map(|doc| doc.entry.display_path.clone());
+                        let location =
+                            if draft.file_id.is_none() || draft.file_id == s.current_file_id {
+                                draft_location(s, draft.field_id.as_str(), draft.unit_record)
+                            } else {
+                                None
+                            };
                         (
                             key.clone(),
                             draft_field_label(s, draft.field_id.as_str()),
                             draft.raw_text.clone(),
                             draft.validation_error.is_some(),
-                            draft_location(s, draft.field_id.as_str(), draft.unit_record),
+                            match (file, location) {
+                                (Some(file), Some(location)) => {
+                                    Some(format!("{file} · {location}"))
+                                }
+                                (Some(file), None) => Some(file),
+                                (None, location) => location,
+                            },
                         )
                     })
                     .collect();
-                let visible_drafts = s.drafts.len_for(s.current_file_id);
-                let other_drafts = s.drafts.drafts.len().saturating_sub(visible_drafts);
                 let empty = c.diffs.is_empty() && drafts.is_empty();
-                (c.diffs, drafts, empty, other_drafts)
+                (c.diffs, drafts, empty)
             });
 
             if is_empty {
                 // The card description already states that the file matches its baseline;
                 // the body only adds what the description cannot say.
-                let mut body = view().flex_col().gap(px(8.0)).p(px(8.0));
-                if other_drafts > 0 {
-                    body = body.child(
-                        text(other_drafts_notice.replace("{count}", &other_drafts.to_string()))
-                            .text_sm()
-                            .text_color(colors::STATUS_WARNING),
-                    );
-                }
-                return card_panel(empty_title.clone(), Some(empty_desc.clone()), body)
+                return card_panel(empty_title.clone(), Some(empty_desc.clone()), view())
                     .into_element();
             }
 
@@ -369,22 +329,6 @@ pub fn pending_changes_pane(
             }
 
             let mut col = view().flex_col().gap(px(12.0));
-
-            if other_drafts > 0 {
-                col = col.child(
-                    view()
-                        .p(px(10.0))
-                        .rounded_md()
-                        .bg(colors::BG_CARD_SUBTLE)
-                        .border(px(1.0))
-                        .border_color(colors::STATUS_WARNING)
-                        .child(
-                            text(other_drafts_notice.replace("{count}", &other_drafts.to_string()))
-                                .text_sm()
-                                .text_color(colors::STATUS_WARNING),
-                        ),
-                );
-            }
 
             // Drafts are not domain diffs yet, but they block save and are visible here so
             // they can be resolved or explicitly discarded in the same place.

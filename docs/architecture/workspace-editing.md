@@ -117,11 +117,16 @@ handoff, invalidating older previews.
 The desktop adapter returns `SaveOutcome::NoChange` without creating a new version,
 reconciling byte-equivalent record identities and advancing the session revision if needed.
 Successful save paths clear the adapter's legacy dirty flag after the session has no
-pending changes. The save guard rejects unsettled `DraftTable` entries visible for the
-active file, including legacy unscoped entries. Save completion preserves the table.
+pending changes. The save guard rejects unsettled `DraftTable` entries anywhere in the
+directory, including
+legacy unscoped entries. The toolbar count and pending review include all of these inputs.
+Directory-wide discard clears every draft; document discard clears only that document.
+Save completion preserves the table. A successful folder open clears the prior session's
+drafts only after the replacement has loaded successfully.
 
-On open, the desktop coordinator captures the folder, opens its history repository, and
-invokes marker recovery. It builds the session from the capture taken before recovery.
+On open, the desktop coordinator opens the history repository, invokes marker recovery,
+then captures the folder. It rejects a capture without managed files and builds the session
+from the recovered capture.
 
 ## Verification scope
 

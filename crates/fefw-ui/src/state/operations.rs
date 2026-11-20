@@ -138,6 +138,11 @@ impl OpenJob {
             FolderGeneration::initial(),
             &policy,
         )?;
+        if captured.files.is_empty() {
+            return Err(SaveError::Corrupted(
+                "the directory contains no managed files".to_string(),
+            ));
+        }
         if history.list_versions()?.is_empty() {
             history.publish_initial_baseline(&captured.files)?;
         }
@@ -279,10 +284,16 @@ impl WorkspaceCoordinator {
         state.workspace_id = Some(opened.workspace_id);
         state.session_id = Some(opened.session.session_id);
         state.available_slots = opened.slots;
-        state.active_slot_idx = 0;
+        state.active_slot_idx = state
+            .available_slots
+            .iter()
+            .position(|slot| slot.file_id == first_file_id.map(|id| id.0))
+            .unwrap_or(0);
         state.history_repo = Some(opened.history);
         state.session = Some(opened.session);
         state.current_file_id = first_file_id;
+        state.drafts.clear();
+        state.is_dirty = false;
         state.sync_active_save_file();
         Ok(())
     }
@@ -303,7 +314,7 @@ impl WorkspaceCoordinator {
 
         let res = sess.apply_intent(intent)?;
         state.sync_active_save_file();
-        state.refresh_pending_change_count();
+        state.refresh_toolbar_snapshot();
         Ok(res)
     }
 
@@ -316,7 +327,7 @@ impl WorkspaceCoordinator {
 
         let remaining = sess.discard_pending(scope)?;
         state.sync_active_save_file();
-        state.refresh_pending_change_count();
+        state.refresh_toolbar_snapshot();
         Ok(remaining)
     }
 
@@ -328,7 +339,7 @@ impl WorkspaceCoordinator {
     pub fn prepare_save(state: &mut AppState) -> Result<Option<SaveJob>> {
         // Draft settlement must precede plan construction. Never silently omit or erase
         // inputs that have not reached the domain session, even on a clean workspace.
-        if !state.drafts.is_empty_for(state.current_file_id) {
+        if !state.drafts.is_empty() {
             return Err(SaveError::Corrupted(
                 "unsettled field input must be resolved before saving".to_string(),
             ));

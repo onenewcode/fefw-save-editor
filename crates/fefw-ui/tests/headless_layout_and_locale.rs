@@ -181,7 +181,7 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
         for selector in [
             "id:roster-add >> role:button",
             "id:roster-delete >> role:button",
-            "role:button[Save File]",
+            "role:button[Save All]",
             "role:button[Files]",
             "role:button[Changes]",
             "role:button[History]",
@@ -542,16 +542,16 @@ struct LocaleCase {
 const LOCALE_CASES: &[LocaleCase] = &[
     LocaleCase {
         locale: "en-US",
-        unit_title: "Characters & Unit Studio",
+        unit_title: "Character Roster",
         roster: "Character Roster",
         convoy_nav: "Convoy Storage",
         convoy_title: "Storage Warehouse Operations",
         economy_nav: "Treasury & Rules",
         economy_title: "Treasury & Game Currencies",
         supports_nav: "Support Matrix",
-        supports_title: "Social Relationship Matrix",
+        supports_title: "Relationship Matrix Operations",
         flags_nav: "Flag Registry",
-        flags_title: "Game Flag Registry",
+        flags_title: "Flag Registry Explorer",
         files_nav: "Files",
         files_title: "Workspace Files Registry",
         changes_nav: "Changes",
@@ -566,7 +566,7 @@ const LOCALE_CASES: &[LocaleCase] = &[
     },
     LocaleCase {
         locale: "zh-CN",
-        unit_title: "角色与属性工坊",
+        unit_title: "角色阵容",
         roster: "角色阵容",
         convoy_nav: "运输队仓库",
         convoy_title: "仓库操作与统计",
@@ -590,7 +590,7 @@ const LOCALE_CASES: &[LocaleCase] = &[
     },
     LocaleCase {
         locale: "ja-JP",
-        unit_title: "ユニットと能力値工房",
+        unit_title: "ユニット一覧",
         roster: "ユニット一覧",
         convoy_nav: "輸送隊倉庫",
         convoy_title: "輸送隊倉庫の操作と統計",

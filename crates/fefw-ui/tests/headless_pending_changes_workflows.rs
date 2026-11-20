@@ -28,9 +28,9 @@ fn field_document_and_workspace_discard_are_operational() -> Result<(), String> 
     headless.wait_for("text:/Pending changes were discarded/")?;
     headless.wait_for("role:button[/Discard Changes in/] >> nth=0")?;
     headless.press("role:button[/Discard Changes in/] >> nth=0")?;
-    headless.wait_for("No Pending Changes in This File")?;
+    headless.wait_for("No Pending Changes")?;
 
-    headless.press("role:button[Studio]")?;
+    headless.press("role:button[Unit Studio]")?;
     set_level(&mut headless, "19")?;
     headless.press("label:Next File")?;
     set_level(&mut headless, "20")?;
@@ -38,7 +38,7 @@ fn field_document_and_workspace_discard_are_operational() -> Result<(), String> 
     headless.wait_for("Pending Changes")?;
     headless.press("role:button[Discard All]")?;
     headless.wait_for("text:/Pending changes were discarded/")?;
-    headless.wait_for("No Pending Changes in This File")?;
+    headless.wait_for("No Pending Changes")?;
     Ok(())
 }
 
