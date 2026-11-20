@@ -72,7 +72,7 @@ sync it back into the session.
 
 | File / Directory | Contents |
 | :--- | :--- |
-| `assets/icons/*.svg` | Vector SVG assets (`gear`, `folder`, `swords`, `monitor`, `sun`, `moon`, `shield`) |
+| `assets/icons/*.svg` | Vector SVG assets (`gear`, `folder`, `swords`, `monitor`, `sun`, `moon`, `shield`, `x`, `github`, `external-link`) |
 | `locales/*.yml` | Runtime UI translation packs (`en-US`, `zh-CN`, `ja-JP`, ...) |
 | `src/main.rs` | platform entry point (`run_app`) with dual logging (console + file) and backup path init |
 | `src/lib.rs` | presentation library root declaring modules and public re-exports |
@@ -85,7 +85,7 @@ sync it back into the session.
 | `src/state/drafts.rs` | `DraftTable`, `FieldDraft`, in-flight input tracking and validation |
 | `src/state/navigation.rs` | `ActiveView` and `Tab` enums, plus `NavigationState` and `DocumentViewState` definitions |
 | `src/state/history.rs` | History sub-mode enum, selected restore/export and comparison version IDs, and catalog revision |
-| `src/theme.rs` | System, Light and Dark appearance modes, semantic `AdaptiveColor` and motion tokens, and contrast tests for data surfaces and selected button variants |
+| `src/theme.rs` | System, Light and Dark appearance modes, semantic `AdaptiveColor` tokens (including the recessed control track and its hover wash) and motion tokens, and contrast tests for data surfaces and selected button variants |
 | `src/i18n/mod.rs` | UI i18n module exports (`UiI18n`, `LocaleMeta`, `LocaleBundle`) |
 | `src/i18n/engine.rs` | `UiI18n` runtime locale discovery, lazy per-language loading, strict No-Fallback |
 | `src/i18n/bundle.rs` | `LocaleMeta` / `LocaleBundle`, `_meta.catalog` mapping |
@@ -93,7 +93,7 @@ sync it back into the session.
 | `src/i18n/error.rs` | `I18nError` definitions |
 | `src/ui/mod.rs` | reusable styled component kit exports |
 | `src/ui/badge.rs` | status and category `ui_badge` indicators |
-| `src/ui/button.rs` | typed `ButtonElement` wrapper with size/variant styling, centered labels, pressed backgrounds, visible focus, and disabled styling; callers bind native disabled state. `ui_unfocusable_icon_button` gives the new-record dialog a Ghost header close that keeps the dialog's Tab order at search -> Cancel -> Add |
+| `src/ui/button.rs` | typed `ButtonElement` wrapper with size/variant styling, centered labels, pressed backgrounds, visible focus, and disabled styling; callers bind native disabled state. `ui_icon_button` gives a square Ghost header action with a reactive accessible name; `ui_button_with_icon` puts a leading mark before the label for branded or recognizable actions. `ui_unfocusable_icon_button` gives the new-record dialog a Ghost header close that keeps the dialog's Tab order at search -> Cancel -> Add |
 | `src/ui/card.rs` | structured `card_panel` container with headers |
 | `src/ui/data_table.rs` | generic high-density paginated & scrollable `DataTable` component: the header, pager and row container are built once, only the row set is reactive (a page change never rebuilds the shell or drops pager focus), boundary buttons carry a real `disabled` state, and `ProjectionCache`/`project_cached` let callers reuse a row projection across page turns |
 | `src/ui/dialog.rs` | existing confirmation overlay with dynamic props, plus native `editor_dialog` with owner-controlled dismissal and reduced-motion presentation; generic `confirm_dialog` binds its own consuming Escape with native `close_on_escape` off |
@@ -104,8 +104,8 @@ sync it back into the session.
 | `src/ui/language_switcher.rs` | supported UI localization definitions (`AVAILABLE_LOCALES`) |
 | `src/ui/number_input.rs` | bounded two-way numeric input (`ui_number_input`) as an explicit horizontal decrease/value/increase combination with a `min–max` hint, field-specific stepper accessible names, a compact dense-grid variant that reveals the range only for invalid drafts, an outline focus ring that leaves the warning border visible, boundary- and invalid-draft-disabled steppers, an Enter-only non-destructive draft lifecycle, out-of-range draft retention, optional draft callbacks, a seedable initial draft so a record can restore uncommitted text from the shared `DraftTable`, a preset reset token that re-reads the committed value without rebuilding the surrounding table, and a boolean commit contract that rewrites rejected text back into the draft table and restores the last committed value signal instead of dropping the edit, a focus-scoped, owner-cleaned registration (with an app generation guard) consumed by the app's single Escape hook to cancel the focused field's draft, an optional external ref to the inner text input plus an opt-in select-on-focus mode so a dialog can focus and select the field when it opens, and an opt-in pointer-only mode that keeps the steppers clickable but out of the keyboard focus order |
 | `src/ui/format.rs` | locale-independent digit grouping (`format_integer`) shared by range hints and preset labels, with its own unit test |
-| `src/ui/segmented.rs` | segmented controls, navigation pills (`nav_pill`), and campaign choice chips (`choice_chip`) |
-| `src/ui/settings_dialog.rs` | modal settings dialog with segmented theme & language pickers, static `GITHUB_REPO_URL`, and native `open_url`; binds its own consuming Escape (native default off) and the toolbar restores focus to the Settings trigger |
+| `src/ui/segmented.rs` | segmented controls whose chosen option carries the filled `BG_BTN_ACTIVE` selection on a recessed track, with a weaker hover wash, pressed scale, and a reduced-motion-aware color transition; native `segmented_radio_group` / `segmented_radio` wrappers share that styling and provide checked state and arrow navigation; navigation pills (`nav_pill`), and campaign choice chips (`choice_chip`) |
+| `src/ui/settings_dialog.rs` | compact modal settings sheet with a titled header and SVG close button, native segmented radio groups for theme and language (language options are endonyms), and a footer with the crate version, runtime OS version and compiled architecture beside the GitHub action. Controls retain their identity while localized text and accessibility labels update; preferences apply immediately without a redundant Done action. Ships static `GITHUB_REPO_URL` with native `open_url`; binds its own consuming Escape (native default off) and the toolbar restores focus to the Settings trigger |
 | `src/ui/theme_switcher.rs` | supported appearance theme options (`AVAILABLE_THEMES`) |
 | `src/components/toolbar.rs` | application bar: brand and compact file context (folder / slot / index) with icon-only previous/next slot buttons and a dirty badge, a segmented workspace switcher (Studio/Files/Changes/History) whose Changes count reads a shared pending-change projection (workspace domain diffs + active-file drafts), short open-folder and save actions, and the settings launcher; the folder action opens the system folder picker (confirmation first while the workspace is dirty); wide windows keep one centered bar, narrow windows wrap the actions below without overlap, and focus returns to the Settings and Open Folder triggers after their overlays close |
 | `src/components/mod.rs` | layout and action component exports |
@@ -133,7 +133,7 @@ sync it back into the session.
 | `tests/headless_history_workflows.rs` | headless version history catalog, compare, restore, export, and delete workflows |
 | `tests/headless_layout_and_locale.rs` | headless 800pt compact layout constraints and locale switching verification |
 | `tests/headless_pending_changes_workflows.rs` | headless pending changes diff and scoped discard interaction tests |
-| `tests/headless_ui_workflows.rs` | headless welcome, view switching and settings access |
+| `tests/headless_ui_workflows.rs` | headless welcome, view switching and settings access; desktop settings radio-group arrow navigation, checked semantics, focus retention across preference changes, and trigger focus restoration |
 | `tests/headless_workspace_workflows.rs` | headless folder selection and validation, previous/next file navigation, and save-to-history workflow |
 | `tests/locale_contract.rs` | strict locale translation parity and format parameter contract verification |
 | `tests/support/mod.rs` | shared headless test harness and app scaffolding: `IsolatedApp` owns a temporary application directory, startup holds `FEFW_APP_DIR` stable until the shell appears within 15 seconds, and state/input helpers poll expected reactive values |
@@ -141,3 +141,26 @@ sync it back into the session.
 | `tests/ui_fixture_export.rs` | opt-in export of the synthetic workspace fixture (`FEFW_EXPORT_UI_FIXTURE`) for screen-by-screen manual review |
 | `src/ui/list_item.rs` | selectable master-list rows (`ui_selectable_row`) with selection, hover, focus, and accessible name |
 | `tests/workspace_numeric_edits.rs` | synthetic-save adapter regression for atomic economy/settings, convoy-quantity and stable-record unit publication, precise pending keys, dirty-state reconciliation, save, and persisted read-back |
+
+## Settings overlay
+
+The settings overlay edits the root-owned appearance and language preferences. Its two
+labelled rows apply changes immediately; closing the overlay requires no confirmation.
+Language options use endonyms so they remain recognizable in any interface language.
+Each native radio group is one Tab stop, and arrows move and select within the group.
+Translated labels and checked state update through bindings without rebuilding controls.
+Named parent groups expose each row's setting context; NSH 0.5's native radio group
+does not provide a direct accessible-label prop.
+The footer shows the crate version, the NSH runtime's operating system and available
+major/minor version, and the compiled architecture. An unavailable OS version is omitted.
+The GitHub action opens the canonical repository through the native URL handler.
+
+### Motion inventory
+
+| State change | Implemented treatment | Reduced motion |
+| :--- | :--- | :--- |
+| Settings opens or closes | NSH modal fade; the close action receives initial focus and the toolbar restores its trigger after dismissal | No modal animation |
+| Control hover and press | Shared button and segmented-control hover/pressed surfaces; `SCALE_PRESS` / `SCALE_ICON_PRESS` press feedback | No press scale |
+| Theme or language selection | Segmented fill and text color change with `DUR_INSTANT` (120 ms); preference application is immediate | Zero-duration color transition |
+| Localized labels change | Text follows the selected interface language; no decorative text motion | Same |
+| Layout, drag, loading or progress | None; the overlay has two bounded preference groups and no asynchronous content region | Same |

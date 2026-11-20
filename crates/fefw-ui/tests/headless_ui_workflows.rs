@@ -2,7 +2,7 @@
 
 mod support;
 
-use support::{IsolatedApp, WorkspaceMode, start_headless};
+use support::{IsolatedApp, WorkspaceMode, start_headless, start_headless_desktop};
 
 fn visible_text(headless: &nsh_testing::Headless) -> String {
     headless.screen().texts().join("\n")
@@ -85,11 +85,52 @@ fn workspace_navigation_and_settings_are_headless_accessible() -> Result<(), Str
             .selected("role:dialog[Settings] >> role:radio[Light]")?,
         "theme radio did not expose its selected state"
     );
-    headless.press("role:dialog[Settings] >> role:radio[ZH Simplified Chinese]")?;
+    headless.press("role:dialog[Settings] >> role:radio[简体中文]")?;
     headless.wait_for("偏好设置")?;
-    headless.press("role:radio[EN 英语]")?;
+    headless.press("role:radio[English]")?;
     headless.wait_for("Settings")?;
-    headless.press("role:button[Close] >> nth=1")?;
+    headless.press_key("escape")?;
     headless.wait_for_gone("role:dialog[Settings]", std::time::Duration::from_secs(1))?;
+    Ok(())
+}
+
+#[test]
+fn settings_groups_keep_keyboard_focus_when_preferences_change() -> Result<(), String> {
+    let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::Available);
+    let mut headless = start_headless_desktop();
+    headless.wait_for("No Save File Loaded")?;
+    headless.press("role:button[Settings]")?;
+    headless.wait_for("role:dialog[Settings]")?;
+
+    // Tab enters the appearance group at Dark; arrows select and keep focus in the group.
+    headless.press_key("tab")?;
+    headless.press_key("right")?;
+    support::wait_selected(&mut headless, "role:radio[System]", "System appearance")?;
+    headless.press_key("right")?;
+    support::wait_selected(&mut headless, "role:radio[Light]", "Light appearance")?;
+    assert_eq!(
+        headless
+            .screen()
+            .accessibility_state("role:radio[Light]")?
+            .checked,
+        Some(nsh_core::Checked::True),
+        "the selected appearance must expose its checked state"
+    );
+
+    // The next Tab enters Language once. Locale changes must keep the same focused radio.
+    headless.press_key("tab")?;
+    headless.press_key("right")?;
+    headless.wait_for("role:dialog[偏好设置]")?;
+    support::wait_selected(&mut headless, "role:radio[简体中文]", "Chinese language")?;
+    headless.press_key("right")?;
+    headless.wait_for("role:dialog[環境設定]")?;
+    headless.press_key("right")?;
+    headless.wait_for("role:dialog[Settings]")?;
+    support::wait_selected(&mut headless, "role:radio[English]", "English language")?;
+
+    headless.press_key("escape")?;
+    headless.wait_for_gone("role:dialog", std::time::Duration::from_secs(1))?;
+    headless.press_key("enter")?;
+    headless.wait_for("role:dialog[Settings]")?;
     Ok(())
 }

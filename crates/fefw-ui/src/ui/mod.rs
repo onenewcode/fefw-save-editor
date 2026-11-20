@@ -18,7 +18,10 @@ pub mod settings_dialog;
 pub mod theme_switcher;
 
 pub use badge::{BadgeVariant, ui_badge};
-pub use button::{ButtonSize, ButtonVariant, ui_button, ui_chip, ui_unfocusable_icon_button};
+pub use button::{
+    ButtonSize, ButtonVariant, ui_button, ui_button_with_icon, ui_chip, ui_icon_button,
+    ui_unfocusable_icon_button,
+};
 pub use card::card_panel;
 pub use data_table::{
     DataTableLabels, DataTableProps, ProjectionCache, TableColumnDef, project_cached, ui_data_table,
@@ -38,5 +41,8 @@ pub use number_input::{
     DraftCallback, NumberInputLabels, NumberInputProps, begin_numeric_cancel_generation,
     cancel_focused_numeric_draft, end_numeric_cancel_generation, ui_number_input,
 };
-pub use segmented::{NavPillVariant, choice_chip, nav_pill, segmented_container, segmented_item};
+pub use segmented::{
+    NavPillVariant, choice_chip, nav_pill, segmented_container, segmented_item, segmented_radio,
+    segmented_radio_group,
+};
 pub use settings_dialog::render_settings_dialog;

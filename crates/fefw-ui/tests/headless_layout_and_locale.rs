@@ -534,7 +534,6 @@ struct LocaleCase {
     history_title: &'static str,
     settings_nav: &'static str,
     settings_title: &'static str,
-    about: &'static str,
     github: &'static str,
     expect_han: bool,
     expect_kana: bool,
@@ -561,7 +560,6 @@ const LOCALE_CASES: &[LocaleCase] = &[
         history_title: "Version History Catalog",
         settings_nav: "Settings",
         settings_title: "Settings",
-        about: "About FEFW Studio",
         github: "GitHub Repository",
         expect_han: false,
         expect_kana: false,
@@ -586,7 +584,6 @@ const LOCALE_CASES: &[LocaleCase] = &[
         history_title: "版本历史目录",
         settings_nav: "设置",
         settings_title: "偏好设置",
-        about: "关于 FEFW 存档工坊",
         github: "GitHub 代码仓库",
         expect_han: true,
         expect_kana: false,
@@ -611,7 +608,6 @@ const LOCALE_CASES: &[LocaleCase] = &[
         history_title: "バージョン履歴",
         settings_nav: "設定",
         settings_title: "環境設定",
-        about: "FEFW スタジオについて",
         github: "GitHub リポジトリ",
         expect_han: true,
         expect_kana: true,
@@ -625,8 +621,11 @@ fn assert_locale_scripts(
     expect_kana: bool,
 ) {
     let text = headless.screen().texts().join(" ");
+    // Language autonyms are always written in their own script, so an English screen shows
+    // 简体中文 and 日本語 as options by design; they are not untranslated interface copy.
+    let script_text = text.replace("简体中文", "").replace("日本語", "");
     assert_eq!(
-        text.chars().any(is_han),
+        script_text.chars().any(is_han),
         expect_han,
         "{locale} Han-script visibility differs from its locale: {text}"
     );
@@ -806,6 +805,11 @@ fn rendered_locale_text_matches_the_selected_language_across_all_views() -> Resu
         let mut headless = start_headless_at(1000.0, 720.0);
         headless.wait_for(case.unit_title)?;
         headless.wait_for(case.roster)?;
+        headless.set_environment("desktop platform metadata", |environment| {
+            environment.os = nsh_core::platform::Os::MacOs;
+            environment.os_version = (26, 2);
+            environment.idiom = nsh_core::platform::Idiom::Desktop;
+        })?;
         assert_locale_scripts(&headless, case.locale, case.expect_han, case.expect_kana);
 
         for (nav, title) in [
@@ -825,8 +829,18 @@ fn rendered_locale_text_matches_the_selected_language_across_all_views() -> Resu
 
         press_named(&mut headless, case.settings_nav, 1000.0, 720.0)?;
         headless.wait_for(case.settings_title)?;
-        headless.wait_for(case.about)?;
+        headless.wait_for("text:/^v.* · macOS 26\\.2 · /")?;
         headless.wait_for(case.github)?;
+        let nodes = headless.screen().layout_nodes();
+        let (panel, inside) =
+            text_common_ancestor(&nodes, &["English", "简体中文", "日本語", case.github])
+                .ok_or_else(|| format!("no settings panel for {}", case.locale))?;
+        assert_panel_text_is_contained_and_disjoint(
+            &nodes,
+            &panel,
+            &inside,
+            &format!("{} settings", case.locale),
+        );
         assert_locale_scripts(&headless, case.locale, case.expect_han, case.expect_kana);
     }
     Ok(())

@@ -37,4 +37,7 @@ define_svg_icons! {
     (icon_sun, "sun.svg"),
     (icon_moon, "moon.svg"),
     (icon_shield, "shield.svg"),
+    (icon_close, "x.svg"),
+    (icon_github, "github.svg"),
+    (icon_external_link, "external-link.svg"),
 }
