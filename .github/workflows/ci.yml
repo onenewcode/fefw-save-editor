@@ -52,15 +52,11 @@ jobs:
       - name: Clippy Linter Check
         run: cargo clippy --all-targets -- -D warnings
 
-      # The headless UI integration tests each start a full NSH engine and share one
-      # process-wide environment lock; in parallel their engine threads starve later waits and
-      # flake on loaded CI runners. Run the suite single-threaded with an isolated app
-      # directory, exactly as docs/testing/README.md prescribes.
+      # The headless UI integration tests each start a full NSH engine on an application
+      # directory the fixture owns, so they run in parallel: cargo's default thread count is
+      # what these fixtures are built for.
       - name: Run Test Suite
-        shell: bash
-        run: |
-          export FEFW_APP_DIR="$(mktemp -d)"
-          cargo test --all-targets -- --test-threads=1
+        run: cargo test --all-targets
 
   msrv:
     name: Minimum Supported Rust Version
@@ -97,7 +93,4 @@ jobs:
       # compiled the whole graph twice and the second link exhausted a ubuntu-latest runner's
       # disk: rust-lld died with a SIGBUS while linking the `fefw-ui` test binary.
       - name: Build and Test with the Declared MSRV
-        shell: bash
-        run: |
-          export FEFW_APP_DIR="$(mktemp -d)"
-          cargo test --locked --workspace -- --test-threads=1
+        run: cargo test --locked --workspace

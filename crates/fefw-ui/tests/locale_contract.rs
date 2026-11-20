@@ -376,7 +376,8 @@ fn language_switch_rejects_a_missing_catalog_without_changing_state() {
     // UI bundles stay available.
     let empty = tempfile::tempdir().expect("catalog directory");
     let previous = std::env::var_os("FEFW_DATA_DIR");
-    // SAFETY: integration-test binaries in this crate serialize environment mutation.
+    // SAFETY: this binary's only environment writer, and no other test in it resolves a catalog
+    // while the variable is set.
     unsafe {
         std::env::set_var("FEFW_DATA_DIR", empty.path());
     }
