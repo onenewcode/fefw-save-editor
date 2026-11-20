@@ -42,7 +42,8 @@ archive and a SHA-256 sidecar with its release artifact.
 
 Platform, architecture, compiler, and dependency fingerprints separate Rust caches. Normal CI
 and releases use the same cache group. Pull requests restore Rust caches without saving them;
-other runs can save dependency caches after a test failure.
+other runs can save dependency caches after a test failure. The workflow toolchain selector
+uses a project-specific variable outside the compiler-environment prefixes hashed by the cache.
 
 ## Release boundary
 
