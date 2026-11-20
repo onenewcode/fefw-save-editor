@@ -29,6 +29,8 @@
   committed; the build fails without it. `data/common/` stays language-free and ships in the same
   release asset; `fefw-extractor extract` regenerates only `data/<lang>/` as zero-copy
   `catalog.rkyv` archives. The extractor has no textual (YAML) catalog format.
+- Python under `tools/` is formatted with Ruff; CI rejects unformatted files and unsorted
+  imports. Apply the formatter rather than hand-wrapping.
 - **NSH Design Guides Compliance**: Use semantic theme tokens (`theme().*`, `AdaptiveColor`),
   maintain WCAG 2.1 AAA contrast, preserve stable window layout shells, and ensure zero
   frame paint starvation on high-density data tables.
@@ -43,7 +45,21 @@ git diff --check
 cargo test --workspace
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
+uv run --project tools --frozen ruff format --check tools
+uv run --project tools --frozen ruff check --select I tools
 ```
+
+Rust and Python are both formatted. Python under `tools/` is formatted with Ruff at line length
+100 with isort-compatible import order, and CI rejects unformatted files or unsorted imports. Run
+the formatter instead of hand-wrapping:
+
+```bash
+uv run --project tools --frozen ruff format tools
+uv run --project tools --frozen ruff check --select I --fix tools
+```
+
+Formatting settings live in `tools/pyproject.toml`; the pinned Ruff version comes from
+`tools/uv.lock`.
 
 ## UI Testing (Optional)
 

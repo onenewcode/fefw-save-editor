@@ -56,6 +56,10 @@ jobs:
           python-version: '3.12'
           enable-cache: true
           cache-dependency-glob: tools/uv.lock
+      - name: Check verification tool formatting
+        run: |
+          uv run --project tools --frozen ruff format --check tools
+          uv run --project tools --frozen ruff check --select I tools
       - name: Test verification tools
         run: |
           unset DISPLAY
