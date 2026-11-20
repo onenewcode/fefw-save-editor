@@ -81,6 +81,7 @@ catalog:
   unit: "Unit"
   unit_number: "Unit #{number}"
   unit_id: "Unit {id}"
+  flag_id: "Flag {id}"
   item: "Item"
   item_id: "Item {id}"
   class: "Class"

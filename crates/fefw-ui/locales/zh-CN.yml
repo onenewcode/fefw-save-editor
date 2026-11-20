@@ -20,7 +20,7 @@ nav:
   convoy: "运输队仓库"
   economy: "财政与战役规则"
   supports: "羁绊支援矩阵"
-  flags: "全局 Flag 检索器"
+  flags: "全局标记检索器"
 
 tab_headers:
   units_title: "角色与属性工坊"
@@ -31,8 +31,8 @@ tab_headers:
   economy_desc: "调整金钱国库、名声、业障碎片及战役难度/模式规则。"
   supports_title: "社交关系与羁绊矩阵"
   supports_desc: "查看与调整羁绊好感度点数，一键解锁支持对话剧情里程碑。"
-  flags_title: "全局 Flag 注册检索器"
-  flags_desc: "检索并切换剧情推进、角色加入与系统功能开放 Flag。"
+  flags_title: "全局标记注册检索器"
+  flags_desc: "检索并切换剧情推进、角色加入与系统功能开放标记。"
 
 action:
   open_folder: "打开游戏目录…"
@@ -81,6 +81,7 @@ catalog:
   unit: "角色"
   unit_number: "角色 #{number}"
   unit_id: "角色 {id}"
+  flag_id: "标记 {id}"
   item: "道具"
   item_id: "道具 {id}"
   class: "兵种"
@@ -219,13 +220,13 @@ convoy:
 flags:
   sort_hash: "哈希"
   sort_value: "数值"
-  title: "全局 Flag 检索器"
-  desc: "GameUserData 中的动态 Bit / Int 标记数组"
-  empty_filter: "没有符合当前筛选或搜索条件的 Flag。"
-  total_flags: "总 Flag 数:"
-  active_flags: "激活态 (Active):"
-  inactive_flags: "未激活 (Inactive):"
-  search_placeholder: "检索 Flag 名称或 0xHash…"
+  title: "全局标记检索器"
+  desc: "GameUserData 中的动态位/整数标记数组"
+  empty_filter: "没有符合当前筛选或搜索条件的标记。"
+  total_flags: "标记总数:"
+  active_flags: "已激活:"
+  inactive_flags: "未激活:"
+  search_placeholder: "检索标记名称或 0x 哈希…"
   value_active: "已激活"
   value_inactive: "未激活"
   categories:
@@ -236,7 +237,7 @@ flags:
     feature: "功能开放"
     class: "兵种开放"
     general: "通用标记"
-  col_hash: "Flag Hash"
+  col_hash: "标记哈希"
   col_name: "标识符 / 标签"
   col_category: "分类"
   col_value: "当前值 / 状态"

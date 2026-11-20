@@ -417,19 +417,28 @@ impl AppState {
     }
 
     pub fn flag_display_name(&self, hash: u32, name: &str, label: &str) -> String {
-        // Flag names have no per-language alternative in the catalog: every language archive
-        // carries the same source strings. Showing that name is more useful than a hex
-        // placeholder even when its script differs from the UI language, so only an empty name
-        // falls back to the hash.
-        let display = if label.trim().is_empty() || name == label {
-            name.trim()
+        let name = name.trim();
+        let label = label.trim();
+        // A different label is the catalog's display text; the name is the technical identity.
+        // Keep that identity out of the table when the display text is missing or belongs to a
+        // different script. The hash remains visible in its own column and the raw values stay
+        // searchable through `flag_search_text`.
+        let display = if !label.is_empty() && name != label {
+            if Self::is_flag_placeholder(label) {
+                ""
+            } else {
+                label
+            }
         } else {
-            return format!("{} ({})", name.trim(), label.trim());
+            name
         };
-        if display.is_empty() {
-            format!("Flag 0x{hash:08X}")
-        } else {
+        if !display.is_empty()
+            && !Self::is_flag_placeholder(display)
+            && self.catalog_text_is_compatible(display)
+        {
             display.to_string()
+        } else {
+            self.flag_id_label(hash)
         }
     }
 
@@ -441,8 +450,26 @@ impl AppState {
             let category = info.flag_category();
             return (name, category);
         }
-        let fallback = format!("Flag 0x{hash:08X}");
-        (fallback, FlagCategory::General)
+        (self.flag_id_label(hash), FlagCategory::General)
+    }
+
+    /// Raw catalog identity and label used by flag search, even when the visible name is
+    /// replaced by a localized hash placeholder.
+    pub fn flag_search_text(&self, hash: u32) -> String {
+        self.catalog
+            .read()
+            .ok()
+            .and_then(|catalog| {
+                catalog
+                    .flag_info(hash)
+                    .map(|info| format!("{} {}", info.name, info.label))
+            })
+            .unwrap_or_default()
+    }
+
+    fn flag_id_label(&self, hash: u32) -> String {
+        self.t("catalog.flag_id")
+            .replace("{id}", &format!("0x{hash:08X}"))
     }
 
     pub(crate) fn catalog_text_or(&self, value: &str, fallback: &str) -> String {
@@ -470,6 +497,15 @@ impl AppState {
                 .any(|character| matches!(character as u32, 0x3040..=0x30FF)),
             _ => true,
         }
+    }
+
+    fn is_flag_placeholder(value: &str) -> bool {
+        let value = value.trim();
+        let lowercase = value.to_lowercase();
+        (value.starts_with('<') && value.ends_with('>'))
+            || ["flag 0x", "unknown flag 0x", "标记 0x", "フラグ 0x"]
+                .iter()
+                .any(|prefix| lowercase.starts_with(prefix))
     }
 
     pub fn is_dirty(&self) -> bool {
