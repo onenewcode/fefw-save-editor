@@ -1,15 +1,11 @@
 # Git workflow
 
-## Start
-
-Check `git status --short --branch`, `git branch --show-current`, and
-`git worktree list`. If the tree is dirty, ask how to preserve or carry the
-work; never stash, reset, clean, or stage another session's work.
-
-Prefer a task-owned worktree; a new branch is acceptable for single-session,
-non-parallel work. Never share a worktree between sessions. Name branches
-`feat/<topic>`, `fix/<topic>`, `docs/<topic>`, `chore/<topic>`, or
-`investigate/<topic>`.
+One worktree per task at `.agents/worktrees/<topic>`, branch
+`feat|fix|docs|chore|investigate/<topic>`, never shared between sessions (a lone
+session may use a plain branch instead). Check `git status --short --branch`,
+`git branch --show-current`, and `git worktree list` first — the checkout is
+gitignored, so `git status` won't show it. If the tree is dirty, ask; never
+stash, reset, clean, or stage another session's work.
 
 ```bash
 git fetch origin
@@ -17,16 +13,7 @@ git worktree add .agents/worktrees/<topic> -b <type>/<topic> origin/main
 cd .agents/worktrees/<topic>
 ```
 
-## Work
-
-- Run Git, build, and test commands from the task checkout.
-- Stage only files touched by this task; never `git add -A` in a shared checkout.
-- Recheck `git branch --show-current` before every commit and push.
-
-## Integrate
-
-- Do not commit unless explicitly requested. Commit authorization is not push
-  authorization; push, PR, issue, and remote changes require separate requests.
-- After committing, check `git show --stat HEAD` lists your files and only yours.
-- Integrate through a PR targeting `main`; do not merge it as an agent unless
-  explicitly asked. Afterwards, `git pull --ff-only` in the main checkout.
+Stage only this task's files and recheck `git branch --show-current` before
+every commit and push. Commit only when asked — a commit authorizes no push or
+PR; open that PR against `main`, merge only when asked, then
+`git pull --ff-only origin main` in the main checkout.
