@@ -95,7 +95,10 @@ Normal authorized web administration can provision the repository, followed by C
 read-back. Local Git HTTPS authentication uses the CLI credential helper after the CNB
 host has been registered as a repository remote.
 
-CNB imports its read-only GitHub catalog token from an organization secret repository.
-Authenticated downloads resolve the pinned release and stream its asset through the GitHub
-API. Anonymous downloads are attempted only when no token is provided. Both paths enforce
-the same fixed digest and manifest checks; credentials never appear in curl arguments.
+CNB reads its catalog from a pinned commit attachment in the same repository, using the
+build's temporary `CNB_TOKEN`. Its repository and commit are in `.ci/config.json`; the
+attachment contains the identical original GitHub release archive and must match the same
+pinned SHA-256. A mismatched build repository or failed CNB download stops verification.
+This bootstrap copy creates no Git tags and requires no persistent GitHub download token.
+Outside CNB, authenticated downloads resolve the GitHub release-asset API; anonymous public
+downloads are attempted only without a token. Credentials never appear in curl arguments.

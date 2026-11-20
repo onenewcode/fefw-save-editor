@@ -74,8 +74,9 @@ python3 -m unittest discover -s tools/tests -p 'test_ci*.py'
 verification plus MSRV, or `platform --expected-host <triple>` on native Windows/Mac hosts.
 These commands install Rust and fetch the pinned catalog if absent. A corrupt cache fails
 before extraction.
-For private release assets, set `FEFW_CATALOG_TOKEN` (or `GH_TOKEN`/`GITHUB_TOKEN`) to a
-read-only catalog-repository token. Authenticated fetches use the release-asset API.
+CNB uses its temporary build token to read the pinned same-repository commit attachment.
+Outside CNB, private GitHub release assets use `FEFW_CATALOG_TOKEN` (or
+`GH_TOKEN`/`GITHUB_TOKEN`) through the release-asset API.
 
 ## Native navigation verification
 

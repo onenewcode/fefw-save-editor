@@ -63,7 +63,7 @@ cnb git-settings get-pipeline-settings --repo onenewcode/fefw-save-editor --verb
 cnb git-settings list-branch-protections --repo onenewcode/fefw-save-editor --verbose
 ```
 
-After importing main and setting up the secret repository and native nodes below, enable
+After importing main and setting up the catalog attachment and native nodes below, enable
 automatic builds only if inspection shows they are disabled, then register the committed
 cron configuration. These settings can require an identity with `repo-manage:rw`:
 
@@ -127,13 +127,18 @@ work; follow the project's Git workflow for those operations.
 7. Manually dispatch **Sync main with CNB** on main with `initialize=true` once. Later
    runs restore its checkpoint. Initialization is not a recovery procedure for lost state.
 
-For CNB's catalog download, create a private secret repository named `secrets` in the same
-root organization. Add `fefw.yml` containing `FEFW_CATALOG_TOKEN`, a GitHub token with only
-Contents read access to the catalog repository. Authorize imports only from this CNB project.
-The checked-in pipelines import
-`https://cnb.cool/${CNB_ROOT_SLUG}/secrets/-/blob/main/fefw.yml`; adapt that path if your secret
-repository has a different name. Do not put this token into the public project. This is a
-separate, read-only credential from the sync bot's write credentials.
+CNB downloads its catalog from a commit attachment in this same private repository. The
+attachment location is `cnb_catalog` in `.ci/config.json`. Upload the original catalog
+archive with CNB CLI's `git post-commit-asset-upload-url`, PUT its unchanged bytes to the
+returned upload URL, then confirm the returned verification URL. Use permanent retention
+(`ttl=0`). Check `git get-commit-assets-by-sha` to verify the name, size, and SHA-256 against
+the shared pin before enabling CI. The initial deployment already contains that attachment.
+
+The pipeline uses its temporary `CNB_TOKEN` with code-read access; it does not import a
+secret repository or need a long-lived GitHub catalog token. A fork must publish its own
+attachment and change `cnb_catalog.repository`; the script rejects a mirror outside the
+current build repository. This build-input bootstrap does not synchronize Git tags or
+release attachments.
 
 Only main is synchronized. Tags and release attachments stay outside this workflow.
 Code synchronization success and each platform's CI status are separate results.
@@ -163,10 +168,10 @@ all-target and documentation tests, UI/CLI compilation, and MSRV tests. Native j
 catalog/manifest verification, Clippy, all-target tests, and UI/CLI compilation. They do not
 publish releases or copy attachments. Validate actual token-driven CNB push CI once deployed.
 
-Catalog downloads use the GitHub release-asset API when `FEFW_CATALOG_TOKEN`, `GH_TOKEN`,
-or `GITHUB_TOKEN` is available, including for private release assets. With no token, only
-the anonymous public download URL is attempted. Download failure never changes the pinned
-version or bypasses digest/manifest verification.
+CNB catalog downloads use the same-repository commit attachment with the build token.
+Outside CNB, downloads use the GitHub release-asset API when `FEFW_CATALOG_TOKEN`, `GH_TOKEN`,
+or `GITHUB_TOKEN` is available, including for private assets. With no token, only the public
+download URL is attempted. Failure never changes the pin or bypasses verification.
 
 ## Frozen synchronization
 

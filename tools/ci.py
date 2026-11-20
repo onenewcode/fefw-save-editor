@@ -31,6 +31,12 @@ def configuration():
         raise ValueError("invalid catalog tag")
     if not re.fullmatch(r"[0-9a-f]{64}", catalog["sha256"]):
         raise ValueError("invalid catalog SHA-256")
+    mirror = config.get("cnb_catalog")
+    if mirror and (
+        not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+", mirror["repository"])
+        or not re.fullmatch(r"[0-9a-f]{40}", mirror["commit"])
+    ):
+        raise ValueError("invalid CNB catalog attachment location")
     return config
 
 
@@ -67,6 +73,19 @@ def download(url, destination=None, token="", accept="application/octet-stream")
 
 
 def download_catalog(config, destination):
+    mirror = config.get("cnb_catalog")
+    if mirror and (repository := os.environ.get("CNB_REPO_SLUG")):
+        cnb_token = os.environ.get("CNB_TOKEN")
+        if not cnb_token:
+            raise ValueError("CNB catalog download requires the temporary build token")
+        if repository.lower() != mirror["repository"].lower():
+            raise ValueError("CNB catalog must belong to the current build repository")
+        download(
+            f"https://api.cnb.cool/{repository}/-/commit-assets/download/{mirror['commit']}/{ARCHIVE}",
+            destination,
+            token=cnb_token,
+        )
+        return
     source = config["catalog"]
     token = (
         os.environ.get("FEFW_CATALOG_TOKEN")

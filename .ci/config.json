@@ -1,5 +1,9 @@
 {
   "toolchain": "stable",
+  "cnb_catalog": {
+    "repository": "onenewcode/fefw-save-editor",
+    "commit": "25ef3b2059aec73be03ef08ba66068bae9430bfa"
+  },
   "catalog": {
     "repository": "onenewcode/fefw-save-editor",
     "tag": "data-v1",
