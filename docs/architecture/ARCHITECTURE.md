@@ -13,8 +13,7 @@ Hexagonal architecture, mapped to the actual workspace source tree:
 | Domain | `crates/fefw-core/src/domain/` | [domain.md](domain.md) |
 | Infrastructure | `crates/fefw-core/src/infra/` | [infrastructure.md](infrastructure.md) |
 | Asset tool | `crates/fefw-extractor/src/` | [extractor.md](extractor.md) |
-| Build and release | `.github/`, `.cnb.yml`, `.cnb/`, `.ci/`, `tools/ci.py` | [ci.md](ci.md) |
-| Main synchronization | `tools/sync_main.py`, `.github/workflows/sync-main.yml` | [main-sync.md](main-sync.md) |
+| Main synchronization | `tools/ci/sync_main.py`, `.github/workflows/sync-main.yml` | [main-sync.md](main-sync.md) |
 | Save format | Save binary format | [save-format.md](save-format.md) |
 
 This is the top-level architecture document. It describes overall layering, workspace
@@ -124,7 +123,7 @@ flowchart TD
 fefw-save-editor/
 ├── Cargo.toml                      # workspace + shared dependency versions
 ├── .github/workflows/              # reusable CI, releases, main-only sync controller
-├── .cnb.yml                       # native three-platform CI and catch-up triggers
+├── .cnb.yml                       # CNB fast checks, Linux verification, and catch-up triggers
 ├── .cnb/                          # Linux CI environment image
 ├── .ci/config.json                # shared compiler and pinned catalog inputs
 ├── crates/
@@ -155,7 +154,8 @@ fefw-save-editor/
 │   └── fefw-extractor/             # extracted RomFS reader + rkyv catalog generator
 │       ├── src/                    # main, data, diagnostics, romfs, msbt, item_table, export
 │       └── tests/                  # CLI extraction logging and native item-kind regressions
-├── tools/                          # Catalog bootstrap, UI verification, native CI, main sync, regressions
+├── tools/                          # Catalog bootstrap, UI verification, CI helpers, regressions
+│   ├── ci/                         # Shared CI checks and GitHub/CNB main sync
 └── docs/
     ├── architecture/               # architectural specifications & save format
     ├── development/                # developer workflows (git-workflow, etc.)
@@ -169,7 +169,7 @@ per-OS `nsh-platform-{macos,windows,linux}` backend selected with `cfg(target_os
 features stay off: the editor composes base widgets only, so the workspace dependency entries for
 `nsh-base`, `nsh-engine`, `nsh-testing`, and the per-OS platform crates carry
 `default-features = false` — in the workspace table, not on each member's `workspace = true` line,
-because cargo 1.97 (the declared MSRV) rejects a member that disables a feature the workspace entry
+because Cargo 1.97 rejects a member that disables a feature the workspace entry
 left enabled — and the JS engine, syntax highlighter, rich-text editor, terminal, math, plot,
 emoji-picker, and shader stacks are not compiled in. `clap` is used by `fefw-cli` and
 `fefw-extractor`, not by `fefw-core`. The UI uses
@@ -187,8 +187,7 @@ UUID dependency.
 - [Infrastructure layer](infrastructure.md) — binary container, AST, pointer relocation, atomic persistence
 - [Game catalog data](data.md) — language-free topology, on-demand catalogs, No-Fallback
 - [Asset extraction tool](extractor.md) — RomFS/MSBT asset extractor, zero-copy catalog generator, structured diagnostics
-- [CI and release](ci.md) — shared inputs, GitHub builds/releases, and native CNB verification
-- [Main synchronization](main-sync.md) — main-only fast-forward updates, retained objects, and persistent history protection
+- [Main synchronization](main-sync.md) — GitHub-main-to-CNB fast-forward mirror, retained objects, and persistent history protection
 - [Workspace toolbar](workspace-toolbar.md) — directory commands, slot selection, save and draft projection
 - [Presentation layer](presentation.md) — NSH shell, reactive state, views
 - [CLI adapter](cli.md) — `fefw-editor` commands and dependency boundary

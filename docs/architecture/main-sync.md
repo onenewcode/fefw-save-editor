@@ -1,22 +1,24 @@
 # Architecture — Main Synchronization
 
-Only `refs/heads/main` is synchronized between GitHub and CNB. No other branch, tag,
-PR, issue, release, or attachment is copied. The sync workflow never merges commits,
-creates PRs, deletes refs, or force-pushes. Platform CI is independent of synchronization.
+GitHub `refs/heads/main` is authoritative and is mirrored one way to CNB. No other branch,
+tag, PR, issue, release, or attachment is copied. The sync workflow never writes to GitHub,
+merges commits, creates PRs, deletes refs, or force-pushes. Platform CI is independent of
+synchronization.
 
 ## Source files
 
 | Path | Responsibility |
 | --- | --- |
-| `.github/workflows/sync-main.yml` | Scheduled/manual controller, App identity, checkpoint restore and publication |
-| `tools/sync_main.py` | Main observation, history checks, backups, fast-forward pushes, persistent freeze |
-| `tools/tests/test_ci_sync.py` | Real local Git tests for both directions, state corruption, failures, deletion, rewrites, and races |
+| `.github/workflows/sync-main.yml` | Main-push, scheduled/manual controller, checkpoint restore and publication |
+| `tools/ci/sync_main.py` | Main observation, history checks, backups, GitHub-to-CNB fast-forward pushes, persistent freeze |
+| `tools/ci/tests/test_sync_main.py` | Real local Git tests for one-way fast-forwards, state corruption, failures, deletion, rewrites, and races |
 
 ## State and backup boundary
 
-The controller runs every 15 minutes in the upstream GitHub repository when
-`CNB_REPOSITORY` and `SYNC_APP_ID` are configured. A fixed concurrency group serializes runs.
-A local exclusive lock prevents concurrent access to the same state directory.
+The controller runs on GitHub `main` pushes and every 15 minutes in the upstream repository
+when the `CNB_REPOSITORY` repository variable is configured. GitHub's built-in token reads
+the source; the `CNB_TOKEN` secret can update the mirror. A fixed concurrency group serializes
+runs. A local exclusive lock prevents concurrent access to the same state directory.
 
 Each snapshot contains `state.json` and `history.bundle`. State binds the remote URLs,
 records each side's last observed commit and the last synchronized commit, and persists
@@ -26,10 +28,10 @@ not URLs or snapshots. The bundle contains private, content-addressed
 
 Snapshots are GitHub Actions artifacts named `main-sync-state`, requested with 90-day
 retention, subject to repository policy. The newest artifact is restored only after checking
-that it came from this workflow on upstream main, from a schedule or manual event. Expired,
-missing, corrupt, incomplete, or endpoint-mismatched state fails closed. There is no fallback
-to an older artifact or implicit new baseline. Explicit initialization requires identical
-existing main tips.
+that it came from this workflow on upstream main, from a push, schedule, or manual event.
+Expired, missing, corrupt, incomplete, or endpoint-mismatched state fails closed. There is no
+fallback to an older artifact or implicit new baseline. Explicit initialization requires
+identical existing main tips.
 
 The script exports the bundle and state before pushing and again on exit, including failure.
 The workflow uploads changed snapshots after a completed sync step even when it failed;
@@ -47,25 +49,43 @@ bypass this check. A successful observation survives failure to read the other s
 Missing main and non-descendant updates persist a freeze without recreating or overwriting
 the affected branch. Previous ancestry anchors remain intact after a rewrite.
 
-Identical normal tips are a no-op. If one tip is an ancestor of the other, the behind side
-receives a normal, explicit `<sha>:refs/heads/main` push. The target is checked again before
-pushing. Normal Git rejects concurrent non-fast-forward updates; the controller never
+Identical normal tips are a no-op. When CNB `main` is an ancestor of GitHub `main`, the
+controller pushes the GitHub tip to CNB with an explicit `<sha>:refs/heads/main` refspec.
+CNB is checked again before pushing. If CNB is ahead or the histories diverge, sync freezes;
+it never sends CNB commits to GitHub. Review any useful CNB-only changes and integrate them
+through the normal GitHub workflow. The new GitHub `main` must then contain the useful CNB
+history, or an administrator must restore the mirror to GitHub `main`, before explicitly
+resuming. Normal Git rejects concurrent non-fast-forward updates; the controller never
 retries with force. Post-push observations verify the result. Concurrent advancement can
 defer convergence to the next run.
 
-Independent histories freeze synchronization. Recovery consists of manually restoring or
-integrating retained histories, followed by explicit `--resume`. Resume still enforces all
-ancestry checks and cannot accept a destructive rewrite. CI failure never resets either
-remote or turns code synchronization into a passing build.
-
 ## Permissions and CI events
 
-GitHub pushes use an installation token from a repository-scoped App with Contents write
-and Workflows write, because synchronized commits can modify workflow files. No PR
-permission is needed. CNB writes use a repository-scoped access token. Both servers must
-allow the bot's fast-forward update while denying force-push and deletion.
+GitHub access is read-only through the workflow token. CNB writes use the repository-scoped
+`CNB_TOKEN` secret. The mirror's protection must allow that identity's fast-forward updates
+while denying force-push and deletion. GitHub's branch protections remain the primary review
+and merge boundary.
 
-The controller adds no skip markers. GitHub and CNB main-push events run their own CI.
+The controller adds no skip markers. A GitHub main push starts GitHub CI and the mirror
+controller; after the CNB fast-forward, the CNB main-push event starts its Linux CI.
 CNB additionally validates current main every six hours, including commits whose skip
 marker suppressed push CI. Neither CI nor synchronization creates commits; matching tips
 do not generate a synchronization loop.
+
+## Initial setup and recovery
+
+Create a private CNB repository with matching visibility, import only GitHub `main` so its
+commit IDs match, and keep `.cnb.yml`, `.cnb/Dockerfile`, and `.ci/config.json` in that mirror.
+Set the GitHub repository variable `CNB_REPOSITORY` to the CNB slug and the secret
+`CNB_TOKEN` to a CNB token with code read/write access to that repository. Enable CNB
+automatic builds and register its cron trigger. The initial GitHub Actions dispatch must
+use `initialize=true` once both `main` tips match; later runs restore the trusted
+`main-sync-state` artifact. Missing, expired, corrupt, or mismatched state fails closed.
+
+For a frozen run, download its latest state artifact and inspect `reason`, `observed`, and
+`blocked_observed`. Preserve any useful commits, restore/integrate through GitHub, reconcile
+CNB `main` to the GitHub history, then dispatch with `resume=true`. Resume does not bypass
+GitHub ancestry checks. Never reinitialize to current tips after losing a checkpoint; first
+restore a trusted state and history bundle. The standalone script accepts local absolute
+repository paths for isolated testing; provide `SYNC_GITHUB_TOKEN` and `SYNC_CNB_TOKEN` in
+the environment for HTTPS.

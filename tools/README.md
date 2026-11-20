@@ -1,16 +1,17 @@
 # Tools
 
-`fetch_data.sh` prepares the catalog required by local Rust builds. The Python tools run
-optional native UI verification and the CI/sync helpers; their regressions run headless.
+`fetch_data.sh` prepares the catalog required by local Rust builds. The root tools provide
+optional native UI verification; CI and repository synchronization live in `tools/ci/`.
 
 | Path | Purpose |
 | --- | --- |
 | `verify_ui.py` | Native navigation verification on Linux/X11 and macOS |
 | `ui_verification/` | Driver, adapters, OCR, visual oracle, fixtures, reporting |
-| `tests/` | Headless regressions for the verifier and the sync tools |
+| `tests/` | Headless regressions for the UI verifier |
+| `ci/tests/` | Headless regressions for GitHub/CNB main synchronization |
 | `fetch_data.sh` | Bootstrap `crates/fefw-assets/data/` |
-| `ci.py` | Validate shared CI inputs and run native CNB verification |
-| `sync_main.py` | Main-only bidirectional fast-forward sync with retained objects and freeze-on-rewrite |
+| `ci/ci.py` | Shared CI input validation, fast checks, and CNB Linux verification |
+| `ci/sync_main.py` | GitHub-main-to-CNB fast-forward mirror with retained history and freeze-on-rewrite |
 
 ## Setup
 
@@ -40,21 +41,24 @@ archives before extraction, and release jobs attach the original archive with a 
 
 ## CNB and main synchronization
 
-Setup, credentials, native Windows/Mac nodes, and frozen-state recovery are covered in
-[CNB setup](../docs/development/cnb.md); these scripts never provision repositories or write
-credentials. Use the official `cnb` CLI for repository administration, builds, and logs; Git
-remains responsible for transferring commits.
+CI structure and local commands are summarized in [development CI](../docs/development/ci.md).
+GitHub is authoritative; the sync controller reads its `main` and writes only the CNB mirror.
+Setup, credentials, and frozen-state recovery are documented in
+[main synchronization](../docs/architecture/main-sync.md). These scripts never provision
+repositories or write credentials. Use the official `cnb` CLI for repository administration,
+builds, and logs; Git transfers commits.
 
-`python3 tools/ci.py config` validates shared inputs. CNB runs `ci.py linux` for full Linux
-verification plus MSRV, or `ci.py platform --expected-host <triple>` on native hosts; both install
-Rust and fetch the pinned catalog when absent, and a corrupt cache fails before extraction. CNB
-reads the pinned same-repository commit attachment with its build token; outside CNB, private
-release assets use `FEFW_CATALOG_TOKEN` (or `GH_TOKEN`/`GITHUB_TOKEN`).
+`python3 tools/ci/ci.py config` validates shared inputs. GitHub Actions calls `fast` and `tools`
+before its platform jobs. CNB runs `fast` followed by `linux` on mirrored `main`, so Linux tests
+cannot start after a failed fast check. The shared script fetches the pinned catalog when absent
+and rejects a corrupt cache before extraction. CNB reads the pinned same-repository commit
+attachment with its build token; outside CNB, private release assets use `FEFW_CATALOG_TOKEN`
+(or `GH_TOKEN`/`GITHUB_TOKEN`).
 
 Sync regressions run on temporary local repositories and never contact GitHub or CNB:
 
 ```bash
-python3 -m unittest discover -s tools/tests -p 'test_ci*.py'
+python3 -m unittest discover -s tools/ci/tests -p 'test_*.py'
 ```
 
 ## Native verification

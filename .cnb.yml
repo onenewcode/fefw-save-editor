@@ -1,30 +1,16 @@
-# Windows and Mac tags are organization-defined, not CNB public runner labels.
-# Register the native runners described in docs/development/cnb.md before enabling CI.
 main:
   push: &validation
-    - name: Linux CI
+    - name: CI
       runner:
         cpus: 8
         tags: cnb:arch:amd64
       docker:
         build: .cnb/Dockerfile
       stages:
-        - name: Fast checks, Linux tests, build, and MSRV
-          script: python3 tools/ci.py linux
-    - name: Windows CI
-      runner:
-        namespace: group
-        tags: [windows, amd64]
-      stages:
-        - name: Windows tests and build
-          script: python tools/ci.py platform --expected-host x86_64-pc-windows-msvc
-    - name: macOS CI
-      runner:
-        namespace: group
-        tags: [mac, arm64]
-      stages:
-        - name: macOS tests and build
-          script: python3 tools/ci.py platform --expected-host aarch64-apple-darwin
+        - name: Fast checks
+          script: python3 tools/ci/ci.py fast
+        - name: Linux tests and build
+          script: python3 tools/ci/ci.py linux
   web_trigger: *validation
   api_trigger: *validation
   # Recheck current main even when a commit's skip marker suppressed push CI.

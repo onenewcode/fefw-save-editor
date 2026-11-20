@@ -34,21 +34,23 @@ draft review and save/discard scope. Assertions wait for restored inputs, pane c
 order and roster layout before checking the result. The layout suite checks both command bands
 at 800pt, 1000pt and 1280pt window widths. Native verification uses the current pane headings.
 
-## CNB verification
+## CNB mirror verification
 
-GitHub and CNB use the current stable compiler and share catalog inputs from
-`.ci/config.json`. CNB validates main on push, manual/API triggers, and every six hours.
-Linux runs formatting, workflow lint, Python regressions, catalog/manifest verification,
-Clippy, all-target/documentation tests, UI/CLI builds, and compatibility tests on the MSRV
-from Cargo.toml. Native Windows x64 and macOS ARM64 nodes run platform tests and builds;
-missing nodes do not count as successful checks.
+GitHub is authoritative; the sync controller copies `main` to CNB without reverse pushes.
+Both use the current stable compiler and shared catalog inputs from `.ci/config.json`.
+GitHub Actions validates pull requests and runs Linux, Windows x64, and macOS ARM64 jobs.
+CNB validates the mirrored `main` push, manual/API triggers, and a six-hour catch-up run.
+Both run the shared fast checks first. CNB then verifies the catalog and manifest, runs
+Clippy, all-target and documentation tests, and UI/CLI builds.
 
-The sync regressions cover fast-forwards in both directions, rewrites, rollback/deletion
-freezes, explicit recovery, bundle retention, failed reads/pushes, and concurrent updates:
+The sync regressions cover GitHub-to-CNB fast-forwards, CNB-ahead and divergent freezes,
+rewrites, rollback/deletion protection, explicit recovery, bundle retention, failed reads or
+pushes, and concurrent updates:
 
 ```bash
-python3 -m unittest discover -s tools/tests -p 'test_ci*.py'
+python3 -m unittest discover -s tools/ci/tests -p 'test_*.py'
 ```
 
-These tests do not prove production permissions or Runner availability. See
-[CNB setup and recovery](../development/cnb.md) for deployment prerequisites.
+These tests use disposable local repositories; they do not prove production permissions or
+Runner availability. See [main synchronization](../architecture/main-sync.md) for setup and
+recovery details.

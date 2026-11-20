@@ -1,6 +1,8 @@
-name: Sync main with CNB
+name: Mirror GitHub main to CNB
 
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
@@ -10,7 +12,7 @@ on:
         type: boolean
         default: false
       resume:
-        description: Resume frozen sync after manually restoring and integrating history.
+        description: Resume after repairing CNB to match GitHub main history.
         type: boolean
         default: false
 
@@ -24,7 +26,7 @@ concurrency:
 
 jobs:
   sync:
-    if: github.repository == 'onenewcode/fefw-save-editor' && github.ref == 'refs/heads/main' && vars.CNB_REPOSITORY != '' && vars.SYNC_APP_ID != ''
+    if: github.repository == 'onenewcode/fefw-save-editor' && github.ref == 'refs/heads/main' && vars.CNB_REPOSITORY != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -59,7 +61,7 @@ jobs:
               owner, repo, run_id: artifact.workflow_run.id
             });
             if (run.path !== '.github/workflows/sync-main.yml' || run.head_branch !== 'main' ||
-                !['schedule', 'workflow_dispatch'].includes(run.event) ||
+                !['push', 'schedule', 'workflow_dispatch'].includes(run.event) ||
                 run.head_repository.full_name !== `${owner}/${repo}`) {
               throw new Error('Snapshot was not produced by the trusted main sync workflow.');
             }
@@ -75,17 +77,10 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/main-sync
           merge-multiple: true
-      - name: Create GitHub push identity
-        id: app
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ vars.SYNC_APP_ID }}
-          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
-          repositories: fefw-save-editor
       - name: Synchronize main without force
         id: sync
         env:
-          SYNC_GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          SYNC_GITHUB_TOKEN: ${{ github.token }}
           SYNC_CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           CNB_REPOSITORY: ${{ vars.CNB_REPOSITORY }}
           INITIALIZE: ${{ inputs.initialize }}
@@ -100,7 +95,7 @@ jobs:
           if [[ "$RESUME" == true ]]; then args+=(--resume); fi
           before=$(sha256sum "$SYNC_STATE/state.json" "$SYNC_STATE/history.bundle" 2>/dev/null || true)
           status=0
-          python tools/sync_main.py \
+          python tools/ci/sync_main.py \
             --github "https://github.com/$GITHUB_REPOSITORY.git" \
             --cnb "https://cnb.cool/$CNB_REPOSITORY.git" \
             --state-dir "$SYNC_STATE" "${args[@]}" || status=$?

@@ -86,16 +86,25 @@ class MainSyncTests(unittest.TestCase):
         self.assertEqual(self.tip("cnb"), self.first)
         self.assertFalse((self.directory / "state.json").exists())
 
-    def test_both_directions_and_noop_preserve_commit_ids(self):
+    def test_github_fast_forwards_cnb_and_noop_preserves_commit_ids(self):
         self.sync(initialize=True)
-        for side in sync_main.SIDES:
-            newer = self.commit(f"from-{side}")
-            self.set_tip(side, newer)
+        newer = self.commit("from-github")
+        self.set_tip("github", newer)
+        self.sync()
+        self.assertEqual(self.tip("github"), newer)
+        self.assertEqual(self.tip("cnb"), newer)
+        self.sync()
+        self.assertEqual(self.state()["last_synced"], newer)
+
+    def test_cnb_ahead_freezes_without_advancing_github(self):
+        self.sync(initialize=True)
+        newer = self.commit("from-cnb")
+        self.set_tip("cnb", newer)
+        with self.assertRaisesRegex(sync_main.SyncError, "CNB main is ahead"):
             self.sync()
-            self.assertEqual(self.tip("github"), newer)
-            self.assertEqual(self.tip("cnb"), newer)
-            self.sync()
-            self.assertEqual(self.state()["last_synced"], newer)
+        self.assertEqual(self.tip("github"), self.first)
+        self.assertEqual(self.tip("cnb"), newer)
+        self.assertTrue(self.state()["frozen"])
 
     def test_other_branches_and_tags_are_not_synchronized(self):
         self.sync(initialize=True)
@@ -112,7 +121,7 @@ class MainSyncTests(unittest.TestCase):
         refs = self.git(self.remotes["cnb"], "for-each-ref", "--format=%(refname)")
         self.assertEqual(refs, "refs/heads/main")
 
-    def test_divergence_freezes_until_explicit_resume_after_merge(self):
+    def test_divergence_freezes_until_reviewed_changes_are_integrated_on_github(self):
         self.sync(initialize=True)
         left = self.commit("left", self.first)
         right = self.commit("right", self.first)
@@ -129,7 +138,22 @@ class MainSyncTests(unittest.TestCase):
         with self.assertRaisesRegex(sync_main.SyncError, "frozen"):
             self.sync()
         self.sync(resume=True)
+        self.assertEqual(self.tip("github"), merged)
         self.assertEqual(self.tip("cnb"), merged)
+        self.assertFalse(self.state()["frozen"])
+
+    def test_cnb_repair_to_github_tip_requires_explicit_resume(self):
+        self.sync(initialize=True)
+        cnb_only = self.commit("cnb-only")
+        self.set_tip("cnb", cnb_only)
+        with self.assertRaisesRegex(sync_main.SyncError, "CNB main is ahead"):
+            self.sync()
+        self.set_tip("cnb", self.first)
+        with self.assertRaisesRegex(sync_main.SyncError, "rewritten"):
+            self.sync()
+        self.sync(resume=True)
+        self.assertEqual(self.tip("github"), self.first)
+        self.assertEqual(self.tip("cnb"), self.first)
         self.assertFalse(self.state()["frozen"])
 
     def test_rollback_is_detected_before_deciding_sync_direction(self):

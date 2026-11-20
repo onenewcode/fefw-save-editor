@@ -43,35 +43,19 @@ jobs:
           python-version: '3.12'
       - name: Read shared build configuration
         id: config
-        run: python tools/ci.py config
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-      - run: cargo fmt --all --check
-      - name: Check changed lines
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
-            git fetch --no-tags --depth=1 origin "$BASE_SHA"
-            git diff --check "$BASE_SHA" HEAD
-          else
-            git show --format= --check HEAD
-          fi
+        run: python tools/ci/ci.py config
       - uses: docker://rhysd/actionlint:1.7.7
+        with:
+          args: -shellcheck=
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: '3.12'
           enable-cache: true
           cache-dependency-glob: tools/uv.lock
-      - name: Check verification tool formatting
-        run: |
-          uv run --project tools --frozen ruff format --check tools
-          uv run --project tools --frozen ruff check --select I tools
-      - name: Test verification tools
-        run: |
-          unset DISPLAY
-          uv run --project tools --frozen python -m unittest discover -s tools/tests -p 'test_*.py'
+      - name: Run shared fast checks
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python tools/ci/ci.py fast --skip-actionlint
 
   build:
     name: ${{ matrix.os }}

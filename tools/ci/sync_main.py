@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Synchronize only main, retaining observed history and refusing rewrites.
+"""Mirror GitHub main to CNB, retaining observed history and refusing rewrites.
 
 The state directory is mandatory, exclusive, and must survive between runs. Missing
-state requires explicit initialization with identical remote tips. Nothing is pushed
-except refs/heads/main; backup refs exist only inside the exported Git bundle.
+state requires explicit initialization with identical remote tips. GitHub is read-only;
+only refs/heads/main is pushed to CNB. Backup refs exist only inside the exported Git bundle.
 """
 
 import argparse
@@ -151,7 +151,7 @@ class Synchronizer:
                 self.git("cat-file", "-e", f"{sha}^{{commit}}")
         self.state = state
 
-    def observe(self):
+    def observe(self, resume=False):
         tips = {}
         for side, remote in self.remotes.items():
             result = self.git("ls-remote", "--heads", "--", remote, MAIN)
@@ -164,6 +164,13 @@ class Synchronizer:
             self.git("update-ref", f"refs/backups/{sha}", sha)
             previous = self.state["observed"].get(side)
             if previous and not self.ancestor(previous, sha):
+                # A manually repaired CNB mirror may be reset to the authoritative
+                # GitHub tip. Accept that exact repair only with explicit resume;
+                # all other rewrites remain frozen.
+                if resume and side == "cnb" and sha == tips.get("github"):
+                    self.state["observed"][side] = sha
+                    tips[side] = sha
+                    continue
                 self.state["blocked_observed"] = {side: sha}
                 self.freeze(
                     f"{side} main history was rewritten; previous {previous}, observed {sha}"
@@ -207,7 +214,7 @@ class Synchronizer:
             self.git("init", "--bare", "--quiet")
             self.load(initialize)
             try:
-                tips = self.observe()
+                tips = self.observe(resume=resume)
                 if initialize and tips["github"] != tips["cnb"]:
                     raise SyncError(
                         "initialization requires identical main tips; import main before enabling sync"
@@ -217,16 +224,20 @@ class Synchronizer:
                         f"synchronization is frozen: {self.state['reason']}; repair history, then resume explicitly"
                     )
                 self.state["observed"] = tips
-                left, right = tips["github"], tips["cnb"]
-                if left == right:
+                github_tip, cnb_tip = tips["github"], tips["cnb"]
+                if github_tip == cnb_tip:
                     source = target = None
-                elif self.ancestor(right, left):
+                elif self.ancestor(cnb_tip, github_tip):
                     source, target = "github", "cnb"
-                elif self.ancestor(left, right):
-                    source, target = "cnb", "github"
                 else:
+                    if self.ancestor(github_tip, cnb_tip):
+                        self.freeze(
+                            "CNB main is ahead of GitHub main; GitHub is authoritative, "
+                            "reconcile CNB to GitHub before resuming"
+                        )
                     self.freeze(
-                        "main branches diverged; integrate both histories manually before resuming"
+                        "GitHub main and CNB main diverged; GitHub is authoritative, "
+                        "reconcile CNB to GitHub before resuming"
                     )
                 self.state.update(frozen=False, reason="")
                 self.state.pop("blocked_observed", None)
@@ -248,14 +259,14 @@ class Synchronizer:
                         self.remotes[target],
                         f"{tips[source]}:{MAIN}",
                     )
-                    final = self.observe()
+                    final = self.observe(resume=resume)
                     self.state["observed"] = final
                     if final["github"] != final["cnb"]:
                         raise SyncError(
                             "main advanced during synchronization; retry on the next run"
                         )
                 self.state["last_synced"] = self.state["observed"]["github"]
-                return f"main synchronized at {self.state['last_synced']}"
+                return f"CNB main mirrored from GitHub at {self.state['last_synced']}"
             finally:
                 self.export()
 

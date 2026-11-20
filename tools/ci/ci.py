@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared, native-platform CI commands; requires Python 3.12, rustup, curl and tar."""
+"""Shared CI checks and CNB Linux verification stages."""
 
 import argparse
 import hashlib
@@ -8,10 +8,9 @@ import os
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 ARCHIVE = "fefw-assets-data.tar.zst"
 
 
@@ -144,7 +143,28 @@ def catalog(config):
     )
 
 
-def fast(config):
+def check_tools():
+    uv = ("uv", "run", "--project", "tools", "--frozen")
+    run(*uv, "ruff", "format", "--check", "tools")
+    run(*uv, "ruff", "check", "--select", "I", "tools")
+    environment = os.environ.copy()
+    environment.pop("DISPLAY", None)
+    for test_root in ("tools/tests", "tools/ci/tests"):
+        run(
+            *uv,
+            "python",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            test_root,
+            "-p",
+            "test_*.py",
+            env=environment,
+        )
+
+
+def fast(config, skip_actionlint=False):
     toolchain = config["toolchain"]
     run(
         "rustup",
@@ -157,31 +177,21 @@ def fast(config):
         "rustfmt",
     )
     cargo(toolchain, "fmt", "--all", "--check")
-    # Inspect the committed change as well as the local working tree.
-    run("git", "show", "--format=", "--check", "HEAD")
-    run("git", "diff", "--check")
-    run("actionlint", "-shellcheck=")
-    environment = os.environ.copy()
-    environment.pop("DISPLAY", None)
-    run(
-        "uv",
-        "run",
-        "--project",
-        "tools",
-        "--frozen",
-        "python",
-        "-m",
-        "unittest",
-        "discover",
-        "-s",
-        "tools/tests",
-        "-p",
-        "test_*.py",
-        env=environment,
-    )
+    base_sha = os.environ.get("BASE_SHA", "")
+    if base_sha and not re.fullmatch("0+", base_sha):
+        if not re.fullmatch(r"[0-9a-f]{40,64}", base_sha):
+            raise ValueError("invalid Git base revision")
+        run("git", "fetch", "--no-tags", "--depth=1", "origin", base_sha)
+        run("git", "diff", "--check", base_sha, "HEAD")
+    else:
+        run("git", "show", "--format=", "--diff-merges=first-parent", "--check", "HEAD")
+        run("git", "diff", "--check")
+    if not skip_actionlint:
+        run("actionlint", "-shellcheck=")
+    check_tools()
 
 
-def platform(config, expected_host):
+def linux(config):
     toolchain = config["toolchain"]
     run(
         "rustup",
@@ -194,8 +204,8 @@ def platform(config, expected_host):
         "clippy",
     )
     version = subprocess.check_output(["rustc", f"+{toolchain}", "-vV"], text=True)
-    if f"host: {expected_host}\n" not in version:
-        raise ValueError(f"runner must execute natively on {expected_host}")
+    if "host: x86_64-unknown-linux-gnu\n" not in version:
+        raise ValueError("CNB Linux CI requires an x86_64-unknown-linux-gnu host")
     catalog(config)
     cargo(
         toolchain,
@@ -208,23 +218,18 @@ def platform(config, expected_host):
         "warnings",
     )
     cargo(toolchain, "test", "--locked", "--workspace", "--all-targets")
-    if expected_host == "x86_64-unknown-linux-gnu":
-        cargo(toolchain, "test", "--locked", "--workspace", "--doc")
+    cargo(toolchain, "test", "--locked", "--workspace", "--doc")
     cargo(toolchain, "build", "--locked", "--bin", "fefw-ui", "--bin", "fefw-editor")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("config", "fast", "platform", "linux"))
-    parser.add_argument(
-        "--expected-host",
-        choices=(
-            "x86_64-unknown-linux-gnu",
-            "x86_64-pc-windows-msvc",
-            "aarch64-apple-darwin",
-        ),
-    )
+    parser.add_argument("command", choices=("config", "tools", "fast", "linux"))
+    parser.add_argument("--skip-actionlint", action="store_true")
     args = parser.parse_args()
+    if args.command == "tools":
+        check_tools()
+        return
     config = configuration()
     if args.command == "config":
         values = {
@@ -237,18 +242,9 @@ def main():
                     destination.write(f"{key}={value}\n")
         print(json.dumps(values))
     elif args.command == "fast":
-        fast(config)
-    elif args.command == "platform":
-        if not args.expected_host:
-            parser.error("platform requires --expected-host")
-        platform(config, args.expected_host)
+        fast(config, skip_actionlint=args.skip_actionlint)
     else:
-        fast(config)
-        platform(config, "x86_64-unknown-linux-gnu")
-        workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())
-        msrv = workspace["workspace"]["package"]["rust-version"]
-        run("rustup", "toolchain", "install", msrv, "--profile", "minimal")
-        cargo(msrv, "test", "--locked", "--workspace")
+        linux(config)
 
 
 if __name__ == "__main__":
