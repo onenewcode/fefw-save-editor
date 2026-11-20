@@ -1,14 +1,13 @@
 """Functional reports require evidence beyond visible navigation."""
 
-from .common import *  # noqa: F403
+from ui_verification.runner_reporting import _apply_coverage_status
+
 from .orchestration_base import OrchestrationBase
 
 
 class FunctionalCoverageTests(OrchestrationBase):
     @staticmethod
     def apply(coverage, statuses, assertions, *, absent_means_unverified=False):
-        from ui_verification.runner_reporting import _apply_coverage_status
-
         _apply_coverage_status(
             coverage,
             statuses,
@@ -44,9 +43,7 @@ class FunctionalCoverageTests(OrchestrationBase):
 
         self.assertEqual(report["exit_code"], 0)
         self.assertEqual(report["scenarios"][0]["status"], "passed")
-        self.assertEqual(
-            report["function_coverage"]["functions"][0]["status"], "not_verified"
-        )
+        self.assertEqual(report["function_coverage"]["functions"][0]["status"], "not_verified")
 
         visibility_only = self.coverage()
         self.apply(
@@ -77,9 +74,7 @@ class FunctionalCoverageTests(OrchestrationBase):
         )
 
         statuses = {row["id"]: row["status"] for row in coverage["functions"]}
-        self.assertEqual(
-            statuses, {"unit.edit": "passed", "history.restore": "not_verified"}
-        )
+        self.assertEqual(statuses, {"unit.edit": "passed", "history.restore": "not_verified"})
         self.assertEqual(coverage["passed_count"], 1)
         self.assertFalse(coverage["complete"])
 
@@ -92,9 +87,7 @@ class FunctionalCoverageTests(OrchestrationBase):
         )
 
         statuses = {row["id"]: row["status"] for row in coverage["functions"]}
-        self.assertEqual(
-            statuses, {"unit.edit": "failed", "history.restore": "failed"}
-        )
+        self.assertEqual(statuses, {"unit.edit": "failed", "history.restore": "failed"})
 
     def test_forbidden_label_assertion_proves_absence_coverage(self):
         coverage = {

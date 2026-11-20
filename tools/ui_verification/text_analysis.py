@@ -13,16 +13,6 @@ def text_contains(haystack: str, needle: str) -> bool:
     return normalize_text(needle) in normalize_text(haystack)
 
 
-def text_matches(line: str, query: str, match: str) -> bool:
-    line_text = normalize_text(line)
-    query_text = normalize_text(query)
-    if match == "exact":
-        return line_text == query_text
-    if match == "prefix":
-        return line_text.startswith(query_text)
-    return query_text in line_text
-
-
 def group_ocr_visual_lines(words: list[dict]) -> list[list[dict]]:
     """Group OCR fragments by visual row, including fragments Tesseract splits."""
     rows: list[list[dict]] = []
@@ -58,10 +48,7 @@ def script_report(text: str, scripts: tuple[str, ...]) -> dict[str, dict]:
                 counts[script] += 1
                 if character not in examples[script] and len(examples[script]) < 12:
                     examples[script].append(character)
-    return {
-        script: {"count": counts[script], "examples": examples[script]}
-        for script in scripts
-    }
+    return {script: {"count": counts[script], "examples": examples[script]} for script in scripts}
 
 
 def script_report_with_exceptions(

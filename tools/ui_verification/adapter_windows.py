@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
-from pathlib import Path
 import sys
 import time
+from ctypes import wintypes
+from pathlib import Path
 
 from .adapter_base import PlatformAdapter
 from .models import NotVerified, VerificationError
@@ -17,20 +17,21 @@ from .windows_input_defs import (
     INPUT,
     INPUT_KEYBOARD,
     INPUT_MOUSE,
+    KEYBDINPUT,
     KEYEVENTF_KEYUP,
     KEYEVENTF_UNICODE,
     MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_WHEEL,
+    MOUSEINPUT,
     SW_RESTORE,
     SWP_NOMOVE,
     SWP_NOZORDER,
     WHEEL_DELTA,
-    KEYBDINPUT,
-    MOUSEINPUT,
     parse_combo,
     user32,
 )
+
 
 class WindowsAdapter(PlatformAdapter):
     """Windows client: user32 for windows/input, PowerShell for capture."""
@@ -123,8 +124,11 @@ class WindowsAdapter(PlatformAdapter):
                 return True
             found.append(
                 {
-                    "id": str(int(hwnd)), "pid": pid, "title": name,
-                    "x": rect.left, "y": rect.top,
+                    "id": str(int(hwnd)),
+                    "pid": pid,
+                    "title": name,
+                    "x": rect.left,
+                    "y": rect.top,
                     "width": rect.right - rect.left,
                     "height": rect.bottom - rect.top,
                 }
@@ -144,9 +148,7 @@ class WindowsAdapter(PlatformAdapter):
             )
         window = windows[0]
         if window["pid"] != pid or title.casefold() not in window["title"].casefold():
-            raise VerificationError(
-                "window PID/title does not match the launched application"
-            )
+            raise VerificationError("window PID/title does not match the launched application")
         if min(window["width"], window["height"]) < 200:
             raise VerificationError("native window geometry is missing or too small")
         return window
@@ -160,9 +162,7 @@ class WindowsAdapter(PlatformAdapter):
                 window = self._select(windows, pid, title)
                 return window["id"], window
             if time.monotonic() >= deadline:
-                raise VerificationError(
-                    "no visible window matched the launched PID and title"
-                )
+                raise VerificationError("no visible window matched the launched PID and title")
             time.sleep(0.1)
 
     def inspect_window(self, window_id, pid, title, require_running):
@@ -218,9 +218,11 @@ class WindowsAdapter(PlatformAdapter):
         return INPUT(
             type=INPUT_KEYBOARD,
             ki=KEYBDINPUT(
-                wVk=code, wScan=0,
+                wVk=code,
+                wScan=0,
                 dwFlags=0 if down else KEYEVENTF_KEYUP,
-                time=0, dwExtraInfo=None,
+                time=0,
+                dwExtraInfo=None,
             ),
         )
 
@@ -228,9 +230,7 @@ class WindowsAdapter(PlatformAdapter):
     def _mouse_event(flags: int, data: int = 0) -> INPUT:
         return INPUT(
             type=INPUT_MOUSE,
-            mi=MOUSEINPUT(
-                dx=0, dy=0, mouseData=data, dwFlags=flags, time=0, dwExtraInfo=None
-            ),
+            mi=MOUSEINPUT(dx=0, dy=0, mouseData=data, dwFlags=flags, time=0, dwExtraInfo=None),
         )
 
     def pointer_position(self) -> tuple[float, float]:
@@ -243,18 +243,14 @@ class WindowsAdapter(PlatformAdapter):
             raise VerificationError("SetCursorPos refused the requested coordinate")
 
     def click(self, x, y):
-        self._send(
-            [self._mouse_event(MOUSEEVENTF_LEFTDOWN), self._mouse_event(MOUSEEVENTF_LEFTUP)]
-        )
+        self._send([self._mouse_event(MOUSEEVENTF_LEFTDOWN), self._mouse_event(MOUSEEVENTF_LEFTUP)])
 
     def press_key(self, combo):
         modifiers, code = parse_combo(combo)
         events = [self._key_event(modifier, down=True) for modifier in modifiers]
         events.append(self._key_event(code, down=True))
         events.append(self._key_event(code, down=False))
-        events.extend(
-            self._key_event(modifier, down=False) for modifier in reversed(modifiers)
-        )
+        events.extend(self._key_event(modifier, down=False) for modifier in reversed(modifiers))
         self._send(events)
 
     def scroll(self, lines):
@@ -271,8 +267,11 @@ class WindowsAdapter(PlatformAdapter):
                         INPUT(
                             type=INPUT_KEYBOARD,
                             ki=KEYBDINPUT(
-                                wVk=0, wScan=unit, dwFlags=flags,
-                                time=0, dwExtraInfo=None,
+                                wVk=0,
+                                wScan=unit,
+                                dwFlags=flags,
+                                time=0,
+                                dwExtraInfo=None,
                             ),
                         )
                     )
@@ -287,11 +286,22 @@ class WindowsAdapter(PlatformAdapter):
         self.invoke(
             "powershell",
             [
-                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                "-File", str(self.capture_script),
-                "-X", str(window["x"]), "-Y", str(window["y"]),
-                "-Width", str(window["width"]), "-Height", str(window["height"]),
-                "-Path", str(path),
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(self.capture_script),
+                "-X",
+                str(window["x"]),
+                "-Y",
+                str(window["y"]),
+                "-Width",
+                str(window["width"]),
+                "-Height",
+                str(window["height"]),
+                "-Path",
+                str(path),
             ],
             timeout=30.0,
         )

@@ -1,16 +1,17 @@
-"""Visual, OCR, script, region, and persistence assertions."""
+"""Scenario assertions, including history repository checks."""
 
 from __future__ import annotations
 
+import json
+import subprocess
 from pathlib import Path
 
-from .filesystem import observe_filesystem_rule
-from .history_checks import observe_history_rule
+from .filesystem import _safe_glob, observe_filesystem_rule
 from .models import (
-    ForbiddenFunction,
-    NotVerified,
     REQUIRED_VISUAL_CHECKS,
     SCRIPT_RANGES,
+    ForbiddenFunction,
+    NotVerified,
     Scenario,
     VerificationError,
 )
@@ -97,9 +98,7 @@ def evaluate_window_text(
 ) -> str:
     """OCR the full frame and check text and retired-function contracts."""
     if not scenario.expect_text:
-        raise NotVerified(
-            "no observable text assertions were supplied for this scenario"
-        )
+        raise NotVerified("no observable text assertions were supplied for this scenario")
     text = driver.read_text(screenshot, scenario.ocr_language)
     text_path = directory / f"{scenario.id}.ocr.txt"
     text_path.write_text(text, encoding="utf-8")
@@ -141,9 +140,7 @@ def evaluate_script_contracts(
     result: dict,
 ) -> None:
     """Check script policy and Simplified Chinese traditional-character leaks."""
-    requested_scripts = tuple(
-        dict.fromkeys((*scenario.require_scripts, *scenario.forbid_scripts))
-    )
+    requested_scripts = tuple(dict.fromkeys((*scenario.require_scripts, *scenario.forbid_scripts)))
     script_analysis_text = normalize_text(text)
     applied_exceptions = []
     for region_name, exception, allowed_count in scoped_script_exceptions:
@@ -153,9 +150,7 @@ def evaluate_script_contracts(
             script_analysis_text.count(normalized_exception),
         )
         if removed:
-            script_analysis_text = script_analysis_text.replace(
-                normalized_exception, "", removed
-            )
+            script_analysis_text = script_analysis_text.replace(normalized_exception, "", removed)
         applied_exceptions.append(
             {
                 "region": region_name,
@@ -213,9 +208,7 @@ def evaluate_filesystem_rules(
     for rule in scenario.filesystem_rules:
         if rule.kind in {"history_versions_min", "history_version_delta_min"}:
             if cli_bin is None:
-                raise VerificationError(
-                    "history assertions require the production CLI binary"
-                )
+                raise VerificationError("history assertions require the production CLI binary")
             observation = observe_history_rule(
                 rule,
                 roots=workspace_roots,
@@ -229,9 +222,7 @@ def evaluate_filesystem_rules(
                 fixture_manifest=fixture_manifest,
                 baseline=baselines.get(rule.name),
             )
-        result["filesystem_observations"].append(
-            {"name": rule.name, **observation}
-        )
+        result["filesystem_observations"].append({"name": rule.name, **observation})
         record(
             result,
             "filesystem_check",
@@ -257,7 +248,105 @@ def raise_for_failed_assertions(result: dict) -> None:
         if not assertion["passed"]
     ]
     if failures:
+        raise VerificationError(f"{len(failures)} scene assertion(s) failed: {', '.join(failures)}")
+
+
+def read_history_versions(cli_bin: Path, history_dir: Path, workspace_id: int) -> list[dict]:
+    """Return version records from the real repository, or fail loudly."""
+    if not cli_bin.is_file():
         raise VerificationError(
-            f"{len(failures)} scene assertion(s) failed: "
-            f"{', '.join(failures)}"
+            f"the production CLI binary is missing: {cli_bin}; "
+            "build it with `cargo build -p fefw-cli`"
         )
+    try:
+        completed = subprocess.run(
+            [
+                str(cli_bin),
+                "history",
+                "--history-dir",
+                str(history_dir),
+                "--workspace-id",
+                str(workspace_id),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise VerificationError(f"history reader could not be invoked: {error}") from error
+    if completed.returncode != 0:
+        raise VerificationError(
+            f"history reader failed for {history_dir}: "
+            f"{completed.stderr.strip() or completed.stdout.strip()}"
+        )
+    try:
+        payload = json.loads(completed.stdout)
+        versions = payload["versions"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise VerificationError(
+            f"history reader returned an invalid payload for {history_dir}: {error}"
+        ) from error
+    if not isinstance(versions, list):
+        raise VerificationError(f"history versions must be a list for {history_dir}")
+    return versions
+
+
+def history_baseline(rule, *, roots: dict[str, Path], cli_bin: Path) -> dict[str, int] | None:
+    """Count committed versions immediately before a scenario runs."""
+    if rule.kind != "history_version_delta_min":
+        return None
+    return {
+        path.relative_to(roots[rule.root]).as_posix(): len(
+            read_history_versions(cli_bin, path.parent, int(path.parent.name))
+        )
+        for path in _history_files(rule, roots)
+    }
+
+
+def observe_history_rule(rule, *, roots: dict[str, Path], cli_bin: Path, baseline=None) -> dict:
+    """Observe a redb history rule using the production repository reader."""
+    databases = []
+    for path in _history_files(rule, roots):
+        relative = path.relative_to(roots[rule.root]).as_posix()
+        versions = read_history_versions(cli_bin, path.parent, int(path.parent.name))
+        before = (baseline or {}).get(relative, 0)
+        databases.append(
+            {
+                "path": relative,
+                "workspace_id": path.parent.name,
+                "versions": len(versions),
+                "baseline_versions": before,
+                "version_delta": max(0, len(versions) - before),
+                "source_kinds": [row.get("source_kind") for row in versions],
+            }
+        )
+    observed = sum(
+        row["versions"] if rule.kind == "history_versions_min" else row["version_delta"]
+        for row in databases
+    )
+    return {
+        "kind": rule.kind,
+        "root": rule.root,
+        "path": rule.path,
+        "databases": databases,
+        "observed_count": observed,
+        "required_minimum": rule.min_count,
+        "passed": bool(databases) and observed >= (rule.min_count or 0),
+        "interpretation": (
+            "Versions were read from history.redb through the production "
+            "HistoryRepository CLI reader; no SQLite replica is consulted."
+        ),
+    }
+
+
+def _history_files(rule, roots: dict[str, Path]) -> list[Path]:
+    root = roots[rule.root]
+    files = _safe_glob(root, rule.path)
+    for path in files:
+        if path.name != "history.redb" or not path.parent.name.isdigit():
+            raise VerificationError(
+                f"{rule.name}: history rule must match history.redb inside a "
+                f"numeric workspace-id directory, found {path}"
+            )
+    return files

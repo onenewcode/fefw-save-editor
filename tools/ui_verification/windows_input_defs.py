@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import sys
+from ctypes import wintypes
 
 from .models import VerificationError
 
@@ -21,20 +21,46 @@ SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 
 NAMED_KEYS = {
-    "return": 0x0D, "enter": 0x0D, "tab": 0x09, "space": 0x20,
-    "escape": 0x1B, "esc": 0x1B, "backspace": 0x08, "delete": 0x2E,
-    "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28,
-    "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
+    "return": 0x0D,
+    "enter": 0x0D,
+    "tab": 0x09,
+    "space": 0x20,
+    "escape": 0x1B,
+    "esc": 0x1B,
+    "backspace": 0x08,
+    "delete": 0x2E,
+    "left": 0x25,
+    "up": 0x26,
+    "right": 0x27,
+    "down": 0x28,
+    "home": 0x24,
+    "end": 0x23,
+    "pageup": 0x21,
+    "pagedown": 0x22,
 }
 MODIFIERS = {
-    "ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12,
-    "option": 0x12, "cmd": 0x5B, "win": 0x5B,
+    "ctrl": 0x11,
+    "control": 0x11,
+    "shift": 0x10,
+    "alt": 0x12,
+    "option": 0x12,
+    "cmd": 0x5B,
+    "win": 0x5B,
 }
 CHARACTER_KEYS = {
     **{character: 0x41 + index for index, character in enumerate("abcdefghijklmnopqrstuvwxyz")},
     **{character: 0x30 + index for index, character in enumerate("0123456789")},
-    "-": 0xBD, "=": 0xBB, "[": 0xDB, "]": 0xDD, "\\": 0xDC, ";": 0xBA,
-    "'": 0xDE, ",": 0xBC, ".": 0xBE, "/": 0xBF, "`": 0xC0,
+    "-": 0xBD,
+    "=": 0xBB,
+    "[": 0xDB,
+    "]": 0xDD,
+    "\\": 0xDC,
+    ";": 0xBA,
+    "'": 0xDE,
+    ",": 0xBC,
+    ".": 0xBE,
+    "/": 0xBF,
+    "`": 0xC0,
 }
 
 CAPTURE_SCRIPT_NAME = "capture_window.ps1"
@@ -51,8 +77,10 @@ $bitmap.Dispose()
 
 class MOUSEINPUT(ctypes.Structure):
     _fields_ = [
-        ("dx", wintypes.LONG), ("dy", wintypes.LONG),
-        ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
         ("time", wintypes.DWORD),
         ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
     ]
@@ -60,8 +88,10 @@ class MOUSEINPUT(ctypes.Structure):
 
 class KEYBDINPUT(ctypes.Structure):
     _fields_ = [
-        ("wVk", wintypes.WORD), ("wScan", wintypes.WORD),
-        ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD),
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
         ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
     ]
 

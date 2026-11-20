@@ -1,6 +1,6 @@
 """Deterministic driver and oracle doubles used by orchestration tests."""
 
-from .common import *  # noqa: F403
+from PIL import Image
 
 
 class TestDriver:
@@ -37,9 +37,7 @@ class TestDriver:
     def launch(self, binary, environment, log_path):
         self.launches.append(environment)
         log_path.write_text("test-double output\n")
-        self.commands.trace.append(
-            {"action": "test_double_launch", "log": str(log_path)}
-        )
+        self.commands.trace.append({"action": "test_double_launch", "log": str(log_path)})
 
     def find_window(self, title, timeout):
         if self.window is not None:

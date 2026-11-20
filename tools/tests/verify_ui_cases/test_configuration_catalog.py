@@ -1,6 +1,8 @@
 """Scenario validation, function coverage, and locale-script regressions."""
 
-from .common import *  # noqa: F403
+import ui_verification as verify
+
+from .common import TemporaryTree
 
 
 class ConfigurationCatalogTests(TemporaryTree):
@@ -106,9 +108,7 @@ class ConfigurationCatalogTests(TemporaryTree):
             },
         )
         scenarios = verify.load_scenarios(plan)
-        with self.assertRaisesRegex(
-            verify.VerificationError, "unit.level.edit"
-        ):
+        with self.assertRaisesRegex(verify.VerificationError, "unit.level.edit"):
             verify.load_function_catalog(plan, scenarios)
 
         verify.write_json(
@@ -126,9 +126,7 @@ class ConfigurationCatalogTests(TemporaryTree):
             },
         )
         scenarios = verify.load_scenarios(plan)
-        with self.assertRaisesRegex(
-            verify.VerificationError, "workspace.unknown"
-        ):
+        with self.assertRaisesRegex(verify.VerificationError, "workspace.unknown"):
             verify.load_function_catalog(plan, scenarios)
 
     def test_custom_plan_requires_a_nonempty_function_catalog(self):
@@ -147,9 +145,7 @@ class ConfigurationCatalogTests(TemporaryTree):
             },
         )
         scenarios = verify.load_scenarios(plan)
-        with self.assertRaisesRegex(
-            verify.VerificationError, "nonempty mapping"
-        ):
+        with self.assertRaisesRegex(verify.VerificationError, "nonempty mapping"):
             verify.load_function_catalog(plan, scenarios)
 
     def test_forbidden_catalog_requires_exact_absence_coverage(self):
@@ -210,9 +206,7 @@ class ConfigurationCatalogTests(TemporaryTree):
             },
         )
         scenarios = verify.load_scenarios(plan)
-        with self.assertRaisesRegex(
-            verify.VerificationError, "application.redo"
-        ):
+        with self.assertRaisesRegex(verify.VerificationError, "application.redo"):
             verify.load_forbidden_catalog(plan, scenarios)
 
     def test_forbidden_catalog_rejects_incomplete_localized_labels(self):
@@ -239,9 +233,7 @@ class ConfigurationCatalogTests(TemporaryTree):
             },
         )
         scenarios = verify.load_scenarios(plan)
-        with self.assertRaisesRegex(
-            verify.VerificationError, "must define exactly"
-        ):
+        with self.assertRaisesRegex(verify.VerificationError, "must define exactly"):
             verify.load_forbidden_catalog(plan, scenarios)
 
     def test_declared_translation_labels_are_excluded_from_script_analysis(self):

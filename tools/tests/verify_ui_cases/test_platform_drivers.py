@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
+
+from PIL import Image
 
 from ui_verification import driver as driver_module
 from ui_verification.adapter_macos import MacOSAdapter
 from ui_verification.adapter_windows import WindowsAdapter
-from ui_verification.commands import Commands
+from ui_verification.driver import Commands
 from ui_verification.models import VerificationError
 from ui_verification.windows_input_defs import parse_combo
 
@@ -159,8 +161,6 @@ class WindowsInputMappingTests(unittest.TestCase):
 
 class MacOSCaptureNormalizationTests(unittest.TestCase):
     def test_retina_capture_is_scaled_to_window_points(self):
-        from PIL import Image
-
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "capture.png"
             Image.new("RGB", (2560, 1744), (10, 20, 30)).save(path)
@@ -169,15 +169,9 @@ class MacOSCaptureNormalizationTests(unittest.TestCase):
                 self.assertEqual(image.size, (1280, 872))
 
     def test_point_sized_capture_is_left_untouched(self):
-        from PIL import Image
-
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "capture.png"
             Image.new("RGB", (1280, 872), (10, 20, 30)).save(path)
             before = path.read_bytes()
             MacOSAdapter._normalize(path, {"width": 1280, "height": 872})  # noqa: SLF001
             self.assertEqual(path.read_bytes(), before)
-
-
-if __name__ == "__main__":
-    unittest.main()

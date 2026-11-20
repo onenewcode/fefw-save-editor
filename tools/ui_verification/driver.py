@@ -1,22 +1,171 @@
-"""One native verification driver, with a small platform adapter per client OS.
-
-The driver owns the process lifecycle, window/action semantics, OCR, and reporting. An adapter
-supplies only the platform primitives (window discovery, input, capture, tool preflight), so
-adding or fixing a client means touching one adapter instead of a full driver stack.
-"""
+"""Native driver, process driver, and the command templates they run."""
 
 from __future__ import annotations
 
-from pathlib import Path
+import signal
+import subprocess
 import sys
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 
 from .adapter_base import PlatformAdapter
-from .commands import Commands
-from .models import NATIVE_RENDER_READY_SECONDS, NotVerified, Options, VerificationError
-from .process_driver import ProcessDriver
+from .adapter_macos import MacOSAdapter
+from .adapter_windows import WindowsAdapter
+from .adapter_x11 import X11Adapter
+from .models import (
+    NATIVE_RENDER_READY_SECONDS,
+    REPO_ROOT,
+    NotVerified,
+    Options,
+    VerificationError,
+)
 from .native_ocr import locate_text as locate_ocr_text
 from .native_ocr import read_text as read_ocr_text
+
+
+class Commands:
+    def __init__(self):
+        self.trace: list[dict] = []
+
+    def run(
+        self,
+        arguments: list[str],
+        *,
+        accepted: tuple[int, ...] = (0,),
+        timeout: float = 10.0,
+        environment: dict[str, str] | None = None,
+    ) -> str:
+        entry = {
+            "argv": arguments,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if environment is not None:
+            entry["environment_keys"] = sorted(environment)
+        self.trace.append(entry)
+        try:
+            result = subprocess.run(
+                arguments,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+                env=environment,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            entry["error"] = str(error)
+            raise VerificationError(
+                f"command could not complete: {arguments[0]}: {error}"
+            ) from error
+        entry.update(returncode=result.returncode, stdout=result.stdout, stderr=result.stderr)
+        if result.returncode not in accepted:
+            raise VerificationError(
+                f"command failed ({result.returncode}): {arguments!r}: {result.stderr.strip()}"
+            )
+        if result.returncode != 0 and result.stderr.strip():
+            raise VerificationError(f"window search failed: {result.stderr.strip()}")
+        return result.stdout
+
+
+class ProcessDriver:
+    """Launch, track, and clean up exactly the application process it started."""
+
+    backend = "native"
+    #: Return codes a requested termination may produce on this platform.
+    cleanup_codes: set[int] = {0}
+
+    def __init__(self, commands: Commands):
+        self.commands = commands
+        self.process: subprocess.Popen | None = None
+        self.log = None
+        self.window_id: str | None = None
+        self.title = ""
+        self.ocr_languages = {"eng"}
+        self.tool_paths: dict[str, Path | None] = {}
+        self.tesseract_data: Path | None = None
+        self.native_library_path: Path | None = None
+        self.tool_report: dict[str, dict] = {}
+
+    def launch(self, binary: Path, environment: dict[str, str], log_path: Path) -> None:
+        self.window_id = None
+        self.log = log_path.open("xb")
+        try:
+            self.process = subprocess.Popen(
+                [str(binary)],
+                cwd=REPO_ROOT,
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=self.log,
+                stderr=subprocess.STDOUT,
+            )
+        except OSError:
+            self.log.close()
+            self.log = None
+            raise
+        self.commands.trace.append(
+            {
+                "action": "launch",
+                "argv": [str(binary)],
+                "pid": self.process.pid,
+                "log": str(log_path),
+            }
+        )
+
+    def require_running(self) -> None:
+        if self.process is None or self.process.poll() is not None:
+            raise VerificationError("the launched application is not running")
+
+    def stop(self) -> None:
+        try:
+            if self.process is not None:
+                returncode = self.process.poll()
+                if returncode is not None:
+                    self.commands.trace.append(
+                        {
+                            "action": "unexpected_process_exit",
+                            "pid": self.process.pid,
+                            "returncode": returncode,
+                        }
+                    )
+                    self.process = None
+                    raise VerificationError(
+                        f"the application exited before runner cleanup ({returncode})"
+                    )
+                entry = {
+                    "action": "runner_process_cleanup",
+                    "pid": self.process.pid,
+                    "terminate_requested": True,
+                    "kill_requested": False,
+                }
+                self.commands.trace.append(entry)
+                self.process.terminate()
+                expected = set(self.cleanup_codes)
+                if hasattr(signal, "SIGTERM"):
+                    expected.add(-signal.SIGTERM)
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    entry["terminate_timeout_seconds"] = 5
+                    entry["kill_requested"] = True
+                    self.process.kill()
+                    self.process.wait(timeout=5)
+                returncode = self.process.returncode
+                entry["returncode"] = returncode
+                self.process = None
+                if entry["kill_requested"]:
+                    raise VerificationError(
+                        "the application exceeded the cleanup deadline and required a forced kill"
+                    )
+                if returncode not in expected:
+                    raise VerificationError(
+                        f"the application exited abnormally during runner cleanup ({returncode})"
+                    )
+        finally:
+            if self.log is not None:
+                self.log.close()
+                self.log = None
+            self.window_id = None
+
 
 #: Client platform -> adapter backend name.
 PLATFORM_BACKENDS = {
@@ -41,18 +190,12 @@ def platform_backend(platform: str | None = None) -> str:
 
 
 def create_adapter(commands: Commands) -> PlatformAdapter:
-    """Instantiate the adapter for this client (platform modules load lazily)."""
+    """Instantiate the adapter for this client platform."""
     backend = platform_backend()
     if backend == "native-linux-x11":
-        from .adapter_x11 import X11Adapter
-
         return X11Adapter(commands)
     if backend == "native-macos":
-        from .adapter_macos import MacOSAdapter
-
         return MacOSAdapter(commands)
-    from .adapter_windows import WindowsAdapter
-
     return WindowsAdapter(commands)
 
 
@@ -91,9 +234,7 @@ class NativeDriver(ProcessDriver):
         timeout: float = 10.0,
     ) -> str:
         """Run a native tool through the adapter's resolution and environment."""
-        return self.adapter.invoke(
-            name, arguments, accepted=accepted, timeout=timeout
-        )
+        return self.adapter.invoke(name, arguments, accepted=accepted, timeout=timeout)
 
     def preflight(self) -> None:
         self.tool_report = self.adapter.preflight(self._invoke)
@@ -146,9 +287,7 @@ class NativeDriver(ProcessDriver):
         match: str,
         occurrence: int,
     ) -> dict:
-        return locate_ocr_text(
-            self._invoke, path, language, value, match, occurrence
-        )
+        return locate_ocr_text(self._invoke, path, language, value, match, occurrence)
 
     def finish_observation(self) -> dict:
         return self.inspect_window(self.window_id)
@@ -158,6 +297,4 @@ class NativeX11Driver(NativeDriver):
     """Linux/X11 driver kept for explicit construction and regression tests."""
 
     def __init__(self, commands: Commands):
-        from .adapter_x11 import X11Adapter
-
         super().__init__(commands, adapter=X11Adapter(commands))

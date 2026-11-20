@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 
 from PIL import Image, ImageFilter, ImageStat
@@ -14,6 +13,7 @@ class VisualOracle:
     @staticmethod
     def calculate_relative_luminance(rgb: tuple[int, int, int]) -> float:
         """Calculate relative luminance using WCAG 2.1 sRGB formula."""
+
         def channel_lum(val: int) -> float:
             c = val / 255.0
             return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
@@ -29,9 +29,7 @@ class VisualOracle:
         return (l_max + 0.05) / (l_min + 0.05)
 
     @classmethod
-    def audit_image(
-        cls, img_path: Path, expected_theme: str | None = None
-    ) -> dict:
+    def audit_image(cls, img_path: Path, expected_theme: str | None = None) -> dict:
         """Apply the implemented visual heuristics to one captured frame.
 
         When `expected_theme` is `Light` or `Dark`, the detected brightness is compared to
@@ -52,7 +50,9 @@ class VisualOracle:
         is_rendered = avg_stddev > 5.0 and w >= 800 and h >= 600
         checks["render_integrity"] = is_rendered
         if not is_rendered:
-            findings.append(f"Low visual variance (stddev: {avg_stddev:.1f}); potential blank/frozen frame.")
+            findings.append(
+                f"Low visual variance (stddev: {avg_stddev:.1f}); potential blank/frozen frame."
+            )
 
         # 2. Window Geometry & Aspect Ratio (NSH 1280x840 baseline). Compact sizes the
         #    headless layout tests already cover (800x600) must not be rejected outright.
@@ -110,7 +110,9 @@ class VisualOracle:
         is_density_balanced = 0.5 <= edge_density <= 40.0
         checks["information_density"] = is_density_balanced
         if not is_density_balanced:
-            findings.append(f"Extreme visual edge density ({edge_density}); layout may be cluttered or vacant.")
+            findings.append(
+                f"Extreme visual edge density ({edge_density}); layout may be cluttered or vacant."
+            )
 
         passed_count = sum(1 for v in checks.values() if v is True)
         total_checks = len(checks)

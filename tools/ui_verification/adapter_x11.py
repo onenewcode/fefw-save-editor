@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 import time
+from pathlib import Path
 
 from .adapter_base import PlatformAdapter
 from .models import VerificationError
@@ -60,9 +60,7 @@ class X11Adapter(PlatformAdapter):
         window_pid = int(self.invoke("xdotool", ["getwindowpid", window_id]).strip())
         window_title = self.invoke("xdotool", ["getwindowname", window_id]).strip()
         if window_pid != pid or title.casefold() not in window_title.casefold():
-            raise VerificationError(
-                "window PID/title does not match the launched application"
-            )
+            raise VerificationError("window PID/title does not match the launched application")
         fields = {}
         for line in self.invoke(
             "xdotool", ["getwindowgeometry", "--shell", window_id]
@@ -103,13 +101,9 @@ class X11Adapter(PlatformAdapter):
                         "window discovery was ambiguous; refusing to choose a window"
                     )
                 window_id = candidates[0]
-                return window_id, self.inspect_window(
-                    window_id, pid, title, require_running
-                )
+                return window_id, self.inspect_window(window_id, pid, title, require_running)
             if time.monotonic() >= deadline:
-                raise VerificationError(
-                    "no visible window matched the launched PID and title"
-                )
+                raise VerificationError("no visible window matched the launched PID and title")
             time.sleep(0.1)
 
     def inspect_window(self, window_id, pid, title, require_running):

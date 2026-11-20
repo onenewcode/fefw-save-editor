@@ -5,6 +5,8 @@ from __future__ import annotations
 import csv
 import io
 
+from PIL import Image, ImageOps
+
 from .models import VerificationError
 from .text_analysis import group_ocr_visual_lines, normalize_text
 
@@ -24,9 +26,7 @@ def parse_ocr_words(output: str) -> list[dict]:
             height = int(row["height"])
             confidence = float(row["conf"])
         except (KeyError, TypeError, ValueError) as error:
-            raise VerificationError(
-                "Tesseract returned malformed TSV geometry"
-            ) from error
+            raise VerificationError("Tesseract returned malformed TSV geometry") from error
         if width <= 0 or height <= 0:
             continue
         words.append(
@@ -64,9 +64,7 @@ def _matching_words(
         return next(
             (
                 [word]
-                for word, normalized in zip(
-                    visual_line, normalized_words, strict=True
-                )
+                for word, normalized in zip(visual_line, normalized_words, strict=True)
                 if query in normalized
             ),
             [],
@@ -82,11 +80,7 @@ def _match_quality(
     target_words: list[dict],
 ) -> int:
     """Rank a matched line: exact word sequence (0), prefix (1), substring (2)."""
-    start = next(
-        index
-        for index, word in enumerate(visual_line)
-        if word is target_words[0]
-    )
+    start = next(index for index, word in enumerate(visual_line) if word is target_words[0])
     end = start + len(target_words)
     candidate = " ".join(normalized_words[start:end])
     if candidate == query:
@@ -106,9 +100,7 @@ def locate_text_matches(
     query = normalize_text(value)
     matches = []
     for visual_line in group_ocr_visual_lines(parse_ocr_words(output)):
-        normalized_words = [
-            normalize_text(word["text"]) for word in visual_line
-        ]
+        normalized_words = [normalize_text(word["text"]) for word in visual_line]
         target_words = _matching_words(
             visual_line,
             normalized_words,
@@ -120,17 +112,11 @@ def locate_text_matches(
         # Prefer the most specific line: an exact target word sequence beats a prefix, which
         # beats a substring, and a short line beats a long toolbar row that merely mentions the
         # same word ("Refresh Files" before the "Files" tab).
-        quality = _match_quality(
-            visual_line, normalized_words, query, match, target_words
-        )
+        quality = _match_quality(visual_line, normalized_words, query, match, target_words)
         line_left = min(word["left"] for word in visual_line)
         line_top = min(word["top"] for word in visual_line)
-        line_right = max(
-            word["left"] + word["width"] for word in visual_line
-        )
-        line_bottom = max(
-            word["top"] + word["height"] for word in visual_line
-        )
+        line_right = max(word["left"] + word["width"] for word in visual_line)
+        line_bottom = max(word["top"] + word["height"] for word in visual_line)
         left = min(word["left"] for word in target_words)
         top = min(word["top"] for word in target_words)
         right = max(word["left"] + word["width"] for word in target_words)
@@ -172,6 +158,7 @@ def locate_text_matches(
         "chosen": matches[occurrence],
     }
 
+
 # Complementary layouts: sparse text (11) and page-like blocks (3).
 OCR_PAGE_SEGMENTATION_MODES = ("11", "3")
 
@@ -183,7 +170,6 @@ def prepare_image(path: Path) -> Path:
     capture; autocontrasted grayscale reads them without changing the geometry the TSV
     coordinates refer to.
     """
-    from PIL import Image, ImageOps
 
     target = path.with_name(path.stem + ".ocr.png")
     try:
@@ -219,7 +205,6 @@ def locate_text(
     occurrence: int,
 ) -> dict:
     """Locate an OCR target in one native screenshot."""
-    from .native_ocr import locate_text_matches
 
     prepared = prepare_image(path)
     try:

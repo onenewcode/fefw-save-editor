@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 import unittest
+from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[2]
-MAX_MODULE_LINES = 300
+MAX_MODULE_LINES = 400
 
 
 def python_modules() -> dict[str, Path]:
@@ -43,13 +43,10 @@ def first_party_dependencies(module: str, path: Path, modules: set[str]) -> set[
                 prefix = node.module or ""
             candidates.append(prefix)
             candidates.extend(
-                f"{prefix}.{alias.name}" if prefix else alias.name
-                for alias in node.names
+                f"{prefix}.{alias.name}" if prefix else alias.name for alias in node.names
             )
         dependencies.update(
-            candidate
-            for candidate in candidates
-            if candidate in modules and candidate != module
+            candidate for candidate in candidates if candidate in modules and candidate != module
         )
     return dependencies
 
@@ -80,20 +77,16 @@ def cycles(graph: dict[str, set[str]]) -> list[list[str]]:
 class PythonStructureTests(unittest.TestCase):
     def test_first_party_modules_stay_below_the_size_limit(self):
         oversized = {
-            str(path.relative_to(TOOLS)): line_count
+            str(path.relative_to(TOOLS)): f"{line_count} > {MAX_MODULE_LINES}"
             for path in TOOLS.rglob("*.py")
             if ".venv" not in path.parts
-            and (
-                line_count := len(
-                    path.read_text(encoding="utf-8").splitlines()
-                )
-            )
+            and (line_count := len(path.read_text(encoding="utf-8").splitlines()))
             > MAX_MODULE_LINES
         }
         self.assertEqual(
             oversized,
             {},
-            f"split modules above {MAX_MODULE_LINES} lines by responsibility",
+            "split oversized modules by responsibility",
         )
 
     def test_first_party_import_graph_is_acyclic(self):

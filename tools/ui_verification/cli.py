@@ -3,21 +3,19 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import sys
+from pathlib import Path
 from typing import Callable
 
 from .models import (
-    Options,
     SUPPORTED_LANGUAGES,
     SUPPORTED_THEMES,
+    Options,
     VerificationError,
 )
 
 
-def run_cli(
-    argv: list[str] | None, run_verification: Callable[[Options], dict]
-) -> int:
+def run_cli(argv: list[str] | None, run_verification: Callable[[Options], dict]) -> int:
     """Run the native verifier and convert checked failures to exit code 1."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -101,4 +99,3 @@ def run_cli(
     except (VerificationError, OSError) as error:
         print(f"[FAILED] {error}", file=sys.stderr)
         return 1
-
