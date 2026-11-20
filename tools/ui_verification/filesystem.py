@@ -154,10 +154,6 @@ def filesystem_rule_baseline(
     root = roots[rule.root]
     if rule.kind == "sqlite_row_delta_min":
         return sqlite_row_counts(rule, root)
-    if rule.kind in {"history_versions_min", "history_version_delta_min"}:
-        from .history_checks import history_baseline
-
-        return history_baseline(rule, roots=roots, cli_bin=roots.get("cli_bin"))
     if rule.kind in {"changed_files_min_count", "unchanged_files_min_count"}:
         return workspace_file_snapshot(root)
     return None
@@ -169,7 +165,6 @@ def observe_filesystem_rule(
     roots: dict[str, Path],
     fixture_manifest: dict,
     baseline: dict | None = None,
-    cli_bin=None,
 ) -> dict:
     root = roots[rule.root]
     if rule.kind in {"changed_files_min_count", "unchanged_files_min_count"}:
@@ -270,14 +265,6 @@ def observe_filesystem_rule(
                 passed = passed and observed >= (rule.min_count or 0)
             observation["databases"] = databases
             observation["required_minimum"] = rule.min_count
-        elif rule.kind in {"history_versions_min", "history_version_delta_min"}:
-            from .history_checks import observe_history_rule
-
-            observation = observe_history_rule(
-                rule,
-                roots={**roots, "cli_bin": cli_bin},
-                baseline=baseline,
-            )
         else:  # pragma: no cover - parser and this branch share one closed set.
             raise AssertionError(f"unhandled filesystem rule: {rule.kind}")
     observation["passed"] = observation.get("passed", passed)

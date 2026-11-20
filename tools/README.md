@@ -112,15 +112,16 @@ terminates only its own child. Testing window close or LeaveIntent requires a se
 | `--native-library-path` | None | Directory prepended to `LD_LIBRARY_PATH` for the **native helper tools** (OCR and window probes), not for the application under test |
 
 Default app and output paths are relative to the repository root. Explicit relative paths are
-interpreted from the calling directory. The built-in plan always uses `en-US`, `Dark`, and `eng`
-even when the corresponding CLI options are passed. A custom scenario can set its own `language`,
-`theme`, and `ocr_language`. If its locale differs from `--language`, the default OCR expression
-comes from the scenario locale (`eng`, `jpn+eng`, or `chi_sim+eng`).
+interpreted from the calling directory. The built-in plan uses the requested `--language`, `--theme`,
+and `--ocr-language`. A custom scenario can override them; when its locale differs from `--language`,
+the default OCR expression follows that locale (`eng`, `jpn+eng`, or `chi_sim+eng`).
 
 A custom plan requires a nonempty `scenarios` array and a nonempty `required_functions` mapping
 from identifiers to descriptions. The union of scene `covers` IDs must match the mapping keys.
-To verify a scene, supply nonempty `expect_text` markers. A plan can also declare `forbidden_functions`
-with localized labels and refer to them using scene `forbids` IDs.
+Navigation and visual checks verify the observed scene; a `covers` entry is reported as passed only
+when its scenario also passes a filesystem assertion. To verify a scene, supply nonempty
+`expect_text` markers. A plan can also declare `forbidden_functions` with localized labels and
+refer to them using scene `forbids` IDs.
 
 ### Results
 
@@ -143,8 +144,9 @@ matrix.
 ### Tool regressions
 
 ```bash
-tools/.venv/bin/python -m unittest discover -s tools/tests -p 'test_verify_ui.py'
+uv run --project tools --locked python -m unittest discover -s tools/tests -p 'test_*.py'
 ```
 
-The tests use temporary synthetic files, explicit test-double drivers, and synthetic images.
-They never launch `fefw-ui` and are not native UI coverage.
+These headless tests use temporary files, synthetic images, and test doubles. They never launch
+`fefw-ui` and do not need a display server. CI runs them in a dedicated Linux job with `DISPLAY`
+unset.

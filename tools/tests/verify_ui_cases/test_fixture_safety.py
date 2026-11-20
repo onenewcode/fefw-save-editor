@@ -4,7 +4,7 @@ from .common import *  # noqa: F403
 
 
 @unittest.skipUnless(  # noqa: F405
-    verify.HAS_SAFE_DIR_FD,  # noqa: F405
+    HAS_SAFE_DIR_FD,  # noqa: F405
     "requires descriptor-relative nofollow support",
 )
 class FixtureSafetyTests(TemporaryTree):  # noqa: F405

@@ -117,10 +117,10 @@ def covered_plan(rows):
     required_functions = {}
     for source in rows:
         row = dict(source)
-        function_id = f"test.{row['id']}"
-        row.setdefault("covers", [function_id])
+        row.setdefault("covers", [f"test.{row['id']}"])
         scenarios.append(row)
-        required_functions[function_id] = f"Exercise scenario {row['id']}."
+        for function_id in row["covers"]:
+            required_functions[function_id] = f"Exercise scenario {row['id']}."
     return {
         "required_functions": required_functions,
         "scenarios": scenarios,

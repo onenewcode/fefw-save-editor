@@ -1,28 +1,18 @@
-"""Automated UI Rationality and Visual Quality Oracle for FEFW Save Editor.
+"""Heuristics for blank frames, window geometry, pixel contrast, and edge density."""
 
-Evaluates captured desktop application snapshots against NSH Design Guides & WCAG 2.1:
-  1. Render Integrity & Blank Frame Detection (Variance & Information Entropy)
-  2. Window Geometry & Aspect Ratio Compliance (NSH standard desktop sizing)
-  3. Luminance Contrast & WCAG 2.1 Legibility (Contrast ratio >= 4.5:1)
-  4. Theme Coherence & Palette Hierarchy (Dark/Light appearance transitions)
-  5. Layout Balance & Spatial Information Density (Edge distribution analysis)
-"""
+from __future__ import annotations
 
-import glob
-import hashlib
 import math
 from pathlib import Path
-from typing import Dict, Any, List
+
 from PIL import Image, ImageFilter, ImageStat
 
 
 class VisualOracle:
     """Automated visual oracle evaluating UI rationality and design quality."""
 
-    def __init__(self, snapshots_dir: Path):
-        self.snapshots_dir = snapshots_dir
-
-    def calculate_relative_luminance(self, rgb: tuple[int, int, int]) -> float:
+    @staticmethod
+    def calculate_relative_luminance(rgb: tuple[int, int, int]) -> float:
         """Calculate relative luminance using WCAG 2.1 sRGB formula."""
         def channel_lum(val: int) -> float:
             c = val / 255.0
@@ -31,16 +21,18 @@ class VisualOracle:
         r, g, b = channel_lum(rgb[0]), channel_lum(rgb[1]), channel_lum(rgb[2])
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
-    def calculate_contrast_ratio(self, lum1: float, lum2: float) -> float:
+    @staticmethod
+    def calculate_contrast_ratio(lum1: float, lum2: float) -> float:
         """Calculate WCAG contrast ratio between two relative luminances."""
         l_max = max(lum1, lum2)
         l_min = min(lum1, lum2)
         return (l_max + 0.05) / (l_min + 0.05)
 
+    @classmethod
     def audit_image(
-        self, img_path: Path, expected_theme: str | None = None
-    ) -> Dict[str, Any]:
-        """Perform comprehensive rationality and visual quality checks on a single frame.
+        cls, img_path: Path, expected_theme: str | None = None
+    ) -> dict:
+        """Apply the implemented visual heuristics to one captured frame.
 
         When `expected_theme` is `Light` or `Dark`, the detected brightness is compared to
         the requested theme and recorded (checks, diagnostics and, on a clear mismatch, a
@@ -48,14 +40,13 @@ class VisualOracle:
         """
         img = Image.open(img_path).convert("RGB")
         w, h = img.size
-        md5_hash = hashlib.md5(img.tobytes()).hexdigest()
         stat = ImageStat.Stat(img)
         mean_rgb = [round(x, 1) for x in stat.mean]
         stddev = [round(x, 1) for x in stat.stddev]
         avg_stddev = sum(stddev) / len(stddev)
 
-        findings: List[str] = []
-        checks: Dict[str, bool] = {}
+        findings: list[str] = []
+        checks: dict[str, bool] = {}
 
         # 1. Render Integrity & Blank Screen Detection
         is_rendered = avg_stddev > 5.0 and w >= 800 and h >= 600
@@ -79,13 +70,13 @@ class VisualOracle:
         #    token-level AAA contrast is asserted by the Rust theme tests.
         thumb = img.resize((64, 64), Image.Resampling.BOX)
         luminance_histogram = [
-            self.calculate_relative_luminance(thumb.getpixel((x, y)))
+            cls.calculate_relative_luminance(thumb.getpixel((x, y)))
             for y in range(thumb.height)
             for x in range(thumb.width)
         ]
         lo = min(luminance_histogram)
         hi = max(luminance_histogram)
-        contrast = round(self.calculate_contrast_ratio(lo, hi), 2)
+        contrast = round(cls.calculate_contrast_ratio(lo, hi), 2)
         # A uniformly flat frame says nothing about contrast; report it as not observed.
         observed_contrast = avg_stddev > 5.0
         checks["wcag_contrast"] = observed_contrast and contrast >= 3.0
@@ -127,7 +118,6 @@ class VisualOracle:
 
         return {
             "image": img_path.name,
-            "md5": md5_hash,
             "dimensions": f"{w}x{h}",
             "theme": theme_detected,
             "mean_rgb": mean_rgb,
@@ -151,43 +141,4 @@ class VisualOracle:
                 ),
             },
             "rational": len(findings) == 0,
-        }
-
-    def audit_all_snapshots(self) -> Dict[str, Any]:
-        """Audit all audit milestone snapshots found in snapshots directory."""
-        snapshot_files = sorted(self.snapshots_dir.glob("audit_*.png"))
-        if not snapshot_files:
-            return {
-                "status": "NO_SNAPSHOTS_FOUND",
-                "message": f"No audit_*.png snapshots found in {self.snapshots_dir}",
-            }
-
-        reports = []
-        md5_map: Dict[str, List[str]] = {}
-        for p in snapshot_files:
-            rep = self.audit_image(p)
-            reports.append(rep)
-            md5_map.setdefault(rep["md5"], []).append(p.name)
-
-        # Flag duplicate identical frames across distinct test phases
-        for md5_val, file_names in md5_map.items():
-            if len(file_names) > 2:  # More than 2 identical frames across 10 distinct phases indicates un-rendered view
-                for rep in reports:
-                    if rep["md5"] == md5_val:
-                        rep["checks"]["distinct_view_rendered"] = False
-                        rep["rational"] = False
-                        rep["findings"].append(
-                            f"Duplicate identical frame detected across {len(file_names)} phases ({', '.join(file_names[:3])}...). UI did not transition to new view."
-                        )
-
-        all_rational = all(r["rational"] for r in reports)
-        avg_score = round(sum(r["score"] for r in reports) / len(reports), 1)
-
-        return {
-            "status": "RATIONAL" if all_rational else "WARNINGS_DETECTED",
-            "total_frames_audited": len(reports),
-            "rational_frames": sum(1 for r in reports if r["rational"]),
-            "average_rationality_score": avg_score,
-            "compliance_standards": ["NSH Design Guides", "WCAG 2.1 Contrast (4.5:1)", "Impeccable UI Layout"],
-            "frames": reports,
         }

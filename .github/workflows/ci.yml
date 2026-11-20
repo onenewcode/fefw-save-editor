@@ -59,7 +59,9 @@ jobs:
           enable-cache: true
           cache-dependency-glob: tools/uv.lock
       - name: Test verification tools
-        run: uv run --project tools --frozen python -m unittest discover -s tools/tests -p 'test_verify_ui.py'
+        run: |
+          unset DISPLAY
+          uv run --project tools --frozen python -m unittest discover -s tools/tests -p 'test_*.py'
 
   build:
     name: ${{ matrix.os }}

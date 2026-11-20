@@ -1,8 +1,9 @@
 """Workspace byte, history database, and scoped filesystem regressions."""
 
+import sqlite3
+
 from .common import *  # noqa: F403
 from .orchestration_base import OrchestrationBase
-from .test_harnesses import TestDriver, TestOracle, covered_plan
 
 
 class OrchestrationFilesystemTests(OrchestrationBase):
@@ -14,7 +15,7 @@ class OrchestrationFilesystemTests(OrchestrationBase):
             (workspace / "Auto").write_bytes(b"changed by native test double")
             database = app_dir / "history/demo/catalog.sqlite3"
             database.parent.mkdir(parents=True)
-            connection = verify.sqlite3.connect(database)
+            connection = sqlite3.connect(database)
             try:
                 connection.execute(
                     "CREATE TABLE version_records (version_id TEXT PRIMARY KEY)"
@@ -76,7 +77,7 @@ class OrchestrationFilesystemTests(OrchestrationBase):
         def mutate(action):
             database = Path(app_dir) / "history/delta/catalog.sqlite3"
             database.parent.mkdir(parents=True)
-            connection = verify.sqlite3.connect(database)
+            connection = sqlite3.connect(database)
             try:
                 connection.execute(
                     "CREATE TABLE version_records (version_id TEXT PRIMARY KEY)"
@@ -223,60 +224,3 @@ class OrchestrationScenarioBaselineTests(OrchestrationBase):
         self.assertNotEqual(
             report["exit_code"], 0, "the unmet delta must fail the run"
         )
-
-
-class TestCoverageAttribution(TemporaryTree):
-    """A declared function only counts when its scenario actually asserted something."""
-
-    @staticmethod
-    def apply(coverage, statuses, assertions):
-        # The helper is private; import it from its defining module instead of the facade.
-        from ui_verification.runner_reporting import _apply_coverage_status
-
-        _apply_coverage_status(coverage, statuses, assertions)
-
-    def coverage(self):
-        return {
-            "required_count": 2,
-            "functions": [
-                {"id": "unit.edit", "scenarios": ["scene"], "status": "not_verified"},
-                {"id": "history.restore", "scenarios": ["nav"], "status": "not_verified"},
-            ],
-        }
-
-    def test_navigation_only_scenario_does_not_claim_coverage(self):
-        coverage = self.coverage()
-        self.apply(
-            coverage,
-            {"scene": "passed", "nav": "passed"},
-            {
-                "scene": [
-                    {"kind": "expect_text", "passed": True},
-                    {"kind": "filesystem", "passed": True},
-                ],
-                "nav": [{"kind": "expect_text", "passed": True}],
-            },
-        )
-        statuses = {row["id"]: row["status"] for row in coverage["functions"]}
-        self.assertEqual(statuses["unit.edit"], "passed")
-        self.assertEqual(statuses["history.restore"], "not_verified")
-        self.assertEqual(coverage["passed_count"], 1)
-        self.assertFalse(coverage["complete"])
-
-    def test_scenario_without_assertions_does_not_claim_coverage(self):
-        coverage = self.coverage()
-        self.apply(
-            coverage, {"scene": "passed", "nav": "passed"}, {"scene": [], "nav": []}
-        )
-        self.assertEqual(coverage["passed_count"], 0)
-
-    def test_failed_owner_still_fails_the_function(self):
-        coverage = self.coverage()
-        self.apply(
-            coverage,
-            {"scene": "failed", "nav": "failed"},
-            {"scene": [{"kind": "expect_text", "passed": True}], "nav": []},
-        )
-        statuses = {row["id"]: row["status"] for row in coverage["functions"]}
-        self.assertEqual(statuses["unit.edit"], "failed")
-        self.assertEqual(statuses["history.restore"], "failed")

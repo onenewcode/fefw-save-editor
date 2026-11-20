@@ -1,6 +1,7 @@
 """Interrupted runs must report a status that matches how the process exits."""
 
 from .common import *  # noqa: F403
+from .orchestration_base import OrchestrationBase
 
 
 def _report(*statuses: str) -> dict:
@@ -15,7 +16,7 @@ def _report(*statuses: str) -> dict:
     }
 
 
-class OrchestrationInterruptTests(TemporaryTree):  # noqa: F405
+class OrchestrationInterruptTests(OrchestrationBase):
     def report(self):
         from ui_verification.runner_reporting import finalize_report
 
@@ -53,6 +54,17 @@ class OrchestrationInterruptTests(TemporaryTree):  # noqa: F405
         self.assertEqual(report["scenarios"][0]["status"], "passed")
         self.assertEqual(report["scenarios"][1]["reason"], "window vanished")
         self.assertNotIn("interrupted_environment", report)
+
+    def test_interrupt_during_fixture_preparation_is_reported(self):
+        with mock.patch(
+            "ui_verification.runner.copy_fixture", side_effect=KeyboardInterrupt
+        ):
+            report = self.run_report()
+
+        self.assertEqual(report["exit_code"], 2)
+        self.assertEqual(report["status"], "not_verified")
+        self.assertTrue(report["interrupted"])
+        self.assertIn("native verification was interrupted", report["errors"])
 
     def test_tool_directory_is_removed_after_the_run(self):
         from ui_verification.adapter_base import PlatformAdapter

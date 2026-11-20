@@ -5,6 +5,8 @@ from .common import *  # noqa: F403
 
 class ConfigurationFilesystemAndOcrTests(TemporaryTree):
     def test_filesystem_rule_parser_rejects_unsafe_or_incomplete_checks(self):
+        from ui_verification.scenario_validation import _parse_filesystem_rule
+
         invalid = [
             {
                 "name": "escape",
@@ -36,7 +38,7 @@ class ConfigurationFilesystemAndOcrTests(TemporaryTree):
         for check in invalid:
             with self.subTest(check=check):
                 with self.assertRaises(verify.VerificationError):
-                    verify._parse_filesystem_rule(check, "scenario")
+                    _parse_filesystem_rule(check, "scenario")
 
     def test_workspace_snapshot_ignores_broken_links(self):
         workspace = self.root / "workspace"
@@ -70,7 +72,7 @@ class ConfigurationFilesystemAndOcrTests(TemporaryTree):
             )
         )
         commands = mock.Mock(spec=verify.Commands)
-        driver = verify.NativeX11Driver(commands)
+        driver = NativeX11Driver(commands)
         with mock.patch.object(driver, "_invoke", return_value=tsv):
             located = driver.locate_text(
                 self.root / "synthetic.png",
@@ -97,7 +99,7 @@ class ConfigurationFilesystemAndOcrTests(TemporaryTree):
                     f"50\t18\t95\t{word}"
                 )
         commands = mock.Mock(spec=verify.Commands)
-        driver = verify.NativeX11Driver(commands)
+        driver = NativeX11Driver(commands)
         with mock.patch.object(driver, "_invoke", return_value="\n".join(rows)):
             exact = driver.locate_text(
                 self.root / "synthetic.png", "eng", "Max All", "exact", 0
@@ -118,7 +120,7 @@ class ConfigurationFilesystemAndOcrTests(TemporaryTree):
             )
         )
         commands = mock.Mock(spec=verify.Commands)
-        driver = verify.NativeX11Driver(commands)
+        driver = NativeX11Driver(commands)
         with mock.patch.object(driver, "_invoke", return_value=tsv):
             located = driver.locate_text(
                 self.root / "synthetic.png",
@@ -154,7 +156,7 @@ class ConfigurationFilesystemAndOcrTests(TemporaryTree):
             path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             path.chmod(0o755)
             executables[name] = path
-        driver = verify.NativeX11Driver(verify.Commands())
+        driver = NativeX11Driver(verify.Commands())
         driver.configure_tools(
             verify.Options(
                 fixture_dir=self.source,

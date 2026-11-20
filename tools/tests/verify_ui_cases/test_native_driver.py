@@ -7,13 +7,13 @@ from .test_harnesses import TestOracle, covered_plan
 
 class NativeDriverTests(unittest.TestCase):  # noqa: F405
     def test_unsupported_platform_and_missing_tools_are_not_verified(self):
-        driver = verify.NativeX11Driver(verify.Commands())  # noqa: F405
+        driver = NativeX11Driver(verify.Commands())  # noqa: F405
         with mock.patch.object(sys, "platform", "win32"):  # noqa: F405
             with self.assertRaises(verify.NotVerified):  # noqa: F405
                 driver.preflight()
         with mock.patch.object(sys, "platform", "linux"), mock.patch.dict(  # noqa: F405
             os.environ, {"DISPLAY": ":123"}  # noqa: F405
-        ), mock.patch.object(verify.shutil, "which", return_value=None):  # noqa: F405
+        ), mock.patch.object(shutil, "which", return_value=None):  # noqa: F405
             with self.assertRaisesRegex(
                 verify.NotVerified, "xdotool, import, tesseract"  # noqa: F405
             ):
@@ -22,7 +22,7 @@ class NativeDriverTests(unittest.TestCase):  # noqa: F405
     def test_activation_of_another_window_prevents_input(self):
         commands = mock.Mock(spec=verify.Commands)  # noqa: F405
         commands.run.side_effect = ["", "999"]
-        driver = verify.NativeX11Driver(commands)  # noqa: F405
+        driver = NativeX11Driver(commands)  # noqa: F405
         driver.window_id = "100"
         window = {"width": 1280, "height": 840}
         with mock.patch.object(driver, "inspect_window", return_value=window):  # noqa: F405
@@ -37,7 +37,7 @@ class NativeDriverTests(unittest.TestCase):  # noqa: F405
             path = Path(directory) / "stale.png"  # noqa: F405
             path.write_bytes(b"stale")
             commands = mock.Mock(spec=verify.Commands)  # noqa: F405
-            driver = verify.NativeX11Driver(commands)  # noqa: F405
+            driver = NativeX11Driver(commands)  # noqa: F405
             with mock.patch.object(driver, "inspect_window", return_value={}):  # noqa: F405
                 with self.assertRaisesRegex(
                     verify.VerificationError,  # noqa: F405
@@ -49,7 +49,7 @@ class NativeDriverTests(unittest.TestCase):  # noqa: F405
 
     def test_ocr_combines_layouts_and_falls_back_for_text_targets(self):
         commands = mock.Mock(spec=verify.Commands)  # noqa: F405
-        driver = verify.NativeX11Driver(commands)  # noqa: F405
+        driver = NativeX11Driver(commands)  # noqa: F405
         path = Path("capture.png")  # noqa: F405
         driver._invoke = mock.Mock(  # noqa: SLF001
             side_effect=["sparse\n", "Open Folder\n", "sparse tsv", "page tsv"]
@@ -76,7 +76,7 @@ class NativeDriverTests(unittest.TestCase):  # noqa: F405
 
 
 @unittest.skipUnless(  # noqa: F405
-    verify.HAS_SAFE_DIR_FD,  # noqa: F405
+    HAS_SAFE_DIR_FD,  # noqa: F405
     "requires descriptor-relative nofollow support",
 )
 class NativeWindowFailureTests(TemporaryTree):  # noqa: F405
@@ -153,7 +153,7 @@ class NativeWindowFailureTests(TemporaryTree):  # noqa: F405
                     report = verify.run_verification(  # noqa: F405
                         options,
                         driver_factory=driver_factory,
-                        oracle_factory=lambda directory: TestOracle(),  # noqa: F405
+                        oracle_factory=lambda: TestOracle(),  # noqa: F405
                     )
                 self.assertEqual((report["status"], report["exit_code"]), ("failed", 1))
                 self.assertEqual(

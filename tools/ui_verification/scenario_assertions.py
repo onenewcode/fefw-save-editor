@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .filesystem import observe_filesystem_rule
+from .history_checks import observe_history_rule
 from .models import (
     ForbiddenFunction,
     NotVerified,
@@ -210,13 +211,24 @@ def evaluate_filesystem_rules(
     """Record each scenario persistence rule against the isolated workspace."""
     result["filesystem_observations"] = []
     for rule in scenario.filesystem_rules:
-        observation = observe_filesystem_rule(
-            rule,
-            roots=workspace_roots,
-            fixture_manifest=fixture_manifest,
-            baseline=baselines.get(rule.name),
-            cli_bin=cli_bin,
-        )
+        if rule.kind in {"history_versions_min", "history_version_delta_min"}:
+            if cli_bin is None:
+                raise VerificationError(
+                    "history assertions require the production CLI binary"
+                )
+            observation = observe_history_rule(
+                rule,
+                roots=workspace_roots,
+                cli_bin=cli_bin,
+                baseline=baselines.get(rule.name),
+            )
+        else:
+            observation = observe_filesystem_rule(
+                rule,
+                roots=workspace_roots,
+                fixture_manifest=fixture_manifest,
+                baseline=baselines.get(rule.name),
+            )
         result["filesystem_observations"].append(
             {"name": rule.name, **observation}
         )

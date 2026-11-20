@@ -19,7 +19,7 @@ class OwnedProcess:
         return self.returncode
 
 
-class NativeHarness(verify.NativeX11Driver):  # noqa: F405
+class NativeHarness(NativeX11Driver):
     """Exercise real native command validation with a process double only."""
 
     backend = "native-validation-test-double"

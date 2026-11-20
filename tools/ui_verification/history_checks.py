@@ -11,10 +11,13 @@ import json
 import subprocess
 from pathlib import Path
 
+from .filesystem import _safe_glob
 from .models import VerificationError
 
 
-def read_history_versions(cli_bin: Path, history_dir: Path, workspace_id: int) -> list[dict]:
+def read_history_versions(
+    cli_bin: Path, history_dir: Path, workspace_id: int
+) -> list[dict]:
     """Return version records from the real repository, or fail loudly."""
     if not cli_bin.is_file():
         raise VerificationError(
@@ -55,7 +58,9 @@ def read_history_versions(cli_bin: Path, history_dir: Path, workspace_id: int) -
     return versions
 
 
-def history_baseline(rule, *, roots: dict[str, Path], cli_bin: Path) -> dict[str, int]:
+def history_baseline(
+    rule, *, roots: dict[str, Path], cli_bin: Path
+) -> dict[str, int] | None:
     """Count committed versions immediately before a scenario runs."""
     if rule.kind != "history_version_delta_min":
         return None
@@ -67,7 +72,9 @@ def history_baseline(rule, *, roots: dict[str, Path], cli_bin: Path) -> dict[str
     }
 
 
-def observe_history_rule(rule, *, roots: dict[str, Path], cli_bin: Path, baseline=None) -> dict:
+def observe_history_rule(
+    rule, *, roots: dict[str, Path], cli_bin: Path, baseline=None
+) -> dict:
     """Observe a redb history rule using the production repository reader."""
     databases = []
     for path in _history_files(rule, roots):
@@ -104,48 +111,8 @@ def observe_history_rule(rule, *, roots: dict[str, Path], cli_bin: Path, baselin
 
 
 def _history_files(rule, roots: dict[str, Path]) -> list[Path]:
-    # Local copy of the path walker: importing filesystem here would create a cycle.
-    import fnmatch
-    import os
-    from pathlib import PurePosixPath
-
-    def matches(relative: Path, pattern: str) -> bool:
-        path_parts = relative.as_posix().split("/")
-        pattern_parts = PurePosixPath(pattern).parts
-
-        def rec(path_index: int, pattern_index: int) -> bool:
-            if pattern_index == len(pattern_parts):
-                return path_index == len(path_parts)
-            current = pattern_parts[pattern_index]
-            if current == "**":
-                return rec(path_index, pattern_index + 1) or (
-                    path_index < len(path_parts) and rec(path_index + 1, pattern_index)
-                )
-            return (
-                path_index < len(path_parts)
-                and fnmatch.fnmatchcase(path_parts[path_index], current)
-                and rec(path_index + 1, pattern_index + 1)
-            )
-
-        return rec(0, 0)
-
     root = roots[rule.root]
-    files: list[Path] = []
-
-    def walk(directory: Path, relative: Path) -> None:
-        for entry in sorted(os.scandir(directory), key=lambda item: item.name):
-            child = relative / entry.name
-            if entry.is_dir(follow_symlinks=False):
-                walk(Path(entry.path), child)
-            elif entry.is_file(follow_symlinks=False) and matches(child, rule.path):
-                files.append(Path(entry.path))
-            else:
-                raise VerificationError(
-                    f"history assertion encountered an unexpected entry: {child}"
-                )
-
-    walk(root, Path())
-    files.sort()
+    files = _safe_glob(root, rule.path)
     for path in files:
         if path.name != "history.redb" or not path.parent.name.isdigit():
             raise VerificationError(

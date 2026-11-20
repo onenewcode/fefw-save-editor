@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,7 +18,9 @@ from PIL import Image, ImageDraw
 
 TOOLS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TOOLS))
-import verify_ui as verify  # noqa: E402
+import ui_verification as verify  # noqa: E402
+from ui_verification.driver import NativeX11Driver  # noqa: E402
+from ui_verification.models import HAS_SAFE_DIR_FD  # noqa: E402
 
 
 class TemporaryTree(unittest.TestCase):

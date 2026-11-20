@@ -6,7 +6,7 @@ from .test_harnesses import covered_plan
 
 
 @unittest.skipUnless(  # noqa: F405
-    verify.HAS_SAFE_DIR_FD,  # noqa: F405
+    HAS_SAFE_DIR_FD,  # noqa: F405
     "requires descriptor-relative nofollow support",
 )
 class NativeProcessExitTests(TemporaryTree):  # noqa: F405

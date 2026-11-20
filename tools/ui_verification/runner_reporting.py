@@ -48,7 +48,7 @@ def new_report(
             "Domain edits, persistence and recovery outcomes beyond explicit scene assertions.",
             "Native IME, keyboard-only completion, screen readers and main-window LeaveIntent.",
             "AAA contrast, minimum-size and large-text layouts, light/dark and reduced-motion matrices.",
-            "Windows/macOS native workflows and the complete 148-case design acceptance matrix.",
+            "Native workflows outside the selected scenarios and assertions.",
         ],
     }
 
@@ -225,18 +225,13 @@ def finalize_report(report: dict) -> None:
 
 
 
-# Assertion kinds that only restate expected navigation text. They confirm the view was
-# reached but do not by themselves prove an edit/save/restore outcome.
-NAVIGATION_ONLY_ASSERTION_KINDS = {"expect_text", "forbid_text"}
-
-
-def _proves_task(assertions: list[dict] | None) -> bool:
-    """True when the scenario recorded at least one passing, non-navigation assertion."""
+def _proves_task(assertions: list[dict] | None, kind: str) -> bool:
+    """True only when a passing assertion matches the coverage evidence kind."""
     if not assertions:
         return False
     return any(
         assertion.get("passed") is True
-        and assertion.get("kind") not in NAVIGATION_ONLY_ASSERTION_KINDS
+        and assertion.get("kind") == kind
         for assertion in assertions
     )
 
@@ -255,10 +250,17 @@ def _apply_coverage_status(
     passes only when every owning scenario passed *and* recorded at least one passing
     assertion; otherwise it stays unverified, or fails when an owner failed.
     """
+    # Absence checks prove removal; positive coverage needs an observed persisted effect.
+    evidence_kind = (
+        "forbid_function_label" if absent_means_unverified else "filesystem_check"
+    )
     for function in coverage["functions"]:
         statuses = [scenario_status[name] for name in function["scenarios"]]
         asserted = [
-            _proves_task(scenario_assertions.get(name) if scenario_assertions else None)
+            _proves_task(
+                scenario_assertions.get(name) if scenario_assertions else None,
+                evidence_kind,
+            )
             for name in function["scenarios"]
         ]
         if "failed" in statuses:

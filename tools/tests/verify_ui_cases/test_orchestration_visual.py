@@ -2,7 +2,6 @@
 
 from .common import *  # noqa: F403
 from .orchestration_base import OrchestrationBase
-from .test_harnesses import TestDriver, TestOracle, covered_plan
 
 
 class OrchestrationVisualTests(OrchestrationBase):
@@ -31,7 +30,7 @@ class OrchestrationVisualTests(OrchestrationBase):
                 )
 
     def test_real_visual_oracle_rejects_blank_synthetic_frame(self):
-        self.oracle = verify.load_oracle(self.root)
+        self.oracle = verify.load_oracle()
         report = self.run_report()
         self.assertEqual(report["exit_code"], 1)
         self.assertFalse(
@@ -237,7 +236,7 @@ class OrchestrationVisualTests(OrchestrationBase):
         )
 
     def test_uniform_frame_cannot_attest_contrast(self):
-        self.oracle = verify.load_oracle(self.root)
+        self.oracle = verify.load_oracle()
         frame = self.root / "uniform.png"
         Image.new("RGB", (1280, 840), "white").save(frame)
         visual = self.oracle.audit_image(frame)
@@ -248,7 +247,7 @@ class OrchestrationVisualTests(OrchestrationBase):
         self.assertIn("cannot attest text contrast", " ".join(visual["findings"]))
 
     def test_compact_window_size_is_not_rejected_as_nonstandard(self):
-        self.oracle = verify.load_oracle(self.root)
+        self.oracle = verify.load_oracle()
         frame = self.root / "compact.png"
         image = Image.new("RGB", (800, 600), "white")
         draw = ImageDraw.Draw(image)
@@ -262,7 +261,7 @@ class OrchestrationVisualTests(OrchestrationBase):
         )
 
     def test_detected_theme_is_compared_to_the_requested_theme(self):
-        self.oracle = verify.load_oracle(self.root)
+        self.oracle = verify.load_oracle()
         frame = self.root / "theme.png"
         Image.new("RGB", (1280, 840), "white").save(frame)
 

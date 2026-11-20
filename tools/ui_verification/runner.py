@@ -61,6 +61,7 @@ def run_verification(
     report_path = run_dir / "report.json"
     commands = Commands()
     driver = None
+    active_environment = None
     report = new_report(commands, run_dir, workspace, snapshots_dir, report_path)
     try:
         driver = (driver_factory or create_driver)(commands)
@@ -178,8 +179,7 @@ def run_verification(
         driver.preflight()
         if hasattr(driver, "tool_report"):
             report["native_tools"] = driver.tool_report
-        oracle = oracle_factory(snapshots_dir)
-        active_environment = None
+        oracle = oracle_factory()
         for scenario, result in zip(scenarios, report["scenarios"]):
             print(f"[*] Observing {scenario.id}", flush=True)
             try:

@@ -36,7 +36,7 @@ class OrchestrationBase(TemporaryTree):
             report = verify.run_verification(
                 self.options,
                 driver_factory=factory,
-                oracle_factory=lambda directory: self.oracle,
+                oracle_factory=lambda: self.oracle,
             )
         stored = json.loads(Path(report["artifacts"]["report"]).read_text())
         self.assertEqual(stored, report)

@@ -151,7 +151,7 @@ fefw-save-editor/
 │   └── fefw-extractor/             # extracted RomFS reader + rkyv catalog generator
 │       ├── src/                    # main, data, diagnostics, romfs, msbt, item_table, export
 │       └── tests/                  # CLI extraction logging and native item-kind regressions
-├── tools/                          # UI verification and test tools (verify_ui, probe)
+├── tools/                          # Catalog bootstrap, native UI verifier, headless regressions
 └── docs/
     ├── architecture/               # architectural specifications & save format
     ├── development/                # developer workflows (git-workflow, etc.)

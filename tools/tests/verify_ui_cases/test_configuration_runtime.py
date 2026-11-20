@@ -5,19 +5,21 @@ from .common import *  # noqa: F403
 
 class ConfigurationRuntimeTests(TemporaryTree):
     def test_glob_matching_uses_component_aware_double_star(self):
-        self.assertTrue(verify._matches_glob(Path("Auto"), "**/*"))
+        from ui_verification.filesystem import _matches_glob
+
+        self.assertTrue(_matches_glob(Path("Auto"), "**/*"))
         self.assertTrue(
-            verify._matches_glob(
+            _matches_glob(
                 Path("history/catalog.sqlite3"), "history/**/*.sqlite3"
             )
         )
         self.assertTrue(
-            verify._matches_glob(
+            _matches_glob(
                 Path("history/demo/catalog.sqlite3"), "history/**/*.sqlite3"
             )
         )
-        self.assertTrue(verify._matches_glob(Path("Auto"), "Auto"))
-        self.assertFalse(verify._matches_glob(Path("sub/Auto"), "Auto"))
+        self.assertTrue(_matches_glob(Path("Auto"), "Auto"))
+        self.assertFalse(_matches_glob(Path("sub/Auto"), "Auto"))
 
     def test_session_paths_are_isolated_and_json_preserves_path_characters(self):
         run_dir = self.root / 'run with "quote" and \\ slash'
@@ -87,21 +89,25 @@ class ConfigurationRuntimeTests(TemporaryTree):
                 commands.run(["xdotool"], accepted=(0, 1))
 
     def test_cli_requires_fixture_before_any_runner_call(self):
-        with mock.patch.object(verify, "run_verification") as runner, redirect_stderr(
+        from verify_ui import main
+
+        with mock.patch("verify_ui.run_verification") as runner, redirect_stderr(
             io.StringIO()
         ) as errors:
             with self.assertRaises(SystemExit) as raised:
-                verify.main([])
+                main([])
         self.assertEqual(raised.exception.code, 2)
         self.assertIn("--fixture-dir", errors.getvalue())
         runner.assert_not_called()
 
     def test_cli_help_does_not_run_the_app(self):
-        with mock.patch.object(verify, "run_verification") as runner, redirect_stdout(
+        from verify_ui import main
+
+        with mock.patch("verify_ui.run_verification") as runner, redirect_stdout(
             io.StringIO()
         ) as output:
             with self.assertRaises(SystemExit) as raised:
-                verify.main(["--help"])
+                main(["--help"])
         self.assertEqual(raised.exception.code, 0)
         self.assertIn("--scenario-plan", output.getvalue())
         runner.assert_not_called()

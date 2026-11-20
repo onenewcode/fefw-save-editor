@@ -7,6 +7,7 @@ from pathlib import Path
 from .filesystem import (
     filesystem_rule_baseline,
 )
+from .history_checks import history_baseline
 from .models import (
     ForbiddenFunction,
     NotVerified,
@@ -29,10 +30,10 @@ from .scenario_assertions import (
 from .scenario_regions import evaluate_regions_and_edges
 
 
-def load_oracle(directory: Path):
+def load_oracle():
     from .visual_oracle import VisualOracle
 
-    return VisualOracle(directory)
+    return VisualOracle()
 
 
 def observe_scenario(
@@ -51,7 +52,12 @@ def observe_scenario(
     # previous scenario's write cannot satisfy this one.
     filesystem_baselines = {}
     for rule in scenario.filesystem_rules:
-        baseline = filesystem_rule_baseline(rule, roots=workspace_roots)
+        if rule.kind == "history_version_delta_min":
+            baseline = history_baseline(
+                rule, roots=workspace_roots, cli_bin=options.cli_bin
+            )
+        else:
+            baseline = filesystem_rule_baseline(rule, roots=workspace_roots)
         if baseline is not None:
             filesystem_baselines[rule.name] = baseline
 
@@ -95,6 +101,7 @@ def observe_scenario(
         workspace_roots=workspace_roots,
         fixture_manifest=fixture_manifest,
         baselines=filesystem_baselines,
+        cli_bin=options.cli_bin,
     )
 
     result["window_after"] = driver.finish_observation()
