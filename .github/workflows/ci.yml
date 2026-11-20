@@ -1,96 +1,173 @@
-name: Continuous Integration & Automated Tests
+name: CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [main]
   pull_request:
-    branches: [ "main" ]
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: Build and upload release packages after verification.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: '1.100.0'
+  CATALOG_TAG: data-v1
+  CATALOG_SHA256: 369faf6fed131787a53dcbb388a844a3b23258578df8562747b5f9bbe4d17b92
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  test:
-    name: Test on ${{ matrix.os }}
+  checks:
+    name: Fast checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - run: cargo fmt --all --check
+      - name: Check changed lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            git diff --check "$BASE_SHA" HEAD
+          else
+            git show --format= --check HEAD
+          fi
+      - uses: docker://rhysd/actionlint:1.7.7
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: tools/uv.lock
+      - name: Test verification tools
+        run: uv run --project tools --frozen python -m unittest discover -s tools/tests -p 'test_verify_ui.py'
+
+  build:
+    name: ${{ matrix.os }}
+    needs: checks
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-
+        include:
+          - os: ubuntu-24.04
+            archive: fefw-editor-linux-x86_64.tar.gz
+          - os: macos-latest
+            archive: fefw-editor-macos-arm64.tar.gz
+          - os: windows-latest
+            archive: fefw-editor-windows-x64.zip
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Setup Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
-
-      - name: Setup Rust Compilation Cache
-        uses: Swatinem/rust-cache@v2
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.os }}-cargo-cache
-
-      - name: Install Linux System Dependencies
+          # Normal CI and release builds share the compatible dependency cache.
+          shared-key: ${{ runner.os }}-${{ runner.arch }}-test
+          save-if: ${{ github.event_name != 'pull_request' }}
+          cache-on-failure: true
+      - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
-
-      # `crates/fefw-assets/data/` is not tracked by Git: it ships as the
-      # `fefw-assets-data.tar.zst` release asset and the crate build script fails without it.
-      - name: Fetch Game Catalog Data
-        shell: bash
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Cache catalog archive
+        id: catalog
+        uses: actions/cache@v4
+        with:
+          path: .cache/fefw-assets-data.tar.zst
+          key: catalog-archive-${{ env.CATALOG_SHA256 }}
+          enableCrossOsArchive: true
+      - name: Download pinned catalog
+        if: steps.catalog.outputs.cache-hit != 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: sh tools/fetch_data.sh
-
-      - name: Check Formatting
-        run: cargo fmt --check
-
-      - name: Clippy Linter Check
-        run: cargo clippy --all-targets -- -D warnings
-
-      # The headless UI integration tests each start a full NSH engine on an application
-      # directory the fixture owns, so they run in parallel: cargo's default thread count is
-      # what these fixtures are built for.
-      - name: Run Test Suite
-        run: cargo test --all-targets
-
-  msrv:
-    name: Minimum Supported Rust Version
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      # The workspace declares `rust-version`; build and test with exactly that toolchain so
-      # the declaration is verified instead of only the rolling stable channel.
-      - name: Setup Rust Toolchain (declared MSRV)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.97"
-
-      - name: Setup Rust Compilation Cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: ubuntu-latest-msrv-cargo-cache
-
-      - name: Install Linux System Dependencies
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
-
-      - name: Fetch Game Catalog Data
-        shell: bash
+          mkdir -p .cache
+          gh release download "$CATALOG_TAG" --repo onenewcode/fefw-save-editor \
+            --pattern fefw-assets-data.tar.zst --dir .cache
+      - name: Verify and extract catalog
+        run: |
+          archive='.cache/fefw-assets-data.tar.zst'
+          if command -v sha256sum > /dev/null; then
+            actual=$(sha256sum "$archive")
+          else
+            actual=$(shasum -a 256 "$archive")
+          fi
+          test "${actual%% *}" = "$CATALOG_SHA256"
+          tar -xf "$archive" -C crates/fefw-assets
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked --workspace --all-targets
+      - name: Documentation tests
+        if: runner.os == 'Linux'
+        run: cargo test --locked --workspace --doc
+      - name: Build release binaries
+        if: inputs.release
+        run: cargo build --locked --release --bin fefw-ui --bin fefw-editor
+      - name: Package release
+        if: inputs.release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: sh tools/fetch_data.sh
-
-      # `cargo test --workspace` compiles and links every library and binary of the workspace,
-      # so one invocation verifies the declared MSRV. Building the workspace first as well
-      # compiled the whole graph twice and the second link exhausted a ubuntu-latest runner's
-      # disk: rust-lld died with a SIGBUS while linking the `fefw-ui` test binary.
-      - name: Build and Test with the Declared MSRV
-        run: cargo test --locked --workspace
+          ARCHIVE_NAME: ${{ matrix.archive }}
+          COPYFILE_DISABLE: '1'
+        run: |
+          suffix=''
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix='.exe'; fi
+          mkdir -p dist/package
+          cp "target/release/fefw-ui$suffix" "target/release/fefw-editor$suffix" dist/package/
+          cp -R crates/fefw-assets/data crates/fefw-ui/locales dist/package/
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            (cd dist/package && 7z a -tzip "../$ARCHIVE_NAME" ./*)
+            7z t "dist/$ARCHIVE_NAME"
+          else
+            tar -czf "dist/$ARCHIVE_NAME" -C dist/package .
+            tar -tzf "dist/$ARCHIVE_NAME" > /dev/null
+          fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cp .cache/fefw-assets-data.tar.zst dist/
+          fi
+          cd dist
+          for archive in *.zip *.tar.gz *.tar.zst; do
+            [[ -f "$archive" ]] || continue
+            if command -v sha256sum > /dev/null; then
+              sha256sum "$archive" > "$archive.sha256"
+            else
+              shasum -a 256 "$archive" > "$archive.sha256"
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: inputs.release
+        with:
+          name: release-${{ runner.os }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.tar.zst
+            dist/*.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

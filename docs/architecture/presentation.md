@@ -126,7 +126,7 @@ sync it back into the session.
 | `src/views/files/` | dynamic workspace file registry (`list.rs`), raw content preview (`content.rs`), strict root `Global` metadata exclusion |
 | `src/views/pending_changes.rs` | workspace-wide pending diff viewer grouped by file, scoped discard buttons (field/document/workspace) |
 | `src/views/history/` | version catalog with operation refresh (`list.rs`), whose filter text and newest/oldest order are app-root signals restored after a tab switch (the catalog belongs to the folder, so they survive file switches and reset when another folder opens) and whose filter field carries an accessible label; per-version compare (`compare.rs`), restore preview (`restore.rs`), export (`export.rs`), and permanent delete with confirmation |
-| `tests/headless_editor_workflows.rs` | headless end-to-end studio workflows, navigation, selection, and multi-select |
+| `tests/headless_editor_workflows.rs` | headless end-to-end studio workflows, navigation, selection, and multi-select; navigation waits for pane content and convoy sort checks wait for row layout |
 | `tests/headless_history_workflows.rs` | headless version history catalog, compare, restore, export, and delete workflows |
 | `tests/headless_layout_and_locale.rs` | headless 800pt compact layout constraints and locale switching verification |
 | `tests/headless_pending_changes_workflows.rs` | headless pending changes diff and scoped discard interaction tests |

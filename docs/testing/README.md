@@ -31,18 +31,28 @@ directory for its lifetime. The lock therefore covers one engine start, not one 
 apps share configuration, history, or backups: `AppState` captures the directory in `new_in`, and
 `OpenJob::new` receives it from the state instead of resolving it again.
 
-Parallel execution alone is not enough to make an assertion deterministic. The harness's `press`,
-`press_key`, `type_text`, `clear`, and `scroll` return once the input event is dispatched, while
-the state it causes can land in a later batch: a test that reads `screen()` straight afterwards
-races the engine and only passes when the runner happens to be fast enough. An assertion that
-observes a reactive state therefore polls for it — `support::wait_selected`,
+Parallel execution alone is not enough to make an assertion deterministic. Input steps attempt
+to settle the engine, but their completion alone does not establish that a particular reactive
+value or row layout has reached its expected state. An assertion that observes reactive state
+therefore polls for it — `support::wait_selected`,
 `support::wait_deselected`, and `Headless::wait_for_gone` — instead of reading the screen once.
+Navigation tests wait for pane content such as `Character Roster`, rather than a navigation
+label that remains visible on the previous pane. Table-order assertions wait for the expected
+row positions, because a selected sort control can precede the table's updated layout.
 The inline skill picker focuses its search field during the layout after it mounts and its key
 handlers ignore keys until then, so `support::open_skill_picker` waits for the field and settles
 the frame before a test types or presses arrow keys.
 
-The GitHub workflow runs the same suite on Linux, macOS, and Windows in parallel
-(`cargo test --all-targets`), which is the configuration these fixtures are built for.
+The CI workflow first runs fast formatting, changed-line, workflow, and offline
+verification-tool checks. After they pass, Linux, macOS, and Windows prepare their
+cached catalog data, run locked Clippy, and execute
+`cargo test --locked --workspace --all-targets` in parallel. Linux also runs
+`cargo test --locked --workspace --doc`. All jobs use Rust 1.100.0.
+
+The version-tag release workflow reuses CI with packaging enabled. Each matrix job tests
+and builds on the same runner. Native packaging steps check archive integrity. The publisher requires all three
+platform packages, the original catalog archive, and their four SHA-256 sidecars, then
+checks every checksum before uploading assets.
 
 ### Manual fixture for screen review
 

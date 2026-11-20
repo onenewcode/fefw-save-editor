@@ -382,7 +382,7 @@ fn convoy_quantity_drafts_survive_navigation_and_presets() -> Result<(), String>
     );
 
     headless.press("role:button[Studio]")?;
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.press("role:button[Convoy Storage]")?;
     headless.wait_for(input)?;
     assert_eq!(
@@ -414,7 +414,7 @@ fn convoy_quantity_drafts_survive_navigation_and_presets() -> Result<(), String>
         "the convoy draft must be locatable in Changes: {pending}"
     );
     headless.press("role:button[Studio]")?;
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.press("role:button[Convoy Storage]")?;
     headless.wait_for(input)?;
 
@@ -427,7 +427,7 @@ fn convoy_quantity_drafts_survive_navigation_and_presets() -> Result<(), String>
     );
 
     headless.press("role:button[Studio]")?;
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.press("role:button[Convoy Storage]")?;
     headless.wait_for(input)?;
     assert_eq!(
@@ -3673,6 +3673,21 @@ fn convoy_name_sort_lists_items_by_name_and_is_kept_per_file() -> Result<(), Str
     )?;
 
     headless.press("role:radio[Slot]")?;
+    headless.wait_until(
+        "the convoy rows to return to slot order",
+        Duration::from_secs(10),
+        |screen| {
+            let row_y = |label: &str| {
+                screen.layout_nodes().iter().find_map(|node| {
+                    node.text
+                        .as_ref()
+                        .is_some_and(|text| text.text.visible_text().trim() == label)
+                        .then_some(node.bounds.origin.y.0)
+                })
+            };
+            matches!((row_y(late), row_y(early)), (Some(late), Some(early)) if late < early)
+        },
+    )?;
     assert!(
         row_y(&headless, late)? < row_y(&headless, early)?,
         "switching back to slot order must restore the saved order"

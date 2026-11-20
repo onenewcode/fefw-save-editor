@@ -1,6 +1,6 @@
 # Tools
 
-The catalog bootstrap script prepares game data required for Rust builds. The Python tools
+The catalog bootstrap script prepares game data required for local Rust builds. The Python tools
 provide optional desktop UI verification and offline regression tests.
 
 | Path | Purpose |
@@ -47,6 +47,11 @@ The script invokes the Rust extractor, which uses `curl` for downloads and Rust 
 tar and Zstandard. It reads `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`. Fetch verifies
 the archive manifest and checks the detached SHA-256 when the release provides one. Rust builds
 require the common archive and a language archive.
+
+CI pins the compiler, catalog tag, and catalog SHA-256 in `ci.yml`. Each platform verifies
+the cached or downloaded archive before extraction without compiling the extractor first.
+Release jobs retain that data after verification and attach the original archive with a
+generated SHA-256 sidecar.
 
 ## Native navigation verification
 
