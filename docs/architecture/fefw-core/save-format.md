@@ -260,8 +260,9 @@ Cumulative EXP thresholds for mastery grades:
 ### 5.2 Convoy Schema (`Transporter`)
 
 The ordinary convoy reader looks inside the `Transporter` block in the AST. Repair and
-replacement first search that block, then scan the full AST for a recognized convoy leaf or a
-damaged candidate when the local search finds none. The node begins with a biased end pointer
+replacement search only that block for a recognized convoy leaf or a single damaged candidate.
+If the scoped search finds no candidate, or more than one valid/damaged candidate, the operation
+returns an error; it never scans another scope or the full AST. The node begins with a biased end pointer
 followed by its body.
 
 ```text

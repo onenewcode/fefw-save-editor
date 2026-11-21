@@ -29,8 +29,9 @@ domain operations live in `fefw-core`.
 
 `<FILE>` is a save slot path (for example `Auto` or `Chapter_Ism_0_2`).
 
-`repair-convoy` searches for a candidate in `Transporter` first and can fall back to other
-parsed nodes. The single-slot write uses a one-time `.bak` for recovery. By default this is
+`repair-convoy` searches only for a unique recognized leaf or damaged candidate inside the
+`Transporter` scope; missing or ambiguous candidates return an error and are never selected from
+other parsed nodes. The single-slot write uses a one-time `.bak` for recovery. By default this is
 `<FILE>.bak`. An external `FEFW_BACKUP_DIR` mirrors each slot's parent directory under the
 backup root (`<backup>/<hash of parent dir>/<slot_name>.bak`), so slots with the same filename
 in different source folders keep distinct backups. If the backup directory cannot be created,
