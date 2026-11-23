@@ -9,6 +9,7 @@ live under their owning crate and link from this index only.
 | Crate | Document | Source location |
 | :--- | :--- | :--- |
 | `fefw-core` | [Application and workspace](fefw-core/application.md) | `crates/fefw-core/src/app/` |
+| `fefw-core` | [Editor command contracts](fefw-core/editor-command-contracts.md) | `crates/fefw-core/src/app/workspace/` |
 | `fefw-core` | [Domain model](fefw-core/domain.md) | `crates/fefw-core/src/domain/` |
 | `fefw-core` | [Infrastructure](fefw-core/infrastructure.md) | `crates/fefw-core/src/infra/` |
 | `fefw-core` | [Save file format](fefw-core/save-format.md) | `crates/fefw-core/src/infra/`, `crates/fefw-core/src/domain/` |
