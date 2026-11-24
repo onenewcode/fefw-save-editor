@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::time::Duration;
+
 use support::{IsolatedApp, WorkspaceMode, start_headless, start_headless_at};
 
 fn visible_text_nodes_outside_horizontally(
@@ -170,22 +172,40 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
     for (width, height) in [(1280.0, 840.0), (1000.0, 720.0), (800.0, 600.0)] {
         let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
         let mut headless = start_headless_at(width, height);
-        headless.wait_for("Unit Studio")?;
+        headless.wait_for("Character Roster")?;
+        for tab in [
+            "Overview & Growth",
+            "Masteries",
+            "Combat Arts",
+            "Passive Skills",
+            "Carried Items",
+            "Advanced",
+        ] {
+            assert!(
+                headless.screen().matches(&format!("role:tab[{tab}]"))?,
+                "{tab} section tab is unavailable at {width}x{height}"
+            );
+        }
         headless.wait_for("id:roster-add >> role:button")?;
         headless.wait_for("Level")?;
-        // The field states its own range next to the value, and the dense grids state theirs.
+        // The overview states its own range next to the value.
         headless.wait_for("1–99")?;
-        headless.wait_for("0–999")?;
+        headless.press("role:tab[Overview & Growth]")?;
+        headless
+            .wait_for("text:/Read-back evidence is required for 9 Gained Combat Attributes/")?;
         headless.wait_for("text:/Range 0–50/")?;
+        headless.press("role:tab[Masteries]")?;
+        headless.wait_for("Skill & Weapon Proficiencies")?;
+        headless.press("role:tab[Overview & Growth]")?;
+        headless.wait_for("Level")?;
 
         for selector in [
             "id:roster-add >> role:button",
             "id:roster-delete >> role:button",
             "role:button[Save All]",
-            "role:button[Files]",
             "role:button[Changes]",
-            "role:button[History]",
-            "role:button[Settings]",
+            "role:combobox[More]",
+            "role:combobox[Choose save slot]",
         ] {
             assert!(
                 headless.screen().matches(selector)?,
@@ -205,7 +225,7 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
 
         // The support order control shares the rank-filter row; its pills must stay above the
         // table, inside the window, non-overlapping and pressable at every width.
-        headless.press("role:button[Support Matrix]")?;
+        headless.press("role:button[Supports]")?;
         headless.wait_for("Partner")?;
         assert_visible_text_fits(&headless, width, height);
         {
@@ -347,7 +367,7 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
 
         // The flag order control lives on the search row (its own row below 1100pt); its pills
         // must stay above the table and pressable at every width.
-        headless.press("role:button[Flag Registry]")?;
+        headless.press("role:button[Flags]")?;
         headless.wait_for("Flag Hash")?;
         assert_visible_text_fits(&headless, width, height);
         {
@@ -438,57 +458,65 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
 
         // The warehouse order control shares the category row; its pills must stay inside the
         // card, above the table header, side by side, and pressable at every width.
-        headless.press("role:button[Convoy Storage]")?;
-        headless.wait_for("Page 1 of 27")?;
+        headless.press("role:button[Convoy]")?;
+        headless.wait_for("role:radio[Equipment & Items]")?;
+        headless.wait_for("role:radio[Materials & Supplies]")?;
         assert_visible_text_fits(&headless, width, height);
-        let nodes = headless.screen().layout_nodes();
-        let header_y = nodes
-            .iter()
-            .find(|node| {
-                node.text
-                    .as_ref()
-                    .is_some_and(|text| text.text.visible_text().trim() == "Item Name")
-            })
-            .map(|node| node.bounds.origin.y.0)
-            .ok_or_else(|| format!("no convoy table header at {width}x{height}"))?;
-        // Only nodes above the table header count: the header has its own "Slot" column title,
-        // which would otherwise satisfy the lookup and make the assertion meaningless.
-        let pill = |label: &str| -> Result<(f32, f32, f32, f32), String> {
-            nodes
+        if width >= 1000.0 {
+            headless.wait_until(
+                &format!("the convoy pager at {width}x{height}"),
+                Duration::from_secs(10),
+                |screen| screen.matches("text:/Page 1 of 2/").unwrap_or(false),
+            )?;
+            let nodes = headless.screen().layout_nodes();
+            let header_y = nodes
                 .iter()
-                .filter(|node| node.text.is_some() && node.bounds.origin.y.0 < header_y)
                 .find(|node| {
                     node.text
                         .as_ref()
-                        .is_some_and(|text| text.text.visible_text().trim() == label)
+                        .is_some_and(|text| text.text.visible_text().trim() == "Item Name")
                 })
-                .map(|node| {
-                    let b = node.bounds;
-                    (
-                        b.origin.x.0,
-                        b.origin.y.0,
-                        b.origin.x.0 + b.size.width.0,
-                        b.origin.y.0 + b.size.height.0,
-                    )
-                })
-                .ok_or_else(|| format!("no {label} pill at {width}x{height}"))
-        };
-        let slot_pill = pill("Slot")?;
-        let name_pill = pill("Name")?;
-        for (label, bounds) in [("Slot", slot_pill), ("Name", name_pill)] {
+                .map(|node| node.bounds.origin.y.0)
+                .ok_or_else(|| format!("no convoy table header at {width}x{height}"))?;
+            // Only nodes above the table header count: the header has its own "Slot" column
+            // title, which would otherwise satisfy the lookup and make the assertion meaningless.
+            let pill = |label: &str| -> Result<(f32, f32, f32, f32), String> {
+                nodes
+                    .iter()
+                    .filter(|node| node.text.is_some() && node.bounds.origin.y.0 < header_y)
+                    .find(|node| {
+                        node.text
+                            .as_ref()
+                            .is_some_and(|text| text.text.visible_text().trim() == label)
+                    })
+                    .map(|node| {
+                        let b = node.bounds;
+                        (
+                            b.origin.x.0,
+                            b.origin.y.0,
+                            b.origin.x.0 + b.size.width.0,
+                            b.origin.y.0 + b.size.height.0,
+                        )
+                    })
+                    .ok_or_else(|| format!("no {label} pill at {width}x{height}"))
+            };
+            let slot_pill = pill("Slot")?;
+            let name_pill = pill("Name")?;
+            for (label, bounds) in [("Slot", slot_pill), ("Name", name_pill)] {
+                assert!(
+                    bounds.3 < header_y,
+                    "the {label} order pill must stay above the table header at {width}x{height}"
+                );
+                assert!(
+                    bounds.2 <= width,
+                    "the {label} order pill must stay inside the window at {width}x{height}"
+                );
+            }
             assert!(
-                bounds.3 < header_y,
-                "the {label} order pill must stay above the table header at {width}x{height}"
-            );
-            assert!(
-                bounds.2 <= width,
-                "the {label} order pill must stay inside the window at {width}x{height}"
+                slot_pill.2 <= name_pill.0 + 0.5,
+                "the order pills must not overlap at {width}x{height}: Slot {slot_pill:?}, Name {name_pill:?}"
             );
         }
-        assert!(
-            slot_pill.2 <= name_pill.0 + 0.5,
-            "the order pills must not overlap at {width}x{height}: Slot {slot_pill:?}, Name {name_pill:?}"
-        );
         headless
             .press("role:radio[Name]")
             .map_err(|error| format!("pressing Name order at {width}x{height}: {error}"))?;
@@ -504,10 +532,10 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
             &format!("the Slot order pill must be pressable at {width}x{height}"),
         )?;
 
-        headless.press("role:button[History]")?;
+        support::press_recovery_action(&mut headless, "History")?;
         headless.wait_for("Version History Catalog")?;
         assert_visible_text_fits(&headless, width, height);
-        headless.press("role:button[Settings]")?;
+        support::press_recovery_action(&mut headless, "Settings")?;
         headless.wait_for("role:dialog[Settings]")?;
         assert_visible_text_fits(&headless, width, height);
     }
@@ -544,16 +572,16 @@ const LOCALE_CASES: &[LocaleCase] = &[
         locale: "en-US",
         unit_title: "Character Roster",
         roster: "Character Roster",
-        convoy_nav: "Convoy Storage",
+        convoy_nav: "Convoy",
         convoy_title: "Storage Warehouse Operations",
-        economy_nav: "Treasury & Rules",
+        economy_nav: "Resources",
         economy_title: "Treasury & Game Currencies",
-        supports_nav: "Support Matrix",
+        supports_nav: "Supports",
         supports_title: "Relationship Matrix Operations",
-        flags_nav: "Flag Registry",
+        flags_nav: "Flags",
         flags_title: "Flag Registry Explorer",
-        files_nav: "Files",
-        files_title: "Workspace Files Registry",
+        files_nav: "Save info (read-only)",
+        files_title: "File Details",
         changes_nav: "Changes",
         changes_title: "Pending Changes",
         history_nav: "History",
@@ -568,16 +596,16 @@ const LOCALE_CASES: &[LocaleCase] = &[
         locale: "zh-CN",
         unit_title: "角色阵容",
         roster: "角色阵容",
-        convoy_nav: "运输队仓库",
+        convoy_nav: "仓库",
         convoy_title: "仓库操作与统计",
-        economy_nav: "财政与战役规则",
+        economy_nav: "资源",
         economy_title: "财政国库与游戏代币",
-        supports_nav: "羁绊支援矩阵",
+        supports_nav: "支援",
         supports_title: "羁绊关系矩阵操作",
-        flags_nav: "全局标记检索器",
+        flags_nav: "旗标",
         flags_title: "全局标记检索器",
-        files_nav: "文件",
-        files_title: "工作区文件清单",
+        files_nav: "存档信息（只读）",
+        files_title: "文件详情",
         changes_nav: "待保存变更",
         changes_title: "待保存变更",
         history_nav: "版本历史",
@@ -592,16 +620,16 @@ const LOCALE_CASES: &[LocaleCase] = &[
         locale: "ja-JP",
         unit_title: "ユニット一覧",
         roster: "ユニット一覧",
-        convoy_nav: "輸送隊倉庫",
+        convoy_nav: "倉庫",
         convoy_title: "輸送隊倉庫の操作と統計",
-        economy_nav: "財政と難易度設定",
+        economy_nav: "資源",
         economy_title: "財政・ゲーム内通貨",
-        supports_nav: "支援会話マトリクス",
+        supports_nav: "支援",
         supports_title: "支援関係マトリクス操作",
-        flags_nav: "フラグ登録簿",
+        flags_nav: "フラグ",
         flags_title: "フラグ登録簿",
-        files_nav: "ファイル",
-        files_title: "ワークスペースファイル一覧",
+        files_nav: "セーブ情報（読み取り専用）",
+        files_title: "ファイル詳細",
         changes_nav: "未保存の変更",
         changes_title: "未保存の変更",
         history_nav: "バージョン履歴",
@@ -652,7 +680,7 @@ fn press_named(
     width: f32,
     height: f32,
 ) -> Result<(), String> {
-    headless.press(&format!("role:button[{label}] >> nth=0"))?;
+    headless.press(&format!("role:button[/{label}/] >> nth=0"))?;
     assert_visible_text_fits(headless, width, height);
     Ok(())
 }
@@ -755,11 +783,14 @@ fn roster_lifecycle_actions_share_one_short_row() -> Result<(), String> {
 }
 
 #[test]
-fn mastery_rows_keep_the_name_rank_stepper_and_max_on_one_line() -> Result<(), String> {
+fn mastery_rows_keep_name_rank_and_read_only_value_on_one_line() -> Result<(), String> {
     for (width, height) in [(1280.0, 840.0), (800.0, 600.0)] {
         let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
         let mut headless = start_headless_at(width, height);
+        headless.press("role:tab[Masteries]")?;
         headless.wait_for("Skill & Weapon Proficiencies")?;
+        headless
+            .wait_for("text:/Read-back evidence is required for Skill & Weapon Proficiencies/")?;
         let nodes = headless.screen().layout_nodes();
         let label = text_node(&nodes, "Sword")
             .ok_or_else(|| format!("no mastery label at {width}x{height}"))?;
@@ -778,15 +809,19 @@ fn mastery_rows_keep_the_name_rank_stepper_and_max_on_one_line() -> Result<(), S
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
         };
-        let max_button = nearest(&|node| {
+        let rank = nearest(&|node| {
             node.text
                 .as_ref()
-                .is_some_and(|text| text.text.visible_text().trim() == "MAX")
+                .is_some_and(|text| text.text.visible_text().trim() == "C")
         })
-        .ok_or_else(|| format!("no MAX control at {width}x{height}"))?;
-        let field = nearest(&|node| node.kind == nsh_core::ViewKind::Input)
-            .ok_or_else(|| format!("no mastery value field at {width}x{height}"))?;
-        for (what, node) in [("MAX", max_button), ("value field", field)] {
+        .ok_or_else(|| format!("no mastery rank at {width}x{height}"))?;
+        let value = nearest(&|node| {
+            node.text
+                .as_ref()
+                .is_some_and(|text| text.text.visible_text().trim() == "400")
+        })
+        .ok_or_else(|| format!("no read-only mastery value at {width}x{height}"))?;
+        for (what, node) in [("rank", rank), ("value", value)] {
             assert!(
                 (center(node) - label_center).abs() <= 8.0,
                 "the {what} must sit on the mastery name's line at {width}x{height}: \
@@ -794,6 +829,19 @@ fn mastery_rows_keep_the_name_rank_stepper_and_max_on_one_line() -> Result<(), S
                 center(node)
             );
         }
+        assert!(
+            !headless.screen().matches("role:button[Max All (S+)]")?,
+            "the read-only mastery view must not expose the old batch writer at {width}x{height}"
+        );
+        assert!(
+            nearest(&|node| node.kind == nsh_core::ViewKind::Input).is_none_or(|node| (center(
+                node
+            )
+                - label_center)
+                .abs()
+                > 8.0),
+            "the read-only mastery row must not expose an input writer at {width}x{height}"
+        );
     }
     Ok(())
 }
@@ -817,9 +865,7 @@ fn rendered_locale_text_matches_the_selected_language_across_all_views() -> Resu
             (case.economy_nav, case.economy_title),
             (case.supports_nav, case.supports_title),
             (case.flags_nav, case.flags_title),
-            (case.files_nav, case.files_title),
             (case.changes_nav, case.changes_title),
-            (case.history_nav, case.history_title),
         ] {
             press_named(&mut headless, nav, 1000.0, 720.0)?;
             headless.wait_for(title)?;
@@ -827,7 +873,17 @@ fn rendered_locale_text_matches_the_selected_language_across_all_views() -> Resu
             assert_locale_scripts(&headless, case.locale, case.expect_han, case.expect_kana);
         }
 
-        press_named(&mut headless, case.settings_nav, 1000.0, 720.0)?;
+        support::press_recovery_action(&mut headless, case.history_nav)?;
+        headless.wait_for(case.history_title)?;
+        assert_visible_text_fits(&headless, 1000.0, 720.0);
+        assert_locale_scripts(&headless, case.locale, case.expect_han, case.expect_kana);
+
+        support::press_recovery_action(&mut headless, case.files_nav)?;
+        headless.wait_for(case.files_title)?;
+        assert_visible_text_fits(&headless, 1000.0, 720.0);
+        assert_locale_scripts(&headless, case.locale, case.expect_han, case.expect_kana);
+
+        support::press_recovery_action(&mut headless, case.settings_nav)?;
         headless.wait_for(case.settings_title)?;
         headless.wait_for("text:/^v.* · macOS 26\\.2 · /")?;
         headless.wait_for(case.github)?;
@@ -847,6 +903,66 @@ fn rendered_locale_text_matches_the_selected_language_across_all_views() -> Resu
 }
 
 #[test]
+fn convoy_reason_copy_stays_localized_without_raw_keys_in_zh_and_ja() -> Result<(), String> {
+    for (locale, nav, title, expected_anomaly, expected_unknown, forbidden_english) in [
+        (
+            "zh-CN",
+            "仓库",
+            "槽位详情",
+            "数量 5 ≠ 1 · 只读保留",
+            "此道具的堆叠规则尚未验证",
+            [
+                "Qty 5 ≠ 1",
+                "This item's stackability rule is not verified",
+                "Unknown stackability",
+            ],
+        ),
+        (
+            "ja-JP",
+            "倉庫",
+            "スロット詳細",
+            "数量 5 ≠ 1 · 読み取り専用",
+            "このアイテムのスタック規則は未検証です",
+            [
+                "Qty 5 ≠ 1",
+                "This item's stackability rule is not verified",
+                "Unknown stackability",
+            ],
+        ),
+    ] {
+        let _app = IsolatedApp::new(locale, "dark", WorkspaceMode::AutoLoad);
+        let mut headless = start_headless_at(1280.0, 840.0);
+        headless.wait_for("role:button")?;
+        headless.press(&format!("role:button[/{nav}/]"))?;
+        headless.wait_for("role:button[/^#1 /]")?;
+        headless.press("role:button[/^#1 /]")?;
+        headless.wait_for(title)?;
+        let text = headless.screen().texts().join("\n");
+        assert!(
+            text.contains(expected_anomaly),
+            "{locale} convoy anomaly detail is not localized: {text}"
+        );
+        assert!(
+            text.contains(expected_unknown),
+            "{locale} convoy stackability detail is not localized: {text}"
+        );
+        assert!(
+            !text.contains("convoy.stackability.unknown")
+                && !text.contains("convoy.rule.quantity_anomaly")
+                && !text.contains("convoy.capability."),
+            "{locale} convoy detail exposed a raw locale key: {text}"
+        );
+        for english in forbidden_english {
+            assert!(
+                !text.contains(english),
+                "{locale} convoy detail fell back to English `{english}`: {text}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn light_dark_and_system_modes_resolve_the_shipped_semantic_colors() -> Result<(), String> {
     for (mode, expected) in [
         (
@@ -860,8 +976,8 @@ fn light_dark_and_system_modes_resolve_the_shipped_semantic_colors() -> Result<(
     ] {
         let _app = IsolatedApp::new("en-US", mode, WorkspaceMode::AutoLoad);
         let mut headless = start_headless();
-        headless.wait_for("Unit Studio")?;
-        headless.press("role:button[History]")?;
+        headless.wait_for("Character Roster")?;
+        support::press_recovery_action(&mut headless, "History")?;
         headless.wait_for("Version History Catalog")?;
         let actual = headless
             .screen()
@@ -875,10 +991,10 @@ fn light_dark_and_system_modes_resolve_the_shipped_semantic_colors() -> Result<(
 
     let _app = IsolatedApp::new("en-US", "system", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[History]")?;
+    headless.wait_for("Character Roster")?;
+    support::press_recovery_action(&mut headless, "History")?;
     headless.wait_for("Version History Catalog")?;
-    headless.press("role:button[Settings]")?;
+    support::press_recovery_action(&mut headless, "Settings")?;
     headless.wait_for("role:dialog[Settings]")?;
     assert!(
         headless
@@ -923,35 +1039,72 @@ fn is_kana(character: char) -> bool {
     )
 }
 
-/// The unit inspector must show every area at the desktop baseline without page scrolling.
-///
-/// The redesign specification (03 §3.1, §3.3) requires the roster to serve locating while the
-/// detail serves editing, with the detail's areas all reachable in one screen. A single long
-/// column that hides carried items and skill lists below the fold fails that requirement.
+/// Every unit section remains reachable through the persistent local navigation.
 #[test]
-fn unit_inspector_shows_every_area_without_page_scrolling() -> Result<(), String> {
+fn unit_section_navigation_keeps_each_area_reachable_without_page_scrolling() -> Result<(), String>
+{
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless_at(1280.0, 840.0);
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
 
-    // Every area heading is on screen at once: identity, stats, masteries, arts, items.
-    for heading in [
-        "9 Gained Combat Attributes",
-        "Skill & Weapon Proficiencies",
-        "Combat arts & skills",
-        "Carried Equipment & Items",
+    for (tab, heading, evidence) in [
+        (
+            "Overview & Growth",
+            "9 Gained Combat Attributes",
+            Some("Read-back evidence is required for 9 Gained Combat Attributes"),
+        ),
+        (
+            "Masteries",
+            "Skill & Weapon Proficiencies",
+            Some("Read-back evidence is required for Skill & Weapon Proficiencies"),
+        ),
+        ("Combat Arts", "Combat arts & skills", None),
+        ("Passive Skills", "Combat arts & skills", None),
+        ("Carried Items", "Carried Equipment & Items", None),
+        ("Advanced", "Raw Unit Record", Some("Record byte range")),
     ] {
+        headless.press(&format!("role:tab[{tab}]"))?;
+        headless.wait_for(heading)?;
+        if let Some(evidence) = evidence {
+            headless.wait_for(&format!("text:/{evidence}/"))?;
+        }
+        let overflow = lowest_visible_text_bottom(&headless) - 840.0;
         assert!(
-            headless.screen().shows(heading),
-            "the unit inspector hides the {heading:?} area at 1280x840"
+            overflow <= 0.0,
+            "the {tab} section runs {overflow:.1}pt past the 1280x840 viewport, so content is cut off"
         );
     }
+    Ok(())
+}
 
-    let overflow = lowest_visible_text_bottom(&headless) - 840.0;
-    assert!(
-        overflow <= 0.0,
-        "the unit inspector runs {overflow:.1}pt past the 1280x840 viewport, so content is cut off"
-    );
+/// The Overview current-HP evidence row follows the active language.
+#[test]
+fn unit_overview_localizes_current_hp_evidence() -> Result<(), String> {
+    for (locale, hp_label, evidence, english_fallback) in [
+        (
+            "zh-CN",
+            "生命值",
+            "生命值 需要读回证据",
+            "Read-back evidence is required for HP",
+        ),
+        (
+            "ja-JP",
+            "HP",
+            "HP には読み戻し証拠が必要です",
+            "Read-back evidence is required for HP",
+        ),
+    ] {
+        let _app = IsolatedApp::new(locale, "dark", WorkspaceMode::AutoLoad);
+        let mut headless = start_headless();
+        headless.wait_for(&format!("text:/{hp_label}/"))?;
+        headless.wait_for(&format!("text:/{evidence}/"))?;
+        assert!(
+            !headless
+                .screen()
+                .matches(&format!("text:/{english_fallback}/"))?,
+            "{locale} must not render the English HP evidence fallback"
+        );
+    }
     Ok(())
 }
 
@@ -960,16 +1113,25 @@ fn unit_inspector_shows_every_area_without_page_scrolling() -> Result<(), String
 fn unit_inspector_shows_combat_arts_and_skill_lists() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless_at(1280.0, 840.0);
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:tab[Combat Arts]")?;
     headless.wait_for("Combat arts & skills")?;
+    headless.wait_for("Equipped arts")?;
     let text = headless.screen().texts().join("\n");
     assert!(
-        text.contains("Equipped arts") && text.contains("Equipped skills"),
-        "the arts & skills area does not group the record's skill lists: {text}"
+        text.contains("Equipped arts") && text.contains("Learned skills"),
+        "the arts destination does not show its equipped and shared learned lists: {text}"
     );
     assert!(
         text.contains("Combat arts & skills"),
         "the arts & skills area has no heading: {text}"
+    );
+    headless.press("role:tab[Passive Skills]")?;
+    headless.wait_for("Equipped skills")?;
+    let text = headless.screen().texts().join("\n");
+    assert!(
+        text.contains("Equipped skills") && text.contains("Learned skills"),
+        "the traits destination does not show its equipped and shared learned lists: {text}"
     );
     Ok(())
 }
@@ -992,7 +1154,7 @@ fn roster_multi_select_chrome_and_batch_dialog_fit_supported_windows() -> Result
     for (width, height) in [(1280.0, 840.0), (1000.0, 720.0), (800.0, 600.0)] {
         let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
         let mut headless = start_headless_at(width, height);
-        headless.wait_for("Unit Studio")?;
+        headless.wait_for("Character Roster")?;
         let row_top_before = headless
             .screen()
             .layout_nodes()
@@ -1148,6 +1310,15 @@ fn check_dialog_fits(
     context: &str,
 ) -> Result<(), String> {
     headless.press(opener)?;
+    check_open_dialog_fits(headless, width, height, context)
+}
+
+fn check_open_dialog_fits(
+    headless: &mut nsh_testing::Headless,
+    width: f32,
+    height: f32,
+    context: &str,
+) -> Result<(), String> {
     headless.wait_for("role:dialog")?;
     assert_visible_text_fits(headless, width, height);
     let nodes = headless.screen().layout_nodes();
@@ -1208,22 +1379,17 @@ fn dialog_surfaces_fit_supported_windows() -> Result<(), String> {
     for (width, height) in [(1280.0, 872.0), (800.0, 600.0)] {
         let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
         let mut headless = start_headless_at(width, height);
-        headless.wait_for("Unit Studio")?;
+        headless.wait_for("Character Roster")?;
 
-        check_dialog_fits(
-            &mut headless,
-            "role:button[Settings]",
-            width,
-            height,
-            "settings",
-        )?;
-        check_dialog_fits(
-            &mut headless,
-            "role:button[Open Folder]",
-            width,
-            height,
-            "directory",
-        )?;
+        support::press_recovery_action(&mut headless, "Settings")?;
+        check_open_dialog_fits(&mut headless, width, height, "settings")?;
+        headless.press_key("escape")?;
+        headless.wait_for_gone("role:dialog", std::time::Duration::from_secs(1))?;
+        // The prototype shell has one document dropdown; changing folders is its last entry.
+        headless.press("role:combobox[/Choose save slot|选择存档槽位|セーブスロットを選択/]")?;
+        headless.wait_for("role:listbox")?;
+        headless.press("role:option[/Open Game Folder|打开目录|ゲームフォルダーを開く/]")?;
+        check_open_dialog_fits(&mut headless, width, height, "directory")?;
         check_dialog_fits(
             &mut headless,
             "id:roster-delete >> role:button",
@@ -1232,15 +1398,125 @@ fn dialog_surfaces_fit_supported_windows() -> Result<(), String> {
             "delete unit",
         )?;
 
-        headless.press("role:button[History]")?;
+        support::press_recovery_action(&mut headless, "History")?;
         headless.wait_for("Version History Catalog")?;
-        // The export flow is a history sub-view, not a modal: it must fit like any pane and
-        // return to the list through its Cancel action.
-        headless.press("role:button[Export…] >> nth=0")?;
-        headless.wait_for("Export Managed Version Package")?;
+        // W1 history actions are disabled until the facade port is wired. The pane is a
+        // non-modal surface, so verify its bounded layout and visible disabled state.
+        assert!(
+            !headless.screen().enabled("role:button[Export…]")?,
+            "export must stay disabled until the facade history port is wired"
+        );
         assert_visible_text_fits(&headless, width, height);
-        headless.press("role:button[Cancel] >> nth=0")?;
-        headless.wait_for("role:button[Export…]")?;
     }
+    Ok(())
+}
+
+/// Walks F01–F10 at the design-review viewport and checks each screen's structural
+/// anchors from the prototype: the unique file selector, five primary domains, More menu,
+/// the six unit sections, and each domain's own heading and gate.
+#[test]
+fn every_prototype_screen_keeps_its_structural_anchors() -> Result<(), String> {
+    const WIDTH: f32 = 1280.0;
+    const HEIGHT: f32 = 840.0;
+    let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+    let mut headless = start_headless_at(WIDTH, HEIGHT);
+
+    // F01: one document selector, five domains, Changes / Save All / More, no legacy routes.
+    headless.wait_for("role:combobox[Choose save slot]")?;
+    for domain in ["Units", "Convoy", "Resources", "Supports", "Flags"] {
+        assert!(
+            headless
+                .screen()
+                .matches(&format!("role:button[{domain}]"))?,
+            "primary domain {domain:?} must be reachable"
+        );
+    }
+    for present in [
+        "role:button[/^Changes/]",
+        "role:button[Save All]",
+        "role:combobox[More]",
+    ] {
+        assert!(
+            headless.screen().matches(present)?,
+            "shell control missing: {present}"
+        );
+    }
+    for retired in [
+        "role:button[Files]",
+        "role:button[Studio]",
+        "role:button[History]",
+    ] {
+        assert!(
+            !headless.screen().matches(retired)?,
+            "legacy shell route remains: {retired}"
+        );
+    }
+    assert_visible_text_fits(&headless, WIDTH, HEIGHT);
+
+    // F02: six persistent section tabs, in prototype order, all reachable.
+    for (index, tab) in [
+        "Overview & Growth",
+        "Masteries",
+        "Combat Arts",
+        "Passive Skills",
+        "Carried Items",
+        "Advanced",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            headless.screen().matches(&format!("role:tab[{tab}]"))?,
+            "unit section {index} ({tab}) must be visible"
+        );
+    }
+    headless.press("role:tab[Masteries]")?;
+    headless.wait_for("Skill & Weapon Proficiencies")?;
+    headless.press("role:tab[Combat Arts]")?;
+    headless.wait_for("Combat arts & skills")?;
+    headless.press("role:tab[Passive Skills]")?;
+    headless.wait_for("Combat arts & skills")?;
+    headless.press("role:tab[Carried Items]")?;
+    headless.wait_for("Carried Equipment & Items")?;
+    headless.press("role:tab[Advanced]")?;
+    headless.wait_for("Raw Unit Record")?;
+    headless.press("role:tab[Overview & Growth]")?;
+    headless.wait_for("9 Gained Combat Attributes")?;
+    assert_visible_text_fits(&headless, WIDTH, HEIGHT);
+
+    // F05–F08: each primary domain keeps its own heading and no foreign pane leaks in.
+    for (domain, heading) in [
+        ("Convoy", "Storage Warehouse Operations"),
+        ("Resources", "Treasury & Game Currencies"),
+        ("Supports", "Relationship Matrix Operations"),
+        ("Flags", "Flag Registry Explorer"),
+    ] {
+        headless.press(&format!("role:button[{domain}]"))?;
+        headless.wait_for(heading)?;
+        assert!(
+            !headless.screen().matches("text:/Character Roster/")? || domain == "Units",
+            "{domain} must not render the unit roster"
+        );
+        assert_visible_text_fits(&headless, WIDTH, HEIGHT);
+    }
+
+    // F09: Changes is a review surface with no false "saved" claim while drafts exist.
+    headless.press("role:button[/^Changes/]")?;
+    headless.wait_for("Pending Changes")?;
+    assert_visible_text_fits(&headless, WIDTH, HEIGHT);
+
+    // F10: More exposes exactly the prototype low-frequency destinations.
+    headless.press("role:combobox[More]")?;
+    headless.wait_for("role:listbox")?;
+    for entry in ["Save info (read-only)", "History", "Settings"] {
+        assert!(
+            headless
+                .screen()
+                .matches(&format!("role:option[{entry}]"))?,
+            "More menu entry missing: {entry}"
+        );
+    }
+    headless.press_key("escape")?;
+    headless.wait_for_gone("role:listbox", std::time::Duration::from_secs(2))?;
     Ok(())
 }

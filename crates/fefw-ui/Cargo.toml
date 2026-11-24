@@ -7,6 +7,7 @@ rust-version.workspace = true
 [dependencies]
 fefw-core = { workspace = true }
 fefw-assets = { workspace = true }
+fefw-catalog-bridge = { workspace = true }
 # `svg` is the only NSH feature this editor needs: icons render from inline SVG markup.
 nsh-core = { workspace = true, features = ["svg"] }
 # Default features pull the code editor, syntax highlighter, terminal, rich-text, plot,

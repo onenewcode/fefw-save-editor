@@ -19,10 +19,26 @@ use nsh_core::prelude::*;
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    BadgeVariant, ButtonSize, ButtonVariant, DataTableLabels, DataTableProps, ProjectionCache,
-    TableColumnDef, card_panel, category_filter_bar, project_cached, search_input_box_with_change,
-    ui_badge, ui_button, ui_data_table,
+    BadgeVariant, DataTableLabels, DataTableProps, ProjectionCache, TableColumnDef, card_panel,
+    category_filter_bar, project_cached, search_input_box_with_change, ui_badge, ui_data_table,
 };
+
+#[path = "flags_projection.rs"]
+pub mod projection;
+
+use self::projection::{
+    FlagOccurrenceKey, FlagSemantics, FlagSort, FlagWriteCapabilities, FlagWriteGates,
+    compare_flags,
+};
+
+/// Capabilities supplied by the application port.
+///
+/// WP02 has not injected `WorkspaceApplication` flag capabilities yet, so production remains
+/// read-only instead of promoting catalog membership into boolean-write evidence.
+#[must_use]
+pub const fn application_flag_write_capabilities() -> FlagWriteCapabilities {
+    FlagWriteCapabilities::UNAVAILABLE
+}
 
 /// Semantic category filter for flag enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,7 +88,7 @@ impl FlagCategoryFilter {
     }
 }
 
-/// Distinguishes single-bit toggle flags from multi-bit integer / counter flags.
+/// Presentation-only distinction retained for callers of the legacy display model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlagValueType {
     Boolean,
@@ -86,21 +102,34 @@ pub struct FlagItemDisplay {
     pub hash: u32,
     pub map_index: usize,
     pub entry_index: usize,
+    pub occurrence: u32,
     pub hex_str: String,
     pub name: String,
     pub search_text: String,
     pub category: FlagCategory,
     pub value: i32,
     pub is_wide: bool,
+    pub semantics: FlagSemantics,
+    pub gates: FlagWriteGates,
 }
 
 impl FlagItemDisplay {
     #[must_use]
     pub fn value_type(&self) -> FlagValueType {
-        if self.is_wide || self.value > 1 || self.value < 0 {
-            FlagValueType::Numeric
-        } else {
+        if self.semantics.is_verified_boolean() {
             FlagValueType::Boolean
+        } else {
+            FlagValueType::Numeric
+        }
+    }
+
+    #[must_use]
+    pub fn key(&self) -> FlagOccurrenceKey {
+        FlagOccurrenceKey {
+            hash: self.hash,
+            map_index: u32::try_from(self.map_index).unwrap_or(u32::MAX),
+            entry_index: u32::try_from(self.entry_index).unwrap_or(u32::MAX),
+            occurrence: self.occurrence,
         }
     }
 }
@@ -124,24 +153,44 @@ fn extract_flags(state: Stored<AppState>) -> Vec<FlagItemDisplay> {
         let Some(save) = &s.save_file else {
             return Vec::new();
         };
+        let capabilities = application_flag_write_capabilities();
         let registry = save.flags();
         let mut items = Vec::new();
 
         for (map_idx, map) in registry.maps.iter().enumerate() {
+            let mut occurrences = std::collections::HashMap::<u32, u32>::new();
             for (entry_idx, entry) in map.flags.iter().enumerate() {
+                let occurrence = occurrences.entry(entry.hash).or_default();
                 let (name, category) = s.flag_display_info(entry.hash);
                 let search_text = format!("{name} {}", s.flag_search_text(entry.hash));
+                let map_index = u32::try_from(map_idx).unwrap_or(u32::MAX);
+                let entry_index = u32::try_from(entry_idx).unwrap_or(u32::MAX);
+                let projected = projection::project_flag(
+                    FlagOccurrenceKey {
+                        hash: entry.hash,
+                        map_index,
+                        entry_index,
+                        occurrence: *occurrence,
+                    },
+                    entry.is_wide,
+                    entry.value,
+                    capabilities,
+                );
+                *occurrence += 1;
                 items.push(FlagItemDisplay {
                     row_key: format!("flag:{map_idx}:{entry_idx}:{:08X}", entry.hash),
                     hash: entry.hash,
                     map_index: map_idx,
                     entry_index: entry_idx,
+                    occurrence: projected.key.occurrence,
                     hex_str: format!("0x{:08X}", entry.hash),
                     name,
                     search_text,
                     category,
                     value: entry.value,
                     is_wide: entry.is_wide,
+                    semantics: projected.semantics,
+                    gates: projected.gates,
                 });
             }
         }
@@ -201,14 +250,14 @@ fn filter_flags(
 #[allow(clippy::too_many_arguments)]
 pub fn flags_pane(
     state: Stored<AppState>,
-    status_text: Signal<Option<(String, bool)>>,
+    _status_text: Signal<Option<(String, bool)>>,
     compact: bool,
     search_query: Signal<String>,
     active_cat: Signal<usize>,
     current_page: Signal<usize>,
     page_size: Signal<usize>,
     sort_mode: Signal<usize>,
-    is_dirty: Signal<bool>,
+    _is_dirty: Signal<bool>,
 ) -> impl IntoElement {
     let flags_rev = signal(0usize);
 
@@ -231,23 +280,21 @@ pub fn flags_pane(
         title_text,
         desc_text,
         search_ph,
-        col_hash,
         col_name,
-        col_category,
-        col_value,
+        col_exact_value,
+        col_semantics,
+        col_hash,
         col_action,
-        toggle_lbl,
     ) = state.with(|s| {
         (
             s.t("flags.title"),
             s.t("flags.desc"),
             s.t("flags.search_placeholder"),
-            s.t("flags.col_hash"),
             s.t("flags.col_name"),
-            s.t("flags.col_category"),
-            s.t("flags.col_value"),
+            s.t("flags.col_exact_value"),
+            s.t("flags.col_semantics"),
+            s.t("flags.col_hash"),
             s.t("flags.col_action"),
-            s.t("action.toggle"),
         )
     });
     let table_labels = state.with(|s| DataTableLabels {
@@ -340,149 +387,184 @@ pub fn flags_pane(
     // Turning a page therefore reuses the parsed rows and only slices them.
     let projection: Rc<ProjectionCache<(usize, String, usize), FlagItemDisplay>> =
         Rc::new(RefCell::new(None));
-    let data_table_container = dynamic(move || {
-        let _ = flags_rev.get();
-        let _ = current_page.get();
-        let _ = page_size.get();
-        let query_str = search_query.get().trim().to_string();
-        let cat_filter = FlagCategoryFilter::from_index(active_cat.get());
-        let sort_key = sort_mode.get();
-        let key = (
-            flags_rev.get(),
-            query_str.clone(),
-            cat_filter as usize + sort_key * 1000,
-        );
+    let data_table_container =
+        dynamic(move || {
+            let _ = flags_rev.get();
+            let _ = current_page.get();
+            let _ = page_size.get();
+            let query_str = search_query.get().trim().to_string();
+            let cat_filter = FlagCategoryFilter::from_index(active_cat.get());
+            let sort_key = sort_mode.get();
+            let key = (
+                flags_rev.get(),
+                query_str.clone(),
+                cat_filter as usize + sort_key * 1000,
+            );
 
-        let filtered_flags = project_cached(&projection, key, || {
-            let all_flags = extract_flags(state);
-            let mut filtered_flags = filter_flags(all_flags, &query_str, cat_filter);
-            match sort_key {
-                0 => filtered_flags.sort_by_key(|flag| flag.hash),
-                _ => filtered_flags.sort_by(|a, b| {
-                    (a.value == 0)
-                        .cmp(&(b.value == 0))
-                        .then_with(|| b.value.cmp(&a.value))
-                        .then_with(|| a.hash.cmp(&b.hash))
-                }),
-            }
-            filtered_flags
-        });
-        let (hash_width, name_width, category_width, value_width) = if compact {
-            (90.0, 240.0, 90.0, 110.0)
-        } else {
-            (110.0, 360.0, 110.0, 130.0)
-        };
-        let columns = vec![
-            TableColumnDef::fixed(col_hash.clone(), hash_width),
-            TableColumnDef::fixed(col_name.clone(), name_width),
-            TableColumnDef::fixed(col_category.clone(), category_width),
-            TableColumnDef::fixed(col_value.clone(), value_width),
-            TableColumnDef::flex(col_action.clone()),
-        ];
-
-        let toggle_lbl_clone = toggle_lbl.clone();
-        let labels = DataTableLabels {
-            empty_message: table_labels.empty_message.clone(),
-            summary_template: table_labels.summary_template.clone(),
-            rows: table_labels.rows.clone(),
-            page_template: table_labels.page_template.clone(),
-            first: table_labels.first.clone(),
-            previous: table_labels.previous.clone(),
-            next: table_labels.next.clone(),
-            last: table_labels.last.clone(),
-        };
-
-        ui_data_table(DataTableProps {
-            columns,
-            items: filtered_flags,
-            current_page,
-            page_size,
-            labels,
-            row_key: Box::new(|flag| flag.row_key.clone()),
-            render_row: Box::new(move |flag: &FlagItemDisplay, _row_idx: usize| {
-                let hash = flag.hash;
-                let map_index = flag.map_index;
-                let entry_index = flag.entry_index;
-                let current_val = flag.value;
-                let is_active = current_val != 0;
-                let is_numeric = flag.value_type() == FlagValueType::Numeric;
-                let category = flag.category;
-
-                let cat_variant = category_badge_variant(category);
-
-                let state_label = if is_active {
-                    if is_numeric {
-                        format!(
-                            "{} ({current_val})",
-                            state.with(|s| s.t("flags.value_active"))
-                        )
-                    } else {
-                        state.with(|s| s.t("flags.value_active"))
-                    }
+            let filtered_flags = project_cached(&projection, key, || {
+                let all_flags = extract_flags(state);
+                let mut filtered_flags = filter_flags(all_flags, &query_str, cat_filter);
+                let order = if sort_key == 0 {
+                    FlagSort::Hash
                 } else {
-                    state.with(|s| s.t("flags.value_inactive"))
+                    FlagSort::Value
                 };
-                let state_badge = ui_badge(
-                    state_label,
-                    if is_active {
-                        BadgeVariant::Success
-                    } else {
-                        BadgeVariant::Default
-                    },
-                );
+                filtered_flags.sort_by(|left, right| {
+                    let left = projection::FlagProjection {
+                        key: left.key(),
+                        value: left.value,
+                        is_wide: left.is_wide,
+                        semantics: left.semantics,
+                        gates: left.gates,
+                    };
+                    let right = projection::FlagProjection {
+                        key: right.key(),
+                        value: right.value,
+                        is_wide: right.is_wide,
+                        semantics: right.semantics,
+                        gates: right.gates,
+                    };
+                    compare_flags(&left, &right, order)
+                });
+                filtered_flags
+            });
+            let (name_width, exact_val_width, semantics_width, hash_width) = if compact {
+                (200.0, 70.0, 110.0, 150.0)
+            } else {
+                (280.0, 90.0, 140.0, 200.0)
+            };
+            let columns = vec![
+                TableColumnDef::fixed(col_name.clone(), name_width),
+                TableColumnDef::fixed(col_exact_value.clone(), exact_val_width),
+                TableColumnDef::fixed(col_semantics.clone(), semantics_width),
+                TableColumnDef::fixed(col_hash.clone(), hash_width),
+                TableColumnDef::flex(col_action.clone()),
+            ];
 
-                // Toggling is reversible, so it never carries the destructive color.
-                let toggle_btn = ui_button(
-                    toggle_lbl_clone.clone(),
-                    ButtonVariant::Secondary,
-                    ButtonSize::Sm,
-                    move || {
-                        let next_val = if is_active { 0 } else { 1 };
-                        let status = state.with(|s| {
-                            match s.set_flag_at(map_index, entry_index, hash, next_val) {
-                                Ok(()) => s.status_message.clone(),
-                                Err(error) => Some((error, true)),
-                            }
-                        });
-                        status_text.set(status);
-                        // The root toolbar decides whether leaving needs confirmation from
-                        // this signal; a flag edit must mark the workspace dirty.
-                        // The root toolbar decides whether leaving needs confirmation from
-                        // this signal; a flag edit must mark the workspace dirty.
-                        is_dirty.set(state.with(|s| s.is_dirty()));
-                        flags_rev.set(flags_rev.get().wrapping_add(1));
-                    },
-                );
+            let labels = DataTableLabels {
+                empty_message: table_labels.empty_message.clone(),
+                summary_template: table_labels.summary_template.clone(),
+                rows: table_labels.rows.clone(),
+                page_template: table_labels.page_template.clone(),
+                first: table_labels.first.clone(),
+                previous: table_labels.previous.clone(),
+                next: table_labels.next.clone(),
+                last: table_labels.last.clone(),
+            };
 
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        view().w(px(hash_width)).child(
-                            text(flag.hex_str.clone())
-                                .text_xs()
-                                .font_family("monospace")
-                                .text_color(colors::TEXT_MUTED),
+            ui_data_table(DataTableProps {
+                columns,
+                items: filtered_flags,
+                current_page,
+                page_size,
+                labels,
+                row_key: Box::new(|flag| flag.row_key.clone()),
+                render_row: Box::new(move |flag: &FlagItemDisplay, _row_idx: usize| {
+                    let map_index = flag.map_index;
+                    let entry_index = flag.entry_index;
+                    let category = flag.category;
+
+                    let cat_variant = category_badge_variant(category);
+                    let (state_label, state_variant) = match flag.semantics {
+                        FlagSemantics::VerifiedBoolean { on: true } => (
+                            state.with(|s| s.t("flags.value_active")),
+                            BadgeVariant::Success,
                         ),
-                    )
-                    .child(
-                        view().w(px(name_width)).child(
-                            text(flag.name.clone())
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(colors::TEXT_PRIMARY),
+                        FlagSemantics::VerifiedBoolean { on: false } => (
+                            state.with(|s| s.t("flags.value_inactive")),
+                            BadgeVariant::Default,
                         ),
-                    )
-                    .child(view().w(px(category_width)).child(ui_badge(
-                        state.with(|s| s.t(category.i18n_key())),
-                        cat_variant,
-                    )))
-                    .child(view().w(px(value_width)).child(state_badge))
-                    .child(view().flex_1().child(toggle_btn))
-            }),
-        })
-    });
+                        FlagSemantics::Numeric => {
+                            (format!("{}", flag.value), BadgeVariant::Warning)
+                        }
+                        FlagSemantics::Unknown { raw } => (
+                            format!("{} · {raw}", state.with(|s| s.t("flags.value_unverified"))),
+                            BadgeVariant::Warning,
+                        ),
+                    };
+                    let state_badge = ui_badge(state_label, state_variant);
+                    let action = match flag.semantics {
+                        FlagSemantics::VerifiedBoolean { on } => {
+                            let key = if on { "flags.set_off" } else { "flags.set_on" };
+                            view()
+                                .role(AccessibilityRole::Button)
+                                .label(state.with(|s| s.t(key)))
+                                .disabled(true)
+                                .child(
+                                    text(state.with(|s| s.t(key)))
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(colors::TEXT_MUTED),
+                                )
+                                .into_element()
+                        }
+                        FlagSemantics::Numeric => {
+                            text(state.with(|s| s.t("flags.numeric_read_only")))
+                                .text_xs()
+                                .text_color(colors::TEXT_MUTED)
+                                .into_element()
+                        }
+                        FlagSemantics::Unknown { .. } => {
+                            text(state.with(|s| s.t("flags.semantics_unverified")))
+                                .text_xs()
+                                .text_color(colors::TEXT_MUTED)
+                                .into_element()
+                        }
+                    };
+
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            view()
+                                .w(px(name_width))
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    text(flag.name.clone())
+                                        .truncate()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors::TEXT_PRIMARY),
+                                )
+                                .child(view().flex_row().items_center().gap(px(4.0)).child(
+                                    ui_badge(state.with(|s| s.t(category.i18n_key())), cat_variant),
+                                )),
+                        )
+                        .child(
+                            view().w(px(exact_val_width)).child(
+                                text(flag.value.to_string())
+                                    .text_xs()
+                                    .font_family("monospace")
+                                    .text_color(colors::TEXT_PRIMARY),
+                            ),
+                        )
+                        .child(view().w(px(semantics_width)).child(state_badge))
+                        .child(
+                            view()
+                                .w(px(hash_width))
+                                .flex_col()
+                                .child(
+                                    text(flag.hex_str.clone())
+                                        .text_xs()
+                                        .font_family("monospace")
+                                        .text_color(colors::TEXT_MUTED),
+                                )
+                                .child(
+                                    text(format!(
+                                        "GameUserData · M{map_index}:E{entry_index}:O{}",
+                                        flag.occurrence
+                                    ))
+                                    .text_xs()
+                                    .font_family("monospace")
+                                    .text_color(colors::TEXT_MUTED),
+                                ),
+                        )
+                        .child(view().flex_1().child(action))
+                }),
+            })
+        });
 
     view()
         .flex_col()

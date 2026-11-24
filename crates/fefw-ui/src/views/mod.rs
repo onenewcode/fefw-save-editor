@@ -14,13 +14,12 @@ pub mod pending_changes;
 pub mod supports;
 pub mod units;
 
-pub use convoy::convoy_pane;
 pub use economy::economy_pane;
-pub use files::{file_content_pane, files_list_pane};
+pub use files::{file_content_details, file_content_pane, files_list_pane};
 pub use flags::flags_pane;
 pub use history::history_pane;
 pub use pending_changes::pending_changes_pane;
-pub use supports::supports_pane;
+pub use supports::{SupportsViewState, supports_pane, supports_pane_with_state};
 pub use units::units_pane;
 
 pub(crate) fn number_input_labels(state: Stored<AppState>) -> NumberInputLabels {

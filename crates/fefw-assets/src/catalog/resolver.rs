@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use tracing::{debug, info};
 
+use super::capabilities::{CatalogCapabilitySnapshot, CatalogItemCapability, CatalogStackability};
 use super::model::*;
 use crate::error::{AssetError, Result};
 
@@ -56,6 +57,7 @@ pub struct CatalogResolver {
     support_char_pids: HashMap<String, u32>,
     known_item_hashes: HashSet<u32>,
     known_skill_ids: HashSet<u32>,
+    capabilities: CatalogCapabilitySnapshot,
 }
 
 struct CommonState {
@@ -85,6 +87,7 @@ impl std::fmt::Debug for CatalogResolver {
             .field("support_char_pids", &self.support_char_pids.len())
             .field("known_item_hashes", &self.known_item_hashes.len())
             .field("known_skill_ids", &self.known_skill_ids.len())
+            .field("capabilities", &self.capabilities.len())
             .finish()
     }
 }
@@ -108,6 +111,7 @@ impl CatalogResolver {
             support_char_pids: HashMap::new(),
             known_item_hashes: HashSet::new(),
             known_skill_ids: HashSet::new(),
+            capabilities: CatalogCapabilitySnapshot::empty(),
         }
     }
 
@@ -398,6 +402,13 @@ impl CatalogResolver {
         }
         let skills_count = archived.skills.len();
         let flags_count = archived.flags.len();
+        let capabilities =
+            CatalogCapabilitySnapshot::from_validated_archived(archived).map_err(|error| {
+                AssetError::Corrupted(format!(
+                    "catalog.rkyv at {:?} has invalid capability identities: {error}",
+                    rkyv_path
+                ))
+            })?;
 
         let _ = archived;
         match common_action {
@@ -420,6 +431,7 @@ impl CatalogResolver {
         self.archive_bytes = Some(bytes);
         self.known_item_hashes = known_item_hashes;
         self.known_skill_ids = known_skill_ids;
+        self.capabilities = capabilities;
         self.active_lang = lang.to_string();
 
         info!(
@@ -503,6 +515,21 @@ impl CatalogResolver {
             name: it.name.as_str(),
             kind: it.kind.as_str(),
         })
+    }
+
+    /// Language-free catalog capability snapshot for the active archive.
+    pub fn catalog_capabilities(&self) -> &CatalogCapabilitySnapshot {
+        &self.capabilities
+    }
+
+    /// Read-only capability for one known item. Holdings are not consulted.
+    pub fn item_capability(&self, iid_hash: u32) -> Option<&CatalogItemCapability> {
+        self.capabilities.item(iid_hash)
+    }
+
+    /// Stackability for one IID. A missing rule is Unknown, never a name-based guess.
+    pub fn item_stackability(&self, iid_hash: u32) -> CatalogStackability {
+        self.capabilities.stackability(iid_hash)
     }
 
     /// Skill display name lookup by SID hash.
@@ -711,6 +738,7 @@ impl CatalogResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::capabilities::CatalogCapabilityReason;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -800,6 +828,7 @@ mod tests {
         // Iron Sword 0xCAC4F645
         let item_name = resolver.item_name(0xCAC4F645);
         assert_eq!(item_name.as_ref(), "Iron Sword");
+        let en_fingerprint = resolver.catalog_capabilities().fingerprint();
 
         // Now switch to ja
         let ja_res = resolver.load_language(workspace_data_dir(), "ja");
@@ -807,6 +836,76 @@ mod tests {
 
         let ja_item = resolver.item_name(0xCAC4F645);
         assert_eq!(ja_item.as_ref(), "鉄の剣");
+        assert_eq!(
+            resolver.catalog_capabilities().fingerprint(),
+            en_fingerprint,
+            "shipped language catalogs must expose the same language-free rule fingerprint"
+        );
+    }
+
+    #[test]
+    fn test_catalog_capabilities_are_language_independent_and_read_only() {
+        let temp_dir = TestDataDir::new("rkyv_capabilities");
+        fs::create_dir_all(temp_dir.path().join("ja")).expect("create ja directory");
+
+        fn write_archive(root: &Path, lang: &str, name: &str) {
+            let mut archive = LanguageCatalogArchive {
+                lang: lang.to_string(),
+                units: vec![],
+                jobs: vec![],
+                items: vec![ItemDisplayInfo {
+                    hash: 0x1000_0001,
+                    name: name.to_string(),
+                    kind: "Consumable".to_string(),
+                }],
+                skills: vec![SkillDisplayInfo {
+                    hash: 0x2000_0001,
+                    sid: "SID_TEST".to_string(),
+                    name: name.to_string(),
+                }],
+                flags: vec![],
+                support_chars: vec![],
+            };
+            archive.sort_indices();
+            let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&archive)
+                .expect("serialize capability archive");
+            fs::write(root.join(lang).join("catalog.rkyv"), bytes)
+                .expect("write capability archive");
+        }
+
+        write_archive(temp_dir.path(), "en", "Potion");
+        write_archive(temp_dir.path(), "ja", "傷薬");
+
+        let mut resolver = CatalogResolver::new();
+        resolver.load_language(temp_dir.path(), "en").unwrap();
+        let en_fingerprint = resolver.catalog_capabilities().fingerprint();
+        let capability = resolver
+            .item_capability(0x1000_0001)
+            .expect("catalog items remain searchable without holdings");
+        assert_eq!(resolver.item_name(0x1000_0001).as_ref(), "Potion");
+        assert!(matches!(
+            capability.stackability,
+            CatalogStackability::Unknown(CatalogCapabilityReason::RuleMetadataUnavailable)
+        ));
+        assert!(!capability.allows_write());
+
+        resolver.load_language(temp_dir.path(), "ja").unwrap();
+        assert_eq!(
+            resolver.catalog_capabilities().fingerprint(),
+            en_fingerprint,
+            "switching language must not change the language-free rule fingerprint"
+        );
+        assert_eq!(resolver.item_name(0x1000_0001).as_ref(), "傷薬");
+        assert!(
+            !resolver
+                .item_capability(0x1000_0001)
+                .expect("item remains known")
+                .allows_write()
+        );
+        assert!(matches!(
+            resolver.item_stackability(0xDEAD_BEEF),
+            CatalogStackability::Unknown(CatalogCapabilityReason::UnknownItem)
+        ));
     }
 
     #[test]

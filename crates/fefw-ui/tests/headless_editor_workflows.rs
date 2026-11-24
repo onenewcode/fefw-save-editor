@@ -103,7 +103,7 @@ fn unit_lifecycle_numeric_stats_and_mastery_actions_publish() -> Result<(), Stri
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     // The add flow only offers characters that exist in the game catalog: open the dialog,
     // narrow the playable cast, pick a real character and a real class, then confirm.
     headless.press("id:roster-add >> role:button")?;
@@ -116,13 +116,13 @@ fn unit_lifecycle_numeric_stats_and_mastery_actions_publish() -> Result<(), Stri
     headless.wait_for("text:/Added Leda to the roster/")?;
     headless.wait_for("3 units")?;
     headless.wait_for("text:/Lv.1 Hunter/")?;
-    // The fresh record must not inherit the template's arts, skills, masteries, or items.
+
+    // Arts and Traits are separate local sections, both bound to the new record.
+    headless.press("role:tab[Combat Arts]")?;
     headless.wait_for("0 entries")?;
     headless.wait_for("text:/no combat arts or passive skills/")?;
-    assert!(
-        !headless.screen().matches("role:button[Max All (S+)]")?,
-        "a fresh character has no mastery rows to maximize"
-    );
+    headless.press("role:tab[Passive Skills]")?;
+    headless.wait_for("0 entries")?;
 
     // A character identity is unique: once Leda exists, the picker no longer offers her.
     headless.press("id:roster-add >> role:button")?;
@@ -135,28 +135,37 @@ fn unit_lifecycle_numeric_stats_and_mastery_actions_publish() -> Result<(), Stri
     headless.press("role:dialog[Add Character] >> role:button[Cancel]")?;
     headless.wait_for("3 units")?;
 
+    headless.press("role:tab[Overview & Growth]")?;
     headless.clear("label:Level")?;
     headless.type_text("label:Level", "17")?;
     headless.submit("label:Level")?;
     headless.wait_for("text:/The change was applied/")?;
     headless.wait_for("Unsaved Changes")?;
 
-    // The dense desktop layout keeps stats and masteries on screen together, so both
-    // batches are reachable without switching views.
-    headless.press("role:button[All Gained +50 (God Mode)]")?;
-    headless.wait_for("text:/All gained stats were set to 50/")?;
-    headless.press("role:button[Reset Gained to 0]")?;
-    headless.wait_for("Reset Gained Stats Confirmation")?;
-    headless.press(
-        "role:dialog[Reset Gained Stats Confirmation] >> role:button[Reset Gained to 0] >> nth=0",
-    )?;
-    headless.wait_for("text:/All gained stats were reset/")?;
+    // Growth and masteries no longer expose unverified writer batches. Their evidence reason
+    // remains readable while the unit record is selected.
+    headless.press("role:tab[Overview & Growth]")?;
+    headless.wait_for("text:/Read-back evidence is required for 9 Gained Combat Attributes/")?;
+    headless.press("role:tab[Masteries]")?;
+    headless.wait_for("text:/Read-back evidence is required for Skill & Weapon Proficiencies/")?;
+    assert!(
+        !headless
+            .screen()
+            .matches("role:button[All Gained +50 (God Mode)]")?,
+        "unverified gained-stat writers must not be reachable"
+    );
+    assert!(
+        !headless.screen().matches("role:button[Max All (S+)]")?,
+        "unverified mastery batch writers must not be reachable"
+    );
 
-    // Master the loaded unit, not the fresh blank one: switch back to an existing record first.
+    // Returning to an existing record keeps the selection stable across section switches.
     headless.press("role:button >> text:/^#01$/")?;
-    headless.wait_for("role:button[Max All (S+)]")?;
-    headless.press("role:button[Max All (S+)]")?;
-    headless.wait_for("text:/All masteries were set to maximum/")?;
+    headless.press("role:tab[Masteries]")?;
+    headless.wait_for("text:/Read-back evidence is required for Skill & Weapon Proficiencies/")?;
+    headless.press("role:tab[Overview & Growth]")?;
+    headless.wait_for("text:/Read-back evidence is required for 9 Gained Combat Attributes/")?;
+    headless.wait_for("label:Level")?;
 
     headless.press("id:roster-delete >> role:button")?;
     headless.wait_for("role:dialog[Delete Unit Confirmation]")?;
@@ -166,23 +175,37 @@ fn unit_lifecycle_numeric_stats_and_mastery_actions_publish() -> Result<(), Stri
 }
 
 #[test]
-fn convoy_search_filter_pagination_quantity_repair_and_clear_are_operational() -> Result<(), String>
-{
+fn convoy_partitions_held_rows_search_and_read_only_plan_are_operational() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Convoy Storage]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Convoy]")?;
     headless.wait_for("Storage Warehouse Operations")?;
-    headless.wait_for("Page 1 of 27")?;
-    headless.press("role:button[Next]")?;
-    headless.wait_for("Page 2 of 27")?;
-    headless.press("role:button[First]")?;
-    headless.wait_for("Page 1 of 27")?;
+    headless.wait_for("text:/60 \\/ 999 · 939 free/")?;
+    headless.wait_for("Page 1 of 2")?;
+    headless.wait_for("text:/Showing 1-50 of 60 entries/")?;
+    headless.wait_for("role:radio[Equipment & Items]")?;
+    headless.wait_for("role:radio[Materials & Supplies]")?;
+    assert!(
+        !headless.screen().matches("text:/Page 1 of 27/")?,
+        "the held-items table must not paint 1329 placeholder slots"
+    );
 
-    headless.type_text("Search item name, tag, or #slot…", "#1")?;
-    headless.wait_for("text:/Page 1 of/")?;
-    headless.wait_for("text:/Showing/")?;
+    headless.press("role:radio[Materials & Supplies]")?;
+    support::wait_selected(
+        &mut headless,
+        "role:radio[Materials & Supplies]",
+        "the stack partition must report the selected state",
+    )?;
+    headless.wait_for("text:/0 \\/ 330 held · fixed homes/")?;
+    headless.wait_for("No convoy slots match the current filter or search.")?;
+    headless.press("role:radio[Equipment & Items]")?;
+    headless.wait_for("Page 1 of 2")?;
+
+    headless.type_text("Search held item name, category, IID, or #slot…", "#1")?;
+    headless.wait_for("Page 1 of 1")?;
+    headless.wait_for("text:/Showing 1-1 of 1 entries/")?;
     headless.press("role:radio[Swords]")?;
     support::wait_selected(
         &mut headless,
@@ -191,18 +214,36 @@ fn convoy_search_filter_pagination_quantity_repair_and_clear_are_operational() -
     )?;
     headless.wait_for("No convoy slots match the current filter or search.")?;
     headless.press("role:radio[All] >> nth=0")?;
-    headless.wait_for("label:Quantity (1–99) 1")?;
+    headless.wait_for("Page 1 of 1")?;
+    headless.wait_for("text:/Metadata for main\\/Transporter\\/TransporterData is unavailable/")?;
+    headless.wait_for("text:/Plan preview only/")?;
+    for selector in [
+        "role:button[Max All Quantities (99x)]",
+        "role:button[Auto-Repair & Defragment]",
+        "role:button[Repair]",
+        "role:button[Clear]",
+    ] {
+        assert!(
+            !headless.screen().matches(selector)?,
+            "legacy convoy writer `{selector}` must not be mounted"
+        );
+    }
 
-    headless.clear("label:Quantity (1–99) 1")?;
-    headless.type_text("label:Quantity (1–99) 1", "42")?;
-    headless.submit("label:Quantity (1–99) 1")?;
-    headless.wait_for("text:/Slot #1 quantity updated/")?;
-    headless.press("role:button[Max All Quantities (99x)]")?;
-    headless.wait_for("text:/All convoy quantities are now 99/")?;
-    headless.press("role:button[Auto-Repair & Defragment]")?;
-    headless.wait_for("text:/The change was applied/")?;
-    headless.press("role:button[Clear] >> nth=0")?;
-    headless.wait_for("text:/The change was applied/")?;
+    headless.press("role:button[/^#1 /]")?;
+    headless.wait_for("Slot details")?;
+    headless.wait_for("Plan preview")?;
+    headless.wait_for("Copies to add")?;
+    assert!(
+        !headless.screen().enabled("role:button[Apply]")?,
+        "Apply must stay disabled without a verified writer"
+    );
+    headless.press("role:button[Preview]")?;
+    headless.wait_for("text:/unknown stackability rule/")?;
+    headless.wait_for("text:/no slot was changed/")?;
+    assert!(
+        !headless.screen().matches("text:/Unsaved Changes/")?,
+        "a preview must not publish a pending change"
+    );
     Ok(())
 }
 
@@ -210,9 +251,9 @@ fn convoy_search_filter_pagination_quantity_repair_and_clear_are_operational() -
 fn convoy_pager_disables_boundaries_and_keeps_the_shell_stable() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Convoy Storage]")?;
-    headless.wait_for("Page 1 of 27")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Convoy]")?;
+    headless.wait_for("Page 1 of 2")?;
 
     // First page: back-navigation is genuinely disabled, forward is not.
     assert!(
@@ -228,18 +269,14 @@ fn convoy_pager_disables_boundaries_and_keeps_the_shell_stable() -> Result<(), S
         "Next must stay enabled while pages remain"
     );
 
-    // The header and pager are rebuilt only when their inputs change, so walking pages keeps
-    // the same controls and the page counter advances one step at a time.
-    for page in 2..=4 {
-        headless.press("role:button[Next]")?;
-        headless.wait_for(&format!("Page {page} of 27"))?;
-        assert!(
-            headless.screen().enabled("role:button[Previous]")?,
-            "Previous must be enabled on page {page}"
-        );
-    }
-    headless.press("role:button[Last]")?;
-    headless.wait_for("Page 27 of 27")?;
+    // The held-items table has two pages of 50, so the boundary state is directly observable.
+    headless.press("role:button[Next]")?;
+    headless.wait_for("Page 2 of 2")?;
+    headless.wait_for("text:/Showing 51-60 of 60 entries/")?;
+    assert!(
+        headless.screen().enabled("role:button[Previous]")?,
+        "Previous must be enabled on page 2"
+    );
     assert!(
         !headless.screen().enabled("role:button[Next]")?,
         "Next must be disabled on the last page"
@@ -249,7 +286,7 @@ fn convoy_pager_disables_boundaries_and_keeps_the_shell_stable() -> Result<(), S
         "Last must be disabled on the last page"
     );
     headless.press("role:button[First]")?;
-    headless.wait_for("Page 1 of 27")?;
+    headless.wait_for("Page 1 of 2")?;
     Ok(())
 }
 
@@ -257,34 +294,34 @@ fn convoy_pager_disables_boundaries_and_keeps_the_shell_stable() -> Result<(), S
 fn convoy_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Convoy Storage]")?;
-    headless.wait_for("Page 1 of 27")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Convoy]")?;
+    headless.wait_for("Page 1 of 2")?;
 
     // Page position survives leaving the tab and returning.
     headless.press("role:button[Next]")?;
-    headless.wait_for("Page 2 of 27")?;
-    headless.press("role:button[Unit Studio]")?;
+    headless.wait_for("Page 2 of 2")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Convoy Storage]")?;
-    headless.wait_for("Page 2 of 27")?;
+    headless.press("role:button[Convoy]")?;
+    headless.wait_for("Page 2 of 2")?;
 
     // The page itself is per file: Chapter_One starts at page 1, Auto's page 2 returns.
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
-    headless.wait_for("Page 1 of 27")?;
-    headless.press("label:Previous File")?;
+    headless.wait_for("Page 1 of 2")?;
+    support::select_auto_file(&mut headless)?;
     headless.wait_for("text:/Auto/")?;
-    headless.wait_for("Page 2 of 27")?;
+    headless.wait_for("Page 2 of 2")?;
 
     // Changing the category returns the table to its first page.
     headless.press("role:radio[Swords]")?;
     headless.wait_for("text:/Page 1 of/")?;
     headless.press("role:radio[All] >> nth=0")?;
-    headless.wait_for("Page 1 of 27")?;
+    headless.wait_for("Page 1 of 2")?;
 
     // Search and category survive the same round trip.
-    headless.type_text("Search item name, tag, or #slot…", "#1")?;
+    headless.type_text("Search held item name, category, IID, or #slot…", "#1")?;
     headless.wait_for("text:/Page 1 of/")?;
     headless.wait_for("text:/Showing/")?;
     headless.press("role:radio[Swords]")?;
@@ -293,13 +330,13 @@ fn convoy_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), S
         "role:radio[Swords]",
         "the view `role:radio[Swords]` must report the selected state",
     )?;
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Convoy Storage]")?;
+    headless.press("role:button[Convoy]")?;
     assert_eq!(
         headless
             .screen()
-            .input_text("Search item name, tag, or #slot…")?,
+            .input_text("Search held item name, category, IID, or #slot…")?,
         Some("#1"),
         "the convoy query must survive tab switches"
     );
@@ -310,13 +347,13 @@ fn convoy_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), S
     )?;
 
     // Another file starts clean and must not inherit this file's table state.
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
-    headless.wait_for("Page 1 of 27")?;
+    headless.wait_for("Page 1 of 2")?;
     assert_eq!(
         headless
             .screen()
-            .input_text("Search item name, tag, or #slot…")?,
+            .input_text("Search held item name, category, IID, or #slot…")?,
         Some(""),
         "a file switch must start the convoy table with an empty query"
     );
@@ -327,12 +364,12 @@ fn convoy_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), S
     )?;
 
     // Returning restores this file's table state.
-    headless.press("label:Previous File")?;
+    support::select_auto_file(&mut headless)?;
     headless.wait_for("text:/Auto/")?;
     assert_eq!(
         headless
             .screen()
-            .input_text("Search item name, tag, or #slot…")?,
+            .input_text("Search held item name, category, IID, or #slot…")?,
         Some("#1"),
         "returning to a file must restore its convoy query"
     );
@@ -349,135 +386,159 @@ fn convoy_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), S
         "role:radio[100]",
         "choosing 100 rows must select that page size",
     )?;
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Convoy Storage]")?;
+    headless.press("role:button[Convoy]")?;
     support::wait_selected(
         &mut headless,
         "role:radio[100]",
         "the rows-per-page choice must survive tab switches",
     )?;
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
     support::wait_selected(
         &mut headless,
         "role:radio[50]",
         "another file must start with the default page size",
     )?;
-    headless.press("label:Previous File")?;
+    support::select_auto_file(&mut headless)?;
     headless.wait_for("text:/Auto/")?;
     support::wait_selected(
         &mut headless,
         "role:radio[100]",
         "returning to a file must restore its rows-per-page choice",
     )?;
-    Ok(())
-}
 
-#[test]
-fn convoy_quantity_drafts_survive_navigation_and_presets() -> Result<(), String> {
-    let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
-    let mut headless = start_headless();
-    let input = "label:Quantity (1–99) 1";
+    // Restore two pages before selecting a row, so the detail panel cannot cover the pager.
+    headless.press("role:radio[50]")?;
+    headless.wait_for("Page 1 of 1")?;
 
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Convoy Storage]")?;
-    headless.wait_for("Storage Warehouse Operations")?;
-    headless.wait_for(input)?;
-    headless.clear(input)?;
-    headless.type_text(input, "42")?;
-    headless.press_key("tab")?;
-    assert_eq!(
-        headless.screen().input_text(input)?,
-        Some("42"),
-        "Tab must keep the convoy draft text"
-    );
-    assert!(
-        headless.screen().matches("text:/Unsaved Changes/")?,
-        "Tab must leave the convoy draft pending"
-    );
-
-    headless.press("role:button[Unit Studio]")?;
+    // The selected physical slot is in the root per-file state as well. The detail panel is the
+    // observable proof: it disappears on a different file and returns on this one without a click.
+    headless.press("role:radio[All] >> nth=0")?;
+    headless.clear("Search held item name, category, IID, or #slot…")?;
+    headless.wait_for("Page 1 of 2")?;
+    headless.press("role:button[/^#1 /]")?;
+    headless.wait_for("Slot details")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Convoy Storage]")?;
-    headless.wait_for(input)?;
-    assert_eq!(
-        headless.screen().input_text(input)?,
-        Some("42"),
-        "convoy quantity draft must survive a tab switch"
-    );
-
-    headless.press("label:Next File")?;
+    headless.press("role:button[Convoy]")?;
+    headless.wait_for("Slot details")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
-    headless.press("label:Previous File")?;
-    headless.wait_for(r"text:/Auto \(1/4\)/")?;
-    headless.press("role:button[Convoy Storage]")?;
-    headless.wait_for(input)?;
-    assert_eq!(
-        headless.screen().input_text(input)?,
-        Some("42"),
-        "convoy quantity draft must survive a file switch"
-    );
+    headless.wait_for("Select a row to inspect its raw identity and plan preview.")?;
+    support::select_auto_file(&mut headless)?;
+    headless.wait_for("text:/Auto/")?;
+    headless.wait_for("Slot details")?;
 
-    headless.press("role:button >> text:/^Changes/")?;
-    headless.wait_for("Unsettled inputs")?;
-    headless.wait_for("text:/Slot #1 · [A-Za-z]/")?;
-    let pending = headless.screen().texts().join("\n");
+    // The partition is retained through the injected root port as well.
+    headless.press("role:radio[Materials & Supplies]")?;
+    support::wait_selected(
+        &mut headless,
+        "role:radio[Materials & Supplies]",
+        "the stack partition must be selected before the round trip",
+    )?;
+    headless.press("role:button[Units]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Convoy]")?;
+    support::wait_selected(
+        &mut headless,
+        "role:radio[Materials & Supplies]",
+        "the partition must survive a tab switch",
+    )?;
+    support::select_next_file(&mut headless)?;
+    headless.wait_for("text:/Chapter_One/")?;
+    support::wait_selected(
+        &mut headless,
+        "role:radio[Equipment & Items]",
+        "another file must start in the regular partition",
+    )?;
+    support::select_auto_file(&mut headless)?;
+    headless.wait_for("text:/Auto/")?;
+    support::wait_selected(
+        &mut headless,
+        "role:radio[Materials & Supplies]",
+        "returning to a file must restore its partition",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn convoy_plan_preview_publishes_no_writer_and_is_not_a_draft() -> Result<(), String> {
+    let app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+    let auto = app.workspace().expect("synthetic workspace").join("Auto");
+    let before = std::fs::read(&auto).map_err(|error| error.to_string())?;
+    let mut headless = start_headless();
+
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Convoy]")?;
+    headless.wait_for("Storage Warehouse Operations")?;
+    headless.wait_for("Page 1 of 2")?;
+    headless.press("role:button[/^#1 /]")?;
+    headless.wait_for("Slot details")?;
+    headless.wait_for("Plan preview")?;
+    headless.wait_for("Copies to add")?;
     assert!(
-        pending.contains("Quantity (1–99)")
-            && pending.contains("Slot #1 · ")
-            && pending.contains("42"),
-        "the convoy draft must be locatable in Changes: {pending}"
+        !headless.screen().matches("label:Quantity (1–99) 1")?,
+        "the new convoy view must not mount a legacy quantity draft"
     );
-    headless.press("role:button[Unit Studio]")?;
-    headless.wait_for("Character Roster")?;
-    headless.press("role:button[Convoy Storage]")?;
-    headless.wait_for(input)?;
-
-    headless.press("role:button[Max All Quantities (99x)]")?;
-    headless.wait_for("text:/All convoy quantities are now 99/")?;
-    assert_eq!(
-        headless.screen().input_text(input)?,
-        Some("99"),
-        "Max All must reset the mounted convoy input"
+    assert!(
+        !headless.screen().enabled("role:button[Apply]")?,
+        "Apply must stay disabled without the typed ConvoyPlan command"
+    );
+    headless.press("role:button[Preview]")?;
+    headless.wait_for("text:/unknown stackability rule/")?;
+    headless.wait_for("text:/no slot was changed/")?;
+    assert!(
+        headless.screen().matches("All changes saved")?,
+        "a rejected preview must not dirty the workspace"
     );
 
-    headless.press("role:button[Unit Studio]")?;
+    // The selected slot, not a draft, is what survives navigation.
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Convoy Storage]")?;
-    headless.wait_for(input)?;
+    headless.press("role:button[Convoy]")?;
+    headless.wait_for("Slot details")?;
+    let after = std::fs::read(&auto).map_err(|error| error.to_string())?;
     assert_eq!(
-        headless.screen().input_text(input)?,
-        Some("99"),
-        "the cleared convoy draft must not come back after navigation"
+        before, after,
+        "a plan preview must never write the save file"
     );
     Ok(())
 }
 
 #[test]
-fn clearing_a_convoy_slot_removes_its_quantity_draft() -> Result<(), String> {
-    let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+fn convoy_quantity_anomaly_is_read_only_and_has_no_clear_writer() -> Result<(), String> {
+    let app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+    let auto = app.workspace().expect("synthetic workspace").join("Auto");
+    let before = std::fs::read(&auto).map_err(|error| error.to_string())?;
     let mut headless = start_headless();
-    let input = "label:Quantity (1–99) 1";
 
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Convoy Storage]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Convoy]")?;
     headless.wait_for("Storage Warehouse Operations")?;
-    headless.wait_for(input)?;
-    headless.clear(input)?;
-    headless.type_text(input, "42")?;
-
-    headless.press("role:button[Clear] >> nth=0")?;
-    headless.wait_for("text:/The change was applied/")?;
-    headless.press("role:button >> text:/^Changes/")?;
-    headless.wait_for("text:/Unsettled inputs: 0/")?;
+    headless.wait_for("Page 1 of 2")?;
+    headless.press("role:button[/^#1 /]")?;
+    headless.wait_for("Slot details")?;
+    headless.wait_for("text:/Qty 5 ≠ 1 · preserved read-only/")?;
+    headless.wait_for("text:/preserved read-only/")?;
     assert!(
-        !headless.screen().matches(r"text:/Quantity \(1–99\)/")?,
-        "clearing the slot must remove its quantity draft row"
+        !headless.screen().matches("role:button[Clear]")?,
+        "the anomaly must not expose a legacy clear writer"
     );
-
-    headless.press("role:button[Save All]")?;
-    headless.wait_for("text:/Saved version #/")?;
+    assert!(
+        !headless.screen().matches("label:Quantity (1–99) 1")?,
+        "an anomalous regular slot must not expose an editable quantity"
+    );
+    assert!(
+        !headless.screen().enabled("role:button[Apply]")?,
+        "an anomalous regular slot must stay read-only"
+    );
+    let after = std::fs::read(&auto).map_err(|error| error.to_string())?;
+    assert_eq!(
+        before, after,
+        "viewing an anomaly must preserve the original bytes"
+    );
     Ok(())
 }
 
@@ -494,7 +555,7 @@ fn toolbar_changes_count_updates_after_each_domain_commit() -> Result<(), String
     headless.wait_for(r"text:/Changes \(1\)/")?;
 
     // A draft added while already dirty must also increment the same projection.
-    headless.press("role:button[Treasury & Rules]")?;
+    headless.press("role:button[Resources]")?;
     headless.wait_for("Treasury & Game Currencies")?;
     headless.clear("label:Gold Treasury")?;
     headless.type_text("label:Gold Treasury", "123")?;
@@ -511,7 +572,7 @@ fn toolbar_changes_count_updates_after_each_domain_commit() -> Result<(), String
     headless.type_text("label:Renown EXP", "11")?;
     headless.wait_for(r"text:/Changes \(3\)/")?;
 
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("label:Level")?;
 
     // Both commits publish the same generic status text; the count must still refresh.
@@ -527,8 +588,8 @@ fn economy_campaign_controls_are_operational() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Treasury & Rules]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Resources]")?;
     headless.wait_for("Treasury & Game Currencies")?;
 
     headless.press("role:button[Max All Currencies]")?;
@@ -562,8 +623,8 @@ fn economy_max_all_resets_mounted_currency_drafts() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Treasury & Rules]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Resources]")?;
     headless.wait_for("Treasury & Game Currencies")?;
 
     headless.clear("label:Gold Treasury")?;
@@ -597,9 +658,9 @@ fn economy_max_all_resets_mounted_currency_drafts() -> Result<(), String> {
     // A no-op preset at cap must remove the draft without leaving a fake unsaved state.
     headless.press("role:button[Save All]")?;
     headless.wait_for("text:/Saved version #/")?;
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Treasury & Rules]")?;
+    headless.press("role:button[Resources]")?;
     headless.wait_for("Treasury & Game Currencies")?;
     headless.clear("label:Gold Treasury")?;
     headless.type_text("label:Gold Treasury", "123")?;
@@ -620,8 +681,8 @@ fn supports_and_flags_expose_working_search_filters_and_actions() -> Result<(), 
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Support Matrix]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Supports]")?;
     headless.wait_for("Relationship Matrix Operations")?;
     headless.type_text("Search character names…", "Leda")?;
     headless.press("role:radio[S Rank] >> nth=0")?;
@@ -630,10 +691,22 @@ fn supports_and_flags_expose_working_search_filters_and_actions() -> Result<(), 
         "role:radio[S Rank] >> nth=0",
         "the view `role:radio[S Rank] >> nth=0` must report the selected state",
     )?;
+    headless.wait_for("text:/No support pairs match the current filter or search./")?;
+    assert_eq!(
+        headless.screen().input_text("Search character names…")?,
+        Some("Leda"),
+        "the S filter must keep the query and return no achieved conversations"
+    );
     headless.press("role:button[Max All Affinity Points (3200)]")?;
-    headless.press("role:button[Unlock All C/B/A/S Conversations]")?;
+    assert!(
+        !headless
+            .screen()
+            .enabled("role:button[Unlock All C/B/A/S Conversations]")?,
+        "conversation batch unlock must stay disabled without a typed capability"
+    );
+    headless.wait_for("text:/Conversation batch unlock is unavailable/")?;
 
-    headless.press("role:button[Flag Registry]")?;
+    headless.press("role:button[Flags]")?;
     headless.wait_for("Flag Registry Explorer")?;
     headless.type_text("Search flag name or 0xHash…", "ABCD")?;
     headless.press("role:radio[Met] >> nth=0")?;
@@ -643,33 +716,42 @@ fn supports_and_flags_expose_working_search_filters_and_actions() -> Result<(), 
         "the view `role:radio[Met] >> nth=0` must report the selected state",
     )?;
     headless.press("role:radio[All] >> nth=0")?;
-    headless.press("role:button[Toggle] >> nth=0")?;
-    headless.wait_for("text:/The change was applied/")?;
+    assert!(
+        !headless.screen().texts().contains(&"Toggle"),
+        "an unverified flag must not expose an executable Toggle"
+    );
+    headless.wait_for("text:/Numeric flag — read only/")?;
     Ok(())
 }
 
 #[test]
-fn a_first_flag_toggle_marks_the_workspace_dirty_and_guards_leaving() -> Result<(), String> {
-    let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+fn unknown_numeric_and_boolean_flags_are_read_only_with_no_toggle() -> Result<(), String> {
+    let app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+    let path = app.workspace().expect("synthetic workspace").join("Auto");
+    let mut save = fefw_core::domain::SaveFile::from_file(&path).map_err(|e| e.to_string())?;
+    save.set_flag(0x0000_0010, 1)
+        .map_err(|error| error.to_string())?;
+    // The synthetic 0xABCD0101 flag carries an exact numeric value; this added 0/1 flag
+    // would be boolean-shaped but has no typed write capability.
+    save.save_atomic(&path, 3)
+        .map_err(|error| error.to_string())?;
+    let _guard = app;
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
-    headless.wait_for_gone("Unsaved Changes", Duration::from_secs(2))?;
-
-    headless.press("role:button[Flag Registry]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Flags]")?;
     headless.wait_for("Flag Registry Explorer")?;
-    // One toggle from a clean workspace must raise the root dirty badge, not only the pane's
-    // own revision, because the toolbar uses that signal to decide whether to confirm leaving.
-    headless.press("role:button[Toggle] >> nth=0")?;
-    headless.wait_for("text:/The change was applied/")?;
-    headless.wait_for("Unsaved Changes")?;
-
-    headless.press("role:button[Open Folder]")?;
-    headless.wait_for("Change Save Folder?")?;
-    headless.press("role:button[Cancel] >> nth=0")?;
-    headless.wait_for_gone("Change Save Folder?", Duration::from_secs(2))?;
+    headless.wait_for("text:/Numeric flag — read only/")?;
     assert!(
-        headless.screen().matches("text:/Flag Registry Explorer/")?,
-        "cancelling the leave decision must keep the flag workspace"
+        !headless.screen().texts().contains(&"Toggle"),
+        "an unverified flag must not expose an executable Toggle"
+    );
+
+    headless.type_text("Search flag name or 0xHash…", "0x00000010")?;
+    headless.wait_for("text:/Unverified value · 1/")?;
+    headless.wait_for("text:/Semantics unverified — read only/")?;
+    assert!(
+        !headless.screen().texts().contains(&"Toggle"),
+        "an unverified boolean must not expose an executable Toggle"
     );
     Ok(())
 }
@@ -678,8 +760,8 @@ fn a_first_flag_toggle_marks_the_workspace_dirty_and_guards_leaving() -> Result<
 fn flag_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Flag Registry]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Flags]")?;
     headless.wait_for("Flag Registry Explorer")?;
     // The synthetic save has a single flag entry, so this fixture can prove query/category
     // retention but not page retention (there is no second page).
@@ -692,9 +774,9 @@ fn flag_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), Str
         "the view `role:radio[Met] >> nth=0` must report the selected state",
     )?;
 
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Flag Registry]")?;
+    headless.press("role:button[Flags]")?;
     assert_eq!(
         headless
             .screen()
@@ -708,7 +790,7 @@ fn flag_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), Str
         "the flag category must survive tab switches",
     )?;
 
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
     assert_eq!(
         headless
@@ -723,7 +805,7 @@ fn flag_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), Str
         "a file switch must reset the flag category",
     )?;
 
-    headless.press("label:Previous File")?;
+    support::select_auto_file(&mut headless)?;
     headless.wait_for("text:/Auto/")?;
     assert_eq!(
         headless
@@ -764,21 +846,21 @@ fn flag_table_page_and_rows_restore_per_file() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
 
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Flag Registry]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Flags]")?;
     headless.wait_for("Flag Registry Explorer")?;
     headless.wait_for("text:/Page 1 of 2/")?;
     headless.press("role:button[Next]")?;
     headless.wait_for("Page 2 of 2")?;
 
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Flag Registry]")?;
+    headless.press("role:button[Flags]")?;
     headless.wait_for("text:/Page 2 of 2/")?;
 
     // Chapter_One also has two pages but starts on page 1: a carried-over page 2 would show
     // "Page 2 of 2" here, so "Page 1 of 2" proves the per-file page restore.
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
     headless.wait_for("text:/Page 1 of 2/")?;
     support::wait_selected(
@@ -786,7 +868,7 @@ fn flag_table_page_and_rows_restore_per_file() -> Result<(), String> {
         "role:radio[50]",
         "another file must start with the default flag page size",
     )?;
-    headless.press("label:Previous File")?;
+    support::select_auto_file(&mut headless)?;
     headless.wait_for("text:/Auto/")?;
     headless.wait_for("text:/Page 2 of 2/")?;
 
@@ -797,15 +879,15 @@ fn flag_table_page_and_rows_restore_per_file() -> Result<(), String> {
         "choosing 100 rows must select the flag page size",
     )?;
     headless.wait_for("text:/Page 1 of 1/")?;
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Flag Registry]")?;
+    headless.press("role:button[Flags]")?;
     support::wait_selected(
         &mut headless,
         "role:radio[100]",
         "the flag rows-per-page choice must survive a tab switch",
     )?;
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
     support::wait_selected(
         &mut headless,
@@ -813,7 +895,7 @@ fn flag_table_page_and_rows_restore_per_file() -> Result<(), String> {
         "another file must start with the default flag page size",
     )?;
     headless.wait_for("text:/Page 1 of 2/")?;
-    headless.press("label:Previous File")?;
+    support::select_auto_file(&mut headless)?;
     headless.wait_for("text:/Auto/")?;
     support::wait_selected(
         &mut headless,
@@ -827,8 +909,8 @@ fn flag_table_page_and_rows_restore_per_file() -> Result<(), String> {
 fn support_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Support Matrix]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Supports]")?;
     headless.wait_for("Relationship Matrix Operations")?;
 
     // The synthetic save has fewer than 50 support pairs, so this fixture proves query/rank
@@ -841,9 +923,9 @@ fn support_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), 
         "the view `role:radio[S Rank] >> nth=0` must report the selected state",
     )?;
 
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Support Matrix]")?;
+    headless.press("role:button[Supports]")?;
     assert_eq!(
         headless.screen().input_text("Search character names…")?,
         Some("Leda"),
@@ -855,7 +937,7 @@ fn support_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), 
         "the support rank filter must survive tab switches",
     )?;
 
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
     assert_eq!(
         headless.screen().input_text("Search character names…")?,
@@ -868,7 +950,7 @@ fn support_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), 
         "a file switch must reset the support rank filter",
     )?;
 
-    headless.press("label:Previous File")?;
+    support::select_auto_file(&mut headless)?;
     headless.wait_for("text:/Auto/")?;
     assert_eq!(
         headless.screen().input_text("Search character names…")?,
@@ -894,8 +976,8 @@ fn support_points_edit_uses_stable_pair_and_persists_after_save() -> Result<(), 
         catalog.support_point_hashes().iter().copied().collect();
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Support Matrix]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Supports]")?;
     headless.wait_for("Relationship Matrix Operations")?;
     let label = "label:/Points/ >> nth=0";
     headless.wait_for(label)?;
@@ -927,17 +1009,17 @@ fn support_point_drafts_survive_navigation_and_presets() -> Result<(), String> {
     let mut headless = start_headless();
     let input = "label:/Points/ >> nth=0";
 
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Support Matrix]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Supports]")?;
     headless.wait_for("Relationship Matrix Operations")?;
     headless.wait_for(input)?;
     headless.clear(input)?;
     headless.type_text(input, "1234")?;
 
     // Leaving the tab and returning must restore the uncommitted text.
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Support Matrix]")?;
+    headless.press("role:button[Supports]")?;
     headless.wait_for(input)?;
     assert_eq!(
         headless.screen().input_text(input)?,
@@ -955,16 +1037,16 @@ fn support_point_drafts_survive_navigation_and_presets() -> Result<(), String> {
             && pending.contains("1234"),
         "the support draft must be locatable in Changes: {pending}"
     );
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Support Matrix]")?;
+    headless.press("role:button[Supports]")?;
     headless.wait_for(input)?;
 
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
-    headless.press("label:Previous File")?;
+    support::select_auto_file(&mut headless)?;
     headless.wait_for(r"text:/Auto \(1/4\)/")?;
-    headless.press("role:button[Support Matrix]")?;
+    headless.press("role:button[Supports]")?;
     headless.wait_for(input)?;
     assert_eq!(
         headless.screen().input_text(input)?,
@@ -1010,9 +1092,9 @@ fn support_point_drafts_survive_navigation_and_presets() -> Result<(), String> {
         !after_preset.contains("1234"),
         "the preset must clear the support draft: {after_preset}"
     );
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Support Matrix]")?;
+    headless.press("role:button[Supports]")?;
     headless.wait_for(input)?;
     assert_eq!(
         headless.screen().input_text(input)?,
@@ -1025,9 +1107,9 @@ fn support_point_drafts_survive_navigation_and_presets() -> Result<(), String> {
         "Max All must reset the sibling mounted support input"
     );
 
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Support Matrix]")?;
+    headless.press("role:button[Supports]")?;
     headless.wait_for(input)?;
     assert_eq!(
         headless.screen().input_text(input)?,
@@ -1047,8 +1129,8 @@ fn support_numeric_draft_commits_on_enter_only_not_tab() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Support Matrix]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Supports]")?;
     headless.wait_for("Relationship Matrix Operations")?;
     let input = "label:/Points/ >> nth=0";
     headless.wait_for(input)?;
@@ -1071,9 +1153,9 @@ fn support_numeric_draft_commits_on_enter_only_not_tab() -> Result<(), String> {
         headless.screen().matches("text:/Modified fields: 0/")?,
         "Tab must leave the value as a draft, not a pending domain change"
     );
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Support Matrix]")?;
+    headless.press("role:button[Supports]")?;
     headless.wait_for(input)?;
     headless.submit(input)?;
     headless.wait_for("text:/Support points applied to pending changes/")?;
@@ -1086,7 +1168,7 @@ fn support_bond_titles_use_the_active_interface_language() -> Result<(), String>
     let mut headless = start_headless();
 
     headless.wait_for("角色阵容")?;
-    headless.press("role:button[羁绊支援矩阵]")?;
+    headless.press("role:button[支援]")?;
     headless.wait_for("羁绊关系矩阵操作")?;
 
     // Support ids are language-free canonical English identifiers; the character list and the
@@ -1108,64 +1190,136 @@ fn support_bond_titles_use_the_active_interface_language() -> Result<(), String>
 }
 
 #[test]
-fn carried_items_can_be_added_and_removed() -> Result<(), String> {
-    let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
-    let mut headless = start_headless();
+fn carried_items_preview_only_and_forged_entries_are_blocked() -> Result<(), String> {
+    let app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+    let auto = app.workspace().expect("synthetic workspace").join("Auto");
+    let forged = fefw_core::domain::CarriedItem::forged(0x5001, [0xAB; 8]);
+    let normal = fefw_core::domain::CarriedItem::normal(0x5002);
+    let mut save =
+        fefw_core::domain::SaveFile::from_file(&auto).map_err(|error| error.to_string())?;
+    save.write_carried_items(0, &[forged.clone(), normal.clone()])
+        .map_err(|error| error.to_string())?;
+    std::fs::write(&auto, save.to_bytes(3).map_err(|error| error.to_string())?)
+        .map_err(|error| error.to_string())?;
 
-    headless.wait_for("Combat arts & skills")?;
+    let mut headless = start_headless();
+    headless.press("role:tab[Carried Items]")?;
     headless.wait_for("Carried Equipment & Items")?;
+    headless.wait_for("role:button[Swap] >> nth=0")?;
+
+    assert!(
+        !headless.screen().enabled("role:button[Swap] >> nth=0")?,
+        "an extended 0x61 entry must not expose Swap"
+    );
+    assert!(
+        !headless
+            .screen()
+            .enabled("role:button[/^Remove/] >> nth=0")?,
+        "an extended 0x61 entry must not expose Remove"
+    );
+    headless
+        .wait_for("role:button[/Read-back evidence is required for Carried Equipment & Items/]")?;
+
     headless.press("role:button[Add] >> nth=0")?;
     headless.wait_for("Search item name or id")?;
     headless.type_text("label:Search item name or id", "Sword")?;
+    support::wait_input_text(&mut headless, "label:Search item name or id", "Sword")?;
+    let _ = headless.settle();
     headless.wait_for("id:item-option-0")?;
     headless.press("id:item-option-0")?;
-    headless.wait_for("text:/Carried items updated/")?;
-    headless.wait_for("Unsaved Changes")?;
+    headless.wait_for("role:button[/^Apply/]")?;
+    assert!(
+        !headless.screen().enabled("role:button[/^Apply/]")?,
+        "preview-only carried-item Apply must stay disabled"
+    );
+    headless.wait_for("text:/Read-back evidence is required for Carried Equipment & Items/")?;
+    headless.press("role:button[Cancel] >> nth=0")?;
+    headless.wait_for_gone("Search item name or id", Duration::from_secs(3))?;
 
-    headless.wait_for("role:button[Swap]")?;
-    headless.press("role:button[Swap] >> nth=0")?;
-    headless.wait_for("Search item name or id")?;
-    headless.type_text("label:Search item name or id", "Sword")?;
-    headless.wait_for("id:item-option-0")?;
-    headless.press("id:item-option-0")?;
-    headless.wait_for("text:/Carried items updated/")?;
+    headless.press("role:button >> text:/^Changes/")?;
+    headless.wait_for("No Pending Changes")?;
+    assert!(!headless.screen().enabled("role:button[Save All]")?);
 
-    headless.press("role:button[Remove] >> nth=0")?;
-    headless.wait_for("text:/Carried items updated/")?;
+    let saved = fefw_core::domain::SaveFile::from_file(&auto).map_err(|error| error.to_string())?;
+    assert_eq!(
+        saved.unit_at(0).map_err(|error| error.to_string())?.items,
+        vec![forged, normal],
+        "preview-only carried-item interaction changed the stored working copy"
+    );
     Ok(())
 }
 
 #[test]
-fn learned_skill_lists_add_and_remove_entries() -> Result<(), String> {
-    let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
-    let mut headless = start_headless();
-
-    headless.wait_for("Combat arts & skills")?;
-    headless.wait_for("Learned combat arts")?;
-    headless.press("role:button[Add…] >> nth=0")?;
-    support::open_skill_picker(&mut headless)?;
-    headless.type_text("label:Search skill name or id", "Battle Blow")?;
-    headless.wait_for("role:button >> text:/Battle Blow/ >> nth=0")?;
-    headless.press("role:button >> text:/Battle Blow/ >> nth=0")?;
-    headless.wait_for("text:/Skill entry updated/")?;
-    headless.wait_for("Unsaved Changes")?;
-
-    headless.press("role:button[Delete] >> nth=0")?;
-    headless.wait_for("text:/Skill entry updated/")?;
-    Ok(())
-}
-
-#[test]
-fn skill_entry_edit_replaces_one_stored_id_and_persists() -> Result<(), String> {
+fn learned_skill_add_is_preview_only_and_unknown_categories_cannot_confirm() -> Result<(), String> {
     let app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
+    headless.press("role:tab[Combat Arts]")?;
     headless.wait_for("Combat arts & skills")?;
-    // The fixture's first unit carries one equipped art and three equipped skills.
+    headless.wait_for("Equipped arts")?;
+    headless.press("role:button[Add…] >> nth=0")?;
+    support::open_skill_picker(&mut headless)?;
+
+    headless.type_text("label:Search skill name or id", "Battle Blow")?;
+    headless.wait_for("role:button >> text:/Battle Blow/ >> nth=0")?;
+    headless.wait_for("role:button[/Metadata is unavailable/]")?;
+    headless.press_key("down")?;
+    headless.press_key("return")?;
+    let _ = headless.settle();
+    assert!(
+        !headless.screen().matches("role:button[/^Apply/]")?,
+        "an unknown-category candidate must not produce a previewable selection"
+    );
+
+    headless.clear("label:Search skill name or id")?;
+    headless.type_text("label:Search skill name or id", "0xCD7E6704")?;
+    headless.wait_for("role:button >> text:/0xCD7E6704/")?;
+    assert!(
+        !headless
+            .screen()
+            .accessibility_state("id:skill-option-0")?
+            .disabled
+    );
+    headless.press("id:skill-option-0")?;
+    headless.wait_for("role:button[/^Apply/]")?;
+    assert!(
+        !headless.screen().enabled("role:button[/^Apply/]")?,
+        "preview-only learned-skill Apply must stay disabled"
+    );
+    headless.wait_for("text:/Read-back evidence is required for Combat arts & skills/")?;
+    headless.press("role:button[Cancel] >> nth=0")?;
+    headless.wait_for_gone("Search skill name or id", Duration::from_secs(3))?;
+
+    headless.press("role:button >> text:/^Changes/")?;
+    headless.wait_for("No Pending Changes")?;
+    let saved = fefw_core::domain::SaveFile::from_file(
+        app.workspace().expect("synthetic workspace").join("Auto"),
+    )
+    .map_err(|error| error.to_string())?;
+    let unit = saved.unit_at(0).map_err(|error| error.to_string())?;
+    assert_eq!(
+        unit.skill_lists.first().and_then(|list| list.first()),
+        Some(&0xCD7E_6704),
+        "preview-only learned-skill interaction changed the stored equipped list"
+    );
+    assert!(
+        unit.skill_lists.get(5).is_none_or(Vec::is_empty),
+        "preview-only learned-skill interaction added a learned entry"
+    );
+    Ok(())
+}
+
+#[test]
+fn skill_entry_edit_previews_without_persisting() -> Result<(), String> {
+    let app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+    let mut headless = start_headless();
+
+    headless.press("role:tab[Combat Arts]")?;
+    headless.wait_for("Combat arts & skills")?;
     headless.wait_for("Equipped arts")?;
     headless.press("role:button[Edit] >> nth=0")?;
     support::open_skill_picker(&mut headless)?;
+
     // A blank picker lists named skills only; raw "Skill 0x…" placeholder rows are hidden.
     assert!(
         !headless
@@ -1182,7 +1336,6 @@ fn skill_entry_edit_replaces_one_stored_id_and_persists() -> Result<(), String> 
         "tooltip/description fragments must not appear as skill names"
     );
 
-    // Hex search accepts the same 0x/uppercase spelling the rows display.
     headless.type_text("label:Search skill name or id", "0x0046307E")?;
     headless.wait_for("role:button >> text:/0x0046307E/")?;
     assert_eq!(
@@ -1194,8 +1347,6 @@ fn skill_entry_edit_replaces_one_stored_id_and_persists() -> Result<(), String> 
     );
     headless.clear("label:Search skill name or id")?;
 
-    // Typing must filter the inline results without replacing the search field (the field used to
-    // be rebuilt on every keystroke, which lost focus and made the picker unusable).
     headless.type_text("label:Search skill name or id", "Battle")?;
     headless.wait_for("role:button >> text:/Battle Blow/ >> nth=0")?;
     assert!(
@@ -1211,45 +1362,49 @@ fn skill_entry_edit_replaces_one_stored_id_and_persists() -> Result<(), String> 
         Some("Battle"),
         "the search field keeps the text the user typed"
     );
+    headless.press_key("down")?;
+    headless.press_key("return")?;
+    let _ = headless.settle();
+    assert!(
+        !headless.screen().matches("role:button[/^Apply/]")?,
+        "unclassified Battle Blow must never become an editable replacement"
+    );
+    headless.press("role:button[Cancel] >> nth=0")?;
+    headless.wait_for_gone("Search skill name or id", Duration::from_secs(3))?;
 
-    headless.press("role:button >> text:/Battle Blow/ >> nth=0")?;
-    headless.wait_for("text:/Skill entry updated/")?;
-    headless.wait_for("Unsaved Changes")?;
-    headless.press("role:button[Save All]")?;
-    headless.wait_for("text:/version #2/")?;
+    // The Traits destination has its own leaf call and can produce a replacement preview.
+    headless.press("role:tab[Passive Skills]")?;
+    headless.wait_for("Equipped skills")?;
+    headless.press("role:button[Edit] >> nth=0")?;
+    support::open_skill_picker(&mut headless)?;
+    headless.type_text("label:Search skill name or id", "0x30B2CCB8")?;
+    headless.wait_for("role:button >> text:/0x30B2CCB8/")?;
+    headless.press("id:skill-option-0")?;
+    headless.wait_for("role:button[/^Apply/]")?;
+    assert!(
+        !headless.screen().enabled("role:button[/^Apply/]")?,
+        "preview-only equipped-skill Apply must stay disabled"
+    );
+    headless.wait_for("text:/Read-back evidence is required for Combat arts & skills/")?;
+    headless.press("role:button[Cancel] >> nth=0")?;
+    headless.wait_for_gone("Search skill name or id", Duration::from_secs(3))?;
 
-    // The edit must land in the stored record, not only in the on-screen projection.
+    headless.press("role:button >> text:/^Changes/")?;
+    headless.wait_for("No Pending Changes")?;
     let saved = fefw_core::domain::SaveFile::from_file(
         app.workspace().expect("synthetic workspace").join("Auto"),
     )
     .map_err(|error| error.to_string())?;
     let unit = saved.unit_at(0).map_err(|error| error.to_string())?;
-    let stored = unit
-        .skill_lists
-        .first()
-        .and_then(|list| list.first())
-        .copied();
-    assert_ne!(
-        stored,
-        Some(0xCD7E_6704),
-        "the saved record still holds the previous skill id"
-    );
-    // The replacement must be the id the picker offered for that name, not an arbitrary value.
-    let mut catalog = fefw_assets::CatalogResolver::new();
-    catalog
-        .load_active_language("en")
-        .map_err(|error| error.to_string())?;
-    let stored = stored.ok_or_else(|| "the saved record lost its first skill entry".to_string())?;
     assert_eq!(
-        catalog.skill_name(stored).as_ref(),
-        "Battle Blow",
-        "the stored id is not the skill the picker chose"
+        unit.skill_lists.first().and_then(|list| list.first()),
+        Some(&0xCD7E_6704),
+        "the arts preview changed the stored equipped list"
     );
-    // The other entries of the record are untouched.
     assert_eq!(
         unit.skill_lists.get(1),
         Some(&vec![0x1C38_6B31u32, 0x30B2_CCB8, 0x2564_4F52]),
-        "editing one entry changed a neighbouring list"
+        "the traits preview changed the stored equipped list"
     );
     Ok(())
 }
@@ -1258,12 +1413,13 @@ fn skill_entry_edit_replaces_one_stored_id_and_persists() -> Result<(), String> 
 fn skill_picker_highlight_is_exposed_as_selected() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = support::start_headless_desktop();
+    headless.press("role:tab[Combat Arts]")?;
     headless.wait_for("Combat arts & skills")?;
     headless.press("role:button[Edit] >> nth=0")?;
     support::open_skill_picker(&mut headless)?;
     headless.type_text("label:Search skill name or id", "Battle")?;
-    headless.wait_for("id:skill-option-0")?;
-    headless.wait_for("id:skill-option-1")?;
+    headless.wait_for("role:button >> text:/Battle Blow/ >> nth=0")?;
+    headless.wait_for("role:button >> text:/Battle Blow/ >> nth=1")?;
 
     support::wait_deselected(
         &mut headless,
@@ -1288,7 +1444,11 @@ fn skill_picker_highlight_is_exposed_as_selected() -> Result<(), String> {
         "moving Down must move the exposed selection to the next result",
     )?;
     headless.press_key("return")?;
-    headless.wait_for("text:/Skill entry updated/")?;
+    let _ = headless.settle();
+    assert!(
+        !headless.screen().matches("role:button[/^Apply/]")?,
+        "highlighting an unclassified result must not confirm it"
+    );
     Ok(())
 }
 
@@ -1296,6 +1456,7 @@ fn skill_picker_highlight_is_exposed_as_selected() -> Result<(), String> {
 fn skill_picker_result_rows_are_not_tab_stops() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = support::start_headless_desktop();
+    headless.press("role:tab[Combat Arts]")?;
     headless.wait_for("Combat arts & skills")?;
 
     headless.press("role:button[Edit] >> nth=0")?;
@@ -1315,11 +1476,12 @@ fn skill_picker_result_rows_are_not_tab_stops() -> Result<(), String> {
             .any(|(id, command)| *id == row && matches!(command, nsh_core::Command::Focus)),
         "Tab must not land on a skill result row"
     );
-    // With genuinely unfocusable rows, Return after Tab cannot apply the first row.
+    // With genuinely unfocusable rows, Return after Tab cannot preview the first row either.
     headless.press_key("return")?;
+    let _ = headless.settle();
     assert!(
-        !headless.screen().matches("text:/Skill entry updated/")?,
-        "Return after Tab must not apply a result row that never received focus"
+        !headless.screen().matches("role:button[/^Apply/]")?,
+        "Return after Tab must not preview a result row that never received focus"
     );
     Ok(())
 }
@@ -1329,55 +1491,38 @@ fn skill_picker_supports_keyboard_selection_and_escape() -> Result<(), String> {
     let app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
+    headless.press("role:tab[Combat Arts]")?;
     headless.wait_for("Combat arts & skills")?;
-    headless.press("role:button[Edit] >> nth=0")?;
+    headless.press("role:button[Add…] >> nth=0")?;
     support::open_skill_picker(&mut headless)?;
     // The search field autofocuses; the keyboard path is live before any click.
 
     // Return does nothing until the user has explicitly moved the highlight.
     headless.press_key("return")?;
     assert!(
-        !headless.screen().matches("text:/Skill entry updated/")?
+        !headless.screen().matches("role:button[/^Apply/]")?
             && !headless.screen().matches("text:/Unsaved Changes/")?,
         "Return without navigation must not select a skill"
     );
 
-    headless.type_text("label:Search skill name or id", "Battle")?;
-    headless.wait_for("role:button >> text:/Battle Blow/ >> nth=0")?;
-    // Up starts at the last match, Down wraps to the first, Return applies that first match.
+    headless.type_text("label:Search skill name or id", "0xCD7E6704")?;
+    headless.wait_for("role:button >> text:/0xCD7E6704/")?;
+    // Up starts at the last match, Down wraps to the first, Return previews that first match.
     headless.press_key("up")?;
     headless.press_key("down")?;
     headless.press_key("return")?;
-    headless.wait_for("text:/Skill entry updated/")?;
-    headless.wait_for("Unsaved Changes")?;
-    headless.press("role:button[Save All]")?;
-    headless.wait_for("text:/version #2/")?;
-    let saved = fefw_core::domain::SaveFile::from_file(
-        app.workspace().expect("synthetic workspace").join("Auto"),
-    )
-    .map_err(|error| error.to_string())?;
-    let stored = saved
-        .unit_at(0)
-        .map_err(|error| error.to_string())?
-        .skill_lists
-        .first()
-        .and_then(|list| list.first())
-        .copied()
-        .ok_or_else(|| "the saved record lost its first skill entry".to_string())?;
-    let mut catalog = fefw_assets::CatalogResolver::new();
-    catalog
-        .load_active_language("en")
-        .map_err(|error| error.to_string())?;
-    assert_eq!(
-        catalog.skill_name(stored).as_ref(),
-        "Battle Blow",
-        "keyboard Up then Down must wrap to the first match"
+    headless.wait_for("role:button[/^Apply/]")?;
+    assert!(
+        !headless.screen().enabled("role:button[/^Apply/]")?,
+        "keyboard preview must not enable the evidence-gated Apply action"
+    );
+    headless.wait_for("text:/Read-back evidence is required for Combat arts & skills/")?;
+    assert!(
+        !headless.screen().matches("text:/Unsaved Changes/")?,
+        "keyboard preview must not publish a skill change"
     );
 
     // Escape closes the picker while focus is inside it.
-    headless.press("role:button[Edit] >> nth=0")?;
-    support::open_skill_picker(&mut headless)?;
-    headless.type_text("label:Search skill name or id", "Battle")?;
     headless.press_key("escape")?;
     headless.wait_for_gone("label:Search skill name or id", Duration::from_secs(10))?;
     headless.press_key("down")?;
@@ -1387,7 +1532,7 @@ fn skill_picker_supports_keyboard_selection_and_escape() -> Result<(), String> {
         !headless.screen().matches("label:Search skill name or id")?,
         "picker key bindings must not leak after Escape"
     );
-    headless.press("role:button[Edit] >> nth=0")?;
+    headless.press("role:button[Add…] >> nth=0")?;
     support::open_skill_picker(&mut headless)?;
     assert_eq!(
         headless
@@ -1396,47 +1541,63 @@ fn skill_picker_supports_keyboard_selection_and_escape() -> Result<(), String> {
         Some(""),
         "reopening the picker must start with an empty query"
     );
+    headless.press_key("escape")?;
+    headless.wait_for_gone("label:Search skill name or id", Duration::from_secs(10))?;
+
+    headless.press("role:button >> text:/^Changes/")?;
+    headless.wait_for("No Pending Changes")?;
+    let saved = fefw_core::domain::SaveFile::from_file(
+        app.workspace().expect("synthetic workspace").join("Auto"),
+    )
+    .map_err(|error| error.to_string())?;
+    assert_eq!(
+        saved
+            .unit_at(0)
+            .map_err(|error| error.to_string())?
+            .skill_lists
+            .get(5),
+        Some(&Vec::new()),
+        "the keyboard preview wrote a learned entry"
+    );
     Ok(())
 }
 
 #[test]
-fn skill_picker_returns_focus_to_its_change_button() -> Result<(), String> {
+fn skill_picker_cancel_keeps_its_trigger_reachable() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = support::start_headless_desktop();
 
-    headless.wait_for("Combat arts & skills")?;
-    headless.press("role:button[Edit] >> nth=0")?;
+    headless.press("role:tab[Combat Arts]")?;
+    headless.wait_for("Equipped arts")?;
+    headless.press("role:button[Add…] >> nth=0")?;
     support::open_skill_picker(&mut headless)?;
-    // The blank picker prompts for a query instead of dumping the catalog.
-    headless.type_text("label:Search skill name or id", "Absolute")?;
-    headless.wait_for("role:button >> text:/Absolute Defense/ >> nth=0")?;
+    headless.type_text("label:Search skill name or id", "0xCD7E6704")?;
+    headless.wait_for("role:button >> text:/0xCD7E6704/")?;
     headless.press_key("down")?;
     headless.press_key("return")?;
-    headless.wait_for("text:/Skill entry updated/")?;
-    headless.wait_for_gone("Search skill name or id", Duration::from_secs(3))?;
-
-    // Reopening the same picker shows the applied Absolute Defense as the current entry (the
-    // checkmark only shows on the edited entry).
-    headless.press("role:button[Edit] >> nth=0")?;
-    support::open_skill_picker(&mut headless)?;
-    headless.type_text("label:Search skill name or id", "Absolute")?;
-    headless.wait_for("text:/✓ Absolute Defense/")?;
+    headless.wait_for("role:button[/^Apply/]")?;
+    assert!(!headless.screen().enabled("role:button[/^Apply/]")?);
 
     // The in-row Cancel button closes the picker and keeps focus for Return to reopen it.
     headless.press("role:button[Cancel] >> nth=0")?;
     headless.wait_for_gone("Search skill name or id", Duration::from_secs(3))?;
-    headless.press("role:button[Edit] >> nth=0")?;
+    headless.press("role:button[Add…] >> nth=0")?;
     support::open_skill_picker(&mut headless)?;
-    headless.type_text("label:Search skill name or id", "Absolute")?;
-    headless.wait_for("text:/✓ Absolute Defense/")?;
+    assert_eq!(
+        headless
+            .screen()
+            .input_text("label:Search skill name or id")?,
+        Some(""),
+        "reopening the picker must start with an empty query"
+    );
 
-    // Escape closes and returns focus too.
+    // Escape closes the reopened picker; the trigger remains reachable.
     headless.press_key("escape")?;
     headless.wait_for_gone("Search skill name or id", Duration::from_secs(3))?;
-    headless.press("role:button[Edit] >> nth=0")?;
+    headless.press("role:button[Add…] >> nth=0")?;
     support::open_skill_picker(&mut headless)?;
-    headless.type_text("label:Search skill name or id", "Absolute")?;
-    headless.wait_for("text:/✓ Absolute Defense/")?;
+    headless.press_key("escape")?;
+    headless.wait_for_gone("Search skill name or id", Duration::from_secs(3))?;
     Ok(())
 }
 
@@ -1445,17 +1606,26 @@ fn skill_picker_autofocuses_its_search_field() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
+    headless.press("role:tab[Combat Arts]")?;
     headless.wait_for("Combat arts & skills")?;
-    headless.press("role:button[Edit] >> nth=0")?;
+    headless.press("role:button[Add…] >> nth=0")?;
     support::open_skill_picker(&mut headless)?;
 
-    // No click: the picker's search field takes focus when it opens, so Down moves the
-    // highlight and Return applies it.
+    // No click: the picker's search field takes focus when it opens, so typing filters,
+    // Down moves the highlight and Return previews without an explicit focus action.
+    headless.type_text("label:Search skill name or id", "0xCD7E6704")?;
+    headless.wait_for("role:button >> text:/0xCD7E6704/")?;
     headless.press_key("down")?;
     headless.press_key("return")?;
-    headless.wait_for("text:/Skill entry updated/")?;
-    headless.wait_for("Unsaved Changes")?;
+    headless.wait_for("role:button[/^Apply/]")?;
+    assert!(
+        !headless.screen().enabled("role:button[/^Apply/]")?,
+        "the autofocused keyboard path must remain preview-only"
+    );
+    headless.wait_for("text:/Read-back evidence is required for Combat arts & skills/")?;
+    headless.press_key("escape")?;
     headless.wait_for_gone("Search skill name or id", Duration::from_secs(3))?;
+    assert!(!headless.screen().matches("text:/Unsaved Changes/")?);
     Ok(())
 }
 
@@ -1464,11 +1634,17 @@ fn skill_picker_keys_do_not_hijack_other_fields() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
+    headless.press("role:tab[Combat Arts]")?;
     headless.wait_for("Combat arts & skills")?;
     headless.press("role:button[Edit] >> nth=0")?;
     support::open_skill_picker(&mut headless)?;
 
-    // Leaving the picker open must not intercept Return meant for another field.
+    // Closing the picker must retire its key handlers. A later Return in a field from another
+    // section belongs to that field and must not preview or apply the hidden skill picker.
+    headless.press_key("escape")?;
+    headless.wait_for_gone("Search skill name or id", Duration::from_secs(10))?;
+    headless.press("role:tab[Overview & Growth]")?;
+    headless.wait_for("label:Level")?;
     headless.clear("label:Level")?;
     headless.type_text("label:Level", "42")?;
     headless.press_key("return")?;
@@ -1476,9 +1652,12 @@ fn skill_picker_keys_do_not_hijack_other_fields() -> Result<(), String> {
     headless.wait_for("text:/The change was applied/")?;
     headless.wait_for("Unsaved Changes")?;
     assert!(
-        !headless.screen().matches("text:/Skill entry updated/")?,
-        "Return in the Level field must not apply a skill"
+        !headless.screen().matches("role:button[/^Apply/]")?,
+        "Return in the Level field must not preview a skill replacement"
     );
+    headless.press("role:tab[Combat Arts]")?;
+    headless.wait_for("Combat arts & skills")?;
+    headless.press("role:button[Edit] >> nth=0")?;
     support::open_skill_picker(&mut headless)?;
     Ok(())
 }
@@ -1521,11 +1700,11 @@ fn escape_does_not_cancel_a_draft_after_its_field_unmounts() -> Result<(), Strin
     headless.wait_for("Unsaved Changes")?;
 
     // Switching domains unmounts the focused field; a retained cancel closure must not fire.
-    headless.press("role:button[Convoy Storage]")?;
-    headless.wait_for("Convoy Storage")?;
+    headless.press("role:button[Convoy]")?;
+    headless.wait_for("Storage Warehouse Operations")?;
     headless.press_key("escape")?;
 
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("label:Level")?;
     assert_eq!(
         headless.screen().input_text("label:Level")?,
@@ -1582,14 +1761,23 @@ fn unit_numeric_drafts_survive_record_switches() -> Result<(), String> {
     headless.wait_for("label:Level")?;
     headless.clear("label:Level")?;
     headless.type_text("label:Level", "150")?;
-    headless.clear("label:Strength")?;
-    headless.type_text("label:Strength", "99")?;
+    headless.clear("label:EXP")?;
+    headless.type_text("label:EXP", "9999")?;
     headless.wait_for(r"text:/Changes \(2\)/")?;
 
+    // Evidence-gated fields are read-only; the legal numeric drafts remain the only writers.
+    headless.press("role:tab[Overview & Growth]")?;
+    headless.wait_for("text:/Read-back evidence is required for 9 Gained Combat Attributes/")?;
+    assert!(
+        !headless.screen().matches("label:Strength")?,
+        "an evidence-gated stat must not expose a raw writer"
+    );
+    headless.press("role:tab[Overview & Growth]")?;
+
     // Switching page keeps the uncommitted text; it is not silently committed or dropped.
-    headless.press("role:button[Convoy Storage]")?;
+    headless.press("role:button[Convoy]")?;
     headless.wait_for("Storage Warehouse Operations")?;
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("label:Level")?;
     assert_eq!(
         headless.screen().input_text("label:Level")?,
@@ -1597,13 +1785,13 @@ fn unit_numeric_drafts_survive_record_switches() -> Result<(), String> {
         "a page switch must restore the Level draft"
     );
     assert_eq!(
-        headless.screen().input_text("label:Strength")?,
-        Some("99"),
-        "a page switch must restore the stat draft"
+        headless.screen().input_text("label:EXP")?,
+        Some("9999"),
+        "a page switch must restore the EXP draft"
     );
 
     // Switching file must not apply the draft to a lookalike record in another document.
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
     assert!(
         headless.screen().matches(r"text:/Changes \(2\)/")?,
@@ -1614,9 +1802,9 @@ fn unit_numeric_drafts_survive_record_switches() -> Result<(), String> {
         Some("150"),
         "a draft must not leak into another file"
     );
-    headless.press("label:Previous File")?;
+    support::select_auto_file(&mut headless)?;
     headless.wait_for(r"text:/Auto \(1/4\)/")?;
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("label:Level")?;
     assert_eq!(
         headless.screen().input_text("label:Level")?,
@@ -1629,7 +1817,7 @@ fn unit_numeric_drafts_survive_record_switches() -> Result<(), String> {
         headless.screen().matches("text:/Invalid draft/")?,
         "the restored out-of-range draft must still be labelled invalid"
     );
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("label:Level")?;
 
     // The drafts belong to record #01; the sibling record keeps its committed values. The
@@ -1647,9 +1835,9 @@ fn unit_numeric_drafts_survive_record_switches() -> Result<(), String> {
         |screen| matches!(screen.input_text("label:Level"), Ok(Some("150"))),
     )?;
     assert_eq!(
-        headless.screen().input_text("label:Strength")?,
-        Some("99"),
-        "an invalid stat draft must survive the record switch"
+        headless.screen().input_text("label:EXP")?,
+        Some("9999"),
+        "an invalid EXP draft must survive the record switch"
     );
     assert!(
         !headless.screen().matches("text:/The change was applied/")?,
@@ -1674,10 +1862,10 @@ fn unit_numeric_drafts_survive_record_switches() -> Result<(), String> {
         |screen| matches!(screen.input_text("label:Level"), Ok(Some("42"))),
     )?;
 
-    // Leave the stat draft clean for the rest of the shared fixture state.
-    headless.clear("label:Strength")?;
-    headless.type_text("label:Strength", "5")?;
-    headless.submit("label:Strength")?;
+    // Leave the numeric drafts clean for the rest of the shared fixture state.
+    headless.clear("label:EXP")?;
+    headless.type_text("label:EXP", "50")?;
+    headless.submit("label:EXP")?;
     Ok(())
 }
 
@@ -1710,7 +1898,7 @@ fn pending_changes_shows_and_discards_unit_drafts() -> Result<(), String> {
         "discarding the draft must remove its text"
     );
 
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("label:Level")?;
     assert_eq!(
         headless.screen().input_text("label:Level")?,
@@ -1737,47 +1925,34 @@ fn stat_presets_clear_stale_restored_drafts() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("label:Strength")?;
-    headless.clear("label:Strength")?;
-    headless.type_text("label:Strength", "30")?;
-    headless.press("role:button[All Gained +50 (God Mode)]")?;
-    headless.wait_for("text:/All gained stats were set to 50/")?;
-    assert_eq!(
-        headless.screen().input_text("label:Strength")?,
-        Some("50"),
-        "a preset must reset the live stat widget, not just the draft table"
+    headless.press("role:tab[Overview & Growth]")?;
+    headless.wait_for("text:/Read-back evidence is required for 9 Gained Combat Attributes/")?;
+    assert!(
+        !headless
+            .screen()
+            .matches("role:button[All Gained +50 (God Mode)]")?,
+        "an unverified stat preset must not be reachable"
     );
+    headless.press("role:tab[Overview & Growth]")?;
 
+    headless.clear("label:EXP")?;
+    headless.type_text("label:EXP", "140")?;
     headless.press("role:button >> text:/^#02$/")?;
-    support::wait_input_text(&mut headless, "label:Strength", "0")?;
     headless.press("role:button >> text:/^#01$/")?;
-    support::wait_input_text(&mut headless, "label:Strength", "50")?;
-    assert_eq!(
-        headless.screen().input_text("label:Strength")?,
-        Some("50"),
-        "a preset must invalidate the older stat draft instead of restoring it: {:?}",
-        headless.screen().input_text("label:Strength")?
-    );
-
-    // A direct commit publishes first and only then updates the row signal.
-    headless.clear("label:Strength")?;
-    headless.type_text("label:Strength", "31")?;
-    headless.submit("label:Strength")?;
-    headless.wait_for("text:/The gained stat was updated/")?;
-    assert_eq!(
-        headless.screen().input_text("label:Strength")?,
-        Some("31"),
-        "the live stat row must show the domain-confirmed value after commit"
-    );
-    headless.press("role:button >> text:/^#02$/")?;
-    support::wait_input_text(&mut headless, "label:Strength", "0")?;
-    headless.press("role:button >> text:/^#01$/")?;
-    support::wait_input_text(&mut headless, "label:Strength", "31")?;
-    assert_eq!(
-        headless.screen().input_text("label:Strength")?,
-        Some("31"),
-        "the committed stat value must survive a record round trip"
-    );
+    headless.wait_until(
+        "an EXP draft must survive a record round trip",
+        Duration::from_secs(10),
+        |screen| matches!(screen.input_text("label:EXP"), Ok(Some("140"))),
+    )?;
+    headless.clear("label:EXP")?;
+    headless.type_text("label:EXP", "31")?;
+    headless.submit("label:EXP")?;
+    headless.wait_for("text:/The change was applied/")?;
+    headless.wait_until(
+        "a committed EXP value must replace its draft",
+        Duration::from_secs(10),
+        |screen| matches!(screen.input_text("label:EXP"), Ok(Some("31"))),
+    )?;
     Ok(())
 }
 
@@ -1845,15 +2020,15 @@ fn discard_all_clears_drafts_across_the_directory() -> Result<(), String> {
         .map(str::to_owned);
     headless.clear("label:Level")?;
     headless.type_text("label:Level", "150")?;
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
     headless.press("role:button >> text:/^Changes/")?;
     headless.wait_for("text:/Auto.*Level/")?;
     headless.wait_for("text:/150/")?;
     headless.press("role:button[Discard All]")?;
     headless.wait_for("No Pending Changes")?;
-    headless.press("label:Previous File")?;
-    headless.press("role:button[Unit Studio]")?;
+    support::select_auto_file(&mut headless)?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("label:Level")?;
     assert_eq!(
         headless.screen().input_text("label:Level")?,
@@ -1871,7 +2046,7 @@ fn leaving_the_folder_protects_inactive_file_drafts() -> Result<(), String> {
     headless.wait_for("label:Level")?;
     headless.clear("label:Level")?;
     headless.type_text("label:Level", "150")?;
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
 
     headless.press("role:button[Open Folder]")?;
@@ -1879,9 +2054,9 @@ fn leaving_the_folder_protects_inactive_file_drafts() -> Result<(), String> {
     headless.press("role:dialog[Change Save Folder?] >> role:button[Cancel] >> nth=0")?;
     headless.wait_for_gone("Change Save Folder?", Duration::from_secs(5))?;
 
-    headless.press("label:Previous File")?;
+    support::select_auto_file(&mut headless)?;
     headless.wait_for(r"text:/Auto \(1/4\)/")?;
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("label:Level")?;
     assert_eq!(
         headless.screen().input_text("label:Level")?,
@@ -1914,15 +2089,24 @@ fn opening_another_folder_clears_roster_and_convoy_table_state() -> Result<(), S
     headless.wait_for("Character Roster")?;
     headless.type_text("label:Search character name", "Leda")?;
     headless.wait_for("Current character is not in the filtered results.")?;
-    headless.press("role:button[Convoy Storage]")?;
-    headless.wait_for("Page 1 of 27")?;
+    headless.press("role:button[Convoy]")?;
+    headless.wait_for("Page 1 of 2")?;
     headless.press("role:button[Next]")?;
-    headless.wait_for("Page 2 of 27")?;
-    headless.type_text("Search item name, tag, or #slot…", "Unknown Item")?;
+    headless.wait_for("Page 2 of 2")?;
+    headless.type_text(
+        "Search held item name, category, IID, or #slot…",
+        "Unknown Item",
+    )?;
     headless.wait_for("text:/Page 1 of 2/")?;
     headless.press("role:button[Next]")?;
     headless.wait_for("Page 2 of 2")?;
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:radio[Materials & Supplies]")?;
+    support::wait_selected(
+        &mut headless,
+        "role:radio[Materials & Supplies]",
+        "the partition must be remembered before another folder opens",
+    )?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
 
     headless.press("role:button[Open Folder]")?;
@@ -1950,17 +2134,22 @@ fn opening_another_folder_clears_roster_and_convoy_table_state() -> Result<(), S
         "a new folder must not inherit the previous folder's hidden-selection notice"
     );
 
-    headless.press("role:button[Convoy Storage]")?;
+    headless.press("role:button[Convoy]")?;
     // The pane mounts on the next frame; wait for its table before reading the search field, or
     // the read races the mount and sees no input at all.
-    headless.wait_for("Page 1 of 27")?;
+    headless.wait_for("Page 1 of 2")?;
     assert_eq!(
         headless
             .screen()
-            .input_text("Search item name, tag, or #slot…")?,
+            .input_text("Search held item name, category, IID, or #slot…")?,
         Some(""),
         "a new folder must not inherit the previous folder's convoy query"
     );
+    support::wait_selected(
+        &mut headless,
+        "role:radio[Equipment & Items]",
+        "a successful folder open must clear the previous convoy partition",
+    )?;
     Ok(())
 }
 
@@ -1971,17 +2160,25 @@ fn changes_review_lists_drafts_from_every_slot() -> Result<(), String> {
     headless.wait_for("label:Level")?;
     headless.clear("label:Level")?;
     headless.type_text("label:Level", "150")?;
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
+    if !headless.screen().matches("label:Level")? {
+        support::press_recovery_action(&mut headless, "File details")?;
+        headless.press("role:button[Back to Studio]")?;
+        headless.wait_for("label:Level")?;
+    }
     headless.clear("label:Level")?;
     headless.type_text("label:Level", "140")?;
     headless.press("role:button >> text:/^Changes/")?;
-    headless.wait_for("text:/Unsettled inputs: 2/")?;
+    headless.wait_for("Pending Changes")?;
+    headless.wait_for("Unsettled inputs")?;
     headless.wait_for("text:/Auto.*Level/")?;
     headless.wait_for("text:/Chapter_One.*Level/")?;
     headless.wait_for(r"text:/Changes \(2\)/")?;
-    headless.press("label:Previous File")?;
-    headless.wait_for("text:/Unsettled inputs: 2/")?;
+    support::select_auto_file(&mut headless)?;
+    headless.press("role:button >> text:/^Changes/")?;
+    headless.wait_for("Pending Changes")?;
+    headless.wait_for("text:/Auto.*Level/")?;
     headless.wait_for("text:/150/")?;
     headless.wait_for("text:/140/")?;
     Ok(())
@@ -1992,72 +2189,26 @@ fn mastery_drafts_survive_record_switches_and_presets() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("label:Swords")?;
-    headless.clear("label:Swords")?;
-    headless.type_text("label:Swords", "3000")?;
-    headless.clear("label:Lances")?;
-    headless.type_text("label:Lances", "3000")?;
-
-    headless.press("role:button >> text:/^#02$/")?;
-    headless.press("role:button >> text:/^#01$/")?;
-    assert_eq!(
-        headless.screen().input_text("label:Swords")?,
-        Some("3000"),
-        "an out-of-range mastery draft must survive the record switch"
-    );
-    assert_eq!(
-        headless.screen().input_text("label:Lances")?,
-        Some("3000"),
-        "a sibling mastery draft must survive the record switch"
-    );
-    headless.press("role:button >> text:/^Changes/")?;
-    headless.wait_for("Unsettled inputs")?;
-    let pending = headless.screen().texts().join("\n");
+    headless.press("role:tab[Masteries]")?;
+    headless.wait_for("text:/Read-back evidence is required for Skill & Weapon Proficiencies/")?;
     assert!(
-        pending.contains("Swords") && pending.contains("3000"),
-        "the mastery draft must be locatable in Changes: {pending}"
+        !headless.screen().matches("label:Swords")?,
+        "existing mastery must not expose an unverified writer"
     );
-    headless.press("role:button[Unit Studio]")?;
-    headless.wait_for("label:Swords")?;
-
-    headless.press("role:button[MAX] >> nth=0")?;
-    headless.wait_for("text:/Mastery was set to maximum/")?;
-    assert_eq!(
-        headless.screen().input_text("label:Swords")?,
-        Some("2560"),
-        "a row MAX must reset the live mastery widget"
-    );
-    assert_eq!(
-        headless.screen().input_text("label:Lances")?,
-        Some("3000"),
-        "a row MAX must keep the sibling draft"
-    );
-
-    headless.press("role:button[Max All (S+)]")?;
-    headless.wait_for("text:/All masteries were set to maximum/")?;
-    assert_eq!(
-        headless.screen().input_text("label:Swords")?,
-        Some("2560"),
-        "Max All must reset the live mastery widget and discard its stale draft"
-    );
-    assert_eq!(
-        headless.screen().input_text("label:Lances")?,
-        Some("2560"),
-        "Max All must also reset the sibling mastery"
+    assert!(
+        !headless.screen().matches("role:button[Max All (S+)]")?,
+        "existing mastery must not expose an unverified batch writer"
     );
 
     headless.press("role:button >> text:/^#02$/")?;
     headless.press("role:button >> text:/^#01$/")?;
-    assert_eq!(
-        headless.screen().input_text("label:Swords")?,
-        Some("2560"),
-        "a cleared mastery draft must not come back after switching"
-    );
-    assert_eq!(
-        headless.screen().input_text("label:Lances")?,
-        Some("2560"),
-        "the sibling mastery must stay at its new value after switching"
-    );
+    headless.wait_for("text:/Read-back evidence is required for Skill & Weapon Proficiencies/")?;
+    headless.press("role:tab[Overview & Growth]")?;
+    headless.wait_for("text:/Read-back evidence is required for 9 Gained Combat Attributes/")?;
+    headless.press("role:tab[Masteries]")?;
+    headless.wait_for("text:/Read-back evidence is required for Skill & Weapon Proficiencies/")?;
+    headless.press("role:tab[Overview & Growth]")?;
+    headless.wait_for("label:Level")?;
     Ok(())
 }
 
@@ -2066,24 +2217,28 @@ fn noop_stat_preset_clears_draft_and_dirty_state() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("label:Strength")?;
-    headless.press("role:button[All Gained +50 (God Mode)]")?;
-    headless.wait_for("text:/All gained stats were set to 50/")?;
-    headless.press("role:button[Save All]")?;
-    headless.wait_for("text:/Saved version #/")?;
-
-    headless.clear("label:Strength")?;
-    headless.type_text("label:Strength", "60")?;
-    headless.wait_for("text:/Unsaved Changes/")?;
-    headless.press("role:button[All Gained +50 (God Mode)]")?;
-    headless.wait_for("text:/All gained stats were set to 50/")?;
+    headless.press("role:tab[Overview & Growth]")?;
+    headless.wait_for("text:/Read-back evidence is required for 9 Gained Combat Attributes/")?;
     assert!(
-        !headless.screen().matches("text:/Unsaved Changes/")?,
-        "a no-op preset must clear the only dirty source"
+        !headless
+            .screen()
+            .matches("role:button[All Gained +50 (God Mode)]")?,
+        "an unverified stat preset must not be reachable"
     );
+    headless.press("role:tab[Overview & Growth]")?;
+    headless.wait_for("label:Level")?;
+    let current = headless
+        .screen()
+        .input_text("label:Level")?
+        .unwrap_or_default()
+        .to_string();
+    headless.clear("label:Level")?;
+    headless.type_text("label:Level", &current)?;
+    headless.submit("label:Level")?;
+    headless.wait_for("text:/The change was applied/")?;
     assert!(
-        !headless.screen().matches(r"text:/Changes \(1\)/")?,
-        "the toolbar count must drop after the preset clears the draft"
+        headless.screen().matches("text:/All changes saved/")?,
+        "a committed no-op Level value must leave the workspace clean"
     );
     Ok(())
 }
@@ -2093,8 +2248,8 @@ fn discard_all_clears_legacy_economy_drafts() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Treasury & Rules]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Resources]")?;
     headless.wait_for("label:Campaign Playthrough")?;
     headless.clear("label:Campaign Playthrough")?;
     headless.type_text("label:Campaign Playthrough", "150")?;
@@ -2122,22 +2277,22 @@ fn discarding_one_file_keeps_visible_legacy_drafts() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Treasury & Rules]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Resources]")?;
     headless.wait_for("label:Campaign Playthrough")?;
     headless.clear("label:Campaign Playthrough")?;
     headless.type_text("label:Campaign Playthrough", "150")?;
 
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("label:Level")?;
     headless.clear("label:Level")?;
     headless.type_text("label:Level", "20")?;
     headless.submit("label:Level")?;
     headless.wait_for("text:/The change was applied/")?;
     // Return to Auto so the document being discarded is inactive.
-    headless.press("label:Previous File")?;
+    support::select_auto_file(&mut headless)?;
     headless.wait_for(r"text:/Auto \(1/4\)/")?;
 
     headless.press("role:button >> text:/^Changes/")?;
@@ -2170,11 +2325,11 @@ fn inactive_drafts_block_directory_save_until_resolved() -> Result<(), String> {
     headless.type_text("label:Level", "20")?;
     headless.submit("label:Level")?;
     headless.wait_for("text:/The change was applied/")?;
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
     headless.clear("label:Level")?;
     headless.type_text("label:Level", "150")?;
-    headless.press("label:Previous File")?;
+    support::select_auto_file(&mut headless)?;
     headless.wait_for(r"text:/Auto \(1/4\)/")?;
     headless.press("role:button >> text:/^Changes/")?;
     headless.wait_for(r"text:/Changes \(2\)/")?;
@@ -2273,10 +2428,20 @@ fn numeric_fields_state_their_range_and_keep_invalid_drafts() -> Result<(), Stri
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
-    // The field itself states what it accepts instead of hiding the range in its label.
+    headless.wait_for("Character Roster")?;
+    // The writable field itself states what it accepts instead of hiding the range in its label.
     headless.wait_for("1–99")?;
-    headless.wait_for("0–999")?;
+    assert!(
+        !headless.screen().matches("label:Strength")?,
+        "an evidence-gated gained stat must not advertise a numeric writer range"
+    );
+    headless.press("role:tab[Overview & Growth]")?;
+    headless.wait_for("text:/Read-back evidence is required for 9 Gained Combat Attributes/")?;
+    assert!(
+        !headless.screen().matches("0–999")?,
+        "a read-only growth section must not advertise a numeric writer range"
+    );
+    headless.press("role:tab[Overview & Growth]")?;
 
     // A draft outside the range keeps its text and does not commit on Enter.
     headless.clear("label:Level")?;
@@ -2317,7 +2482,7 @@ fn new_unit_dialog_supports_keyboard_choice_navigation() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
     headless.type_text("Search character name…", "Leda")?;
@@ -2530,7 +2695,7 @@ fn roster_multi_select_clears_when_the_active_file_changes() -> Result<(), Strin
 
     // Chapter_One is copied from the same synthetic save, so its count matches Auto; the
     // selection must still not survive into a different document.
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
     headless.wait_for("role:button[Select]")?;
     headless.press("role:button[Select]")?;
@@ -2552,7 +2717,7 @@ fn roster_search_is_kept_per_file() -> Result<(), String> {
     headless.wait_for("Current character is not in the filtered results.")?;
 
     // A different document must not inherit Auto's query or its hidden-selection notice.
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
     assert_eq!(
         headless
@@ -2570,7 +2735,7 @@ fn roster_search_is_kept_per_file() -> Result<(), String> {
     headless.wait_for("2 units")?;
 
     // Returning to Auto restores exactly that file's query.
-    headless.press("label:Previous File")?;
+    support::select_auto_file(&mut headless)?;
     headless.wait_for("text:/Auto/")?;
     assert_eq!(
         headless
@@ -2587,7 +2752,7 @@ fn roster_search_is_kept_per_file() -> Result<(), String> {
 fn roster_multi_select_clears_when_the_roster_changes() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
 
     headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
@@ -2736,7 +2901,7 @@ fn roster_search_arrows_move_the_selected_record() -> Result<(), String> {
     save.save_atomic(&path, 3).map_err(|e| e.to_string())?;
 
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.wait_for("4 units")?;
 
     // Focus the roster search without changing its query; Down moves from #01 to #02 and Up
@@ -2835,7 +3000,7 @@ fn roster_arrows_keep_the_active_row_in_view() -> Result<(), String> {
     save.save_atomic(&path, 3).map_err(|e| e.to_string())?;
 
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.wait_for("14 units")?;
     headless.clear("label:Search character name")?;
     for _ in 0..10 {
@@ -2867,7 +3032,7 @@ fn roster_reports_when_the_selected_unit_is_filtered_out() -> Result<(), String>
     save.save_atomic(&path, 3).map_err(|e| e.to_string())?;
 
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.wait_for("14 units")?;
 
     // Move the inspected record to the end of the roster so clearing the filter must scroll.
@@ -2945,7 +3110,7 @@ fn roster_search_and_anchor_survive_tab_switch() -> Result<(), String> {
     save.save_atomic(&path, 3).map_err(|e| e.to_string())?;
 
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.wait_for("14 units")?;
 
     // Inspect the last record so returning to the tab must restore a scrolled anchor.
@@ -2960,11 +3125,11 @@ fn roster_search_and_anchor_survive_tab_switch() -> Result<(), String> {
     )?;
     wait_for_roster_row_in_view(&mut headless, "roster-row-13")?;
 
-    headless.press("role:button[Convoy Storage]")?;
+    headless.press("role:button[Convoy]")?;
     headless.wait_for("Storage Warehouse Operations")?;
     // Keys can arrive while the roster pane's owner is gone; its stale handlers must be inert.
     headless.press_key("end")?;
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
     headless.wait_for("id:roster-row-13")?;
     support::wait_selected(
@@ -2983,9 +3148,9 @@ fn roster_search_and_anchor_survive_tab_switch() -> Result<(), String> {
     // A non-empty query must survive the tab switch with its filtered state and notice.
     headless.type_text("label:Search character name", "Leda")?;
     headless.wait_for("Current character is not in the filtered results.")?;
-    headless.press("role:button[Convoy Storage]")?;
+    headless.press("role:button[Convoy]")?;
     headless.wait_for("Storage Warehouse Operations")?;
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
     assert_eq!(
         headless
@@ -3022,7 +3187,7 @@ fn roster_page_keys_move_by_one_viewport() -> Result<(), String> {
     save.save_atomic(&path, 3).map_err(|e| e.to_string())?;
 
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.wait_for("14 units")?;
     headless.clear("label:Search character name")?;
 
@@ -3086,7 +3251,7 @@ fn new_unit_reveals_the_created_row() -> Result<(), String> {
     save.save_atomic(&path, 3).map_err(|e| e.to_string())?;
 
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.wait_for("14 units")?;
     headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
@@ -3121,7 +3286,7 @@ fn filtered_creation_reveals_when_its_filter_clears() -> Result<(), String> {
     save.save_atomic(&path, 3).map_err(|e| e.to_string())?;
 
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.wait_for("14 units")?;
     headless.type_text("label:Search character name", "Unknown")?;
     headless.press("id:roster-add >> role:button")?;
@@ -3160,7 +3325,7 @@ fn stale_reveal_request_does_not_scroll_a_later_selected_row() -> Result<(), Str
     save.save_atomic(&path, 3).map_err(|e| e.to_string())?;
 
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.wait_for("14 units")?;
     // Hide the record that is about to be created, so its row never lays out and cannot
     // consume the reveal request.
@@ -3219,7 +3384,7 @@ fn real_save_roster_flow_smoke() -> Result<(), String> {
     let source_bytes = std::fs::read(&source).map_err(|error| error.to_string())?;
     let _app = IsolatedApp::new_with_real_auto("en-US", "dark", &source);
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.wait_for("id:roster-row-0")?;
 
     let unit_count = headless
@@ -3253,12 +3418,12 @@ fn real_save_roster_flow_smoke() -> Result<(), String> {
         "PageDown must leave the first real record"
     );
 
-    // The read-only advanced layer renders raw values from the real record.
-    headless.press("role:button[Advanced Info…]")?;
-    headless.wait_for("role:dialog[Raw Unit Record]")?;
-    headless.wait_for("role:dialog[Raw Unit Record] >> text:/Record byte range/")?;
-    headless.press_key("escape")?;
-    headless.wait_for_gone("role:dialog[Raw Unit Record]", Duration::from_secs(3))?;
+    // The read-only advanced section renders raw values from the real record.
+    headless.press("role:tab[Advanced]")?;
+    headless.wait_for("Raw Unit Record")?;
+    headless.wait_for("text:/Record byte range/")?;
+    headless.press("role:tab[Overview & Growth]")?;
+    headless.wait_for("label:Level")?;
 
     // Opening and cancelling the creation dialog exercises real catalog names without writing.
     headless.press("id:roster-add >> role:button")?;
@@ -3323,43 +3488,39 @@ fn real_save_roster_flow_smoke() -> Result<(), String> {
 }
 
 #[test]
-fn advanced_info_shows_read_only_raw_identity() -> Result<(), String> {
+fn advanced_section_shows_read_only_raw_identity() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
-    let mut headless = support::start_headless_desktop();
-    headless.wait_for("Unit Studio")?;
-    let trigger = headless
-        .screen()
-        .press_target("role:button[Advanced Info…]")?
-        .ok_or_else(|| "advanced trigger has no press target".to_owned())?;
+    let mut headless = start_headless();
+    headless.wait_for("Character Roster")?;
+    headless.press("role:tab[Advanced]")?;
+    headless.wait_for("Raw Unit Record")?;
+    headless.wait_for("text:/Record byte range/")?;
+    headless.wait_for("text:/0x11112222/")?;
+    headless.wait_for("text:/0x33334444/")?;
+    headless.wait_for("text:/Read-only/")?;
 
-    headless.press("role:button[Advanced Info…]")?;
-    headless.wait_for("role:dialog[Raw Unit Record]")?;
-    headless.wait_for("role:dialog[Raw Unit Record] >> text:/Record byte range/")?;
-    headless.wait_for("role:dialog[Raw Unit Record] >> text:/0x11112222/")?;
-    headless.wait_for("role:dialog[Raw Unit Record] >> text:/0x33334444/")?;
-    headless.wait_for("role:dialog[Raw Unit Record] >> text:/Read-only/")?;
-
-    // Tab must not reach the background trigger while its own modal is open.
-    let before_tab = headless.screen().commands().len();
-    headless.press_key("tab")?;
-    headless.press_key("shift+tab")?;
+    // The advanced page is a destination, not a modal: the roster and the persistent
+    // six-section navigation stay reachable while it is open.
     assert!(
-        !headless.screen().commands()[before_tab..]
-            .iter()
-            .any(|(id, command)| *id == trigger && matches!(command, nsh_core::Command::Focus)),
-        "Tab must not focus the background Advanced Info trigger"
+        headless.screen().matches("id:roster-row-0")?,
+        "the roster must stay mounted on the advanced section"
     );
-    assert!(headless.screen().matches("role:dialog[Raw Unit Record]")?);
+    for tab in [
+        "Overview & Growth",
+        "Masteries",
+        "Combat Arts",
+        "Passive Skills",
+        "Carried Items",
+        "Advanced",
+    ] {
+        assert!(
+            headless.screen().matches(&format!("role:tab[{tab}]"))?,
+            "the {tab} section tab must stay reachable on the advanced section"
+        );
+    }
 
-    // Escape closes and returns focus to the trigger, so Return opens the dialog again.
-    let before = headless.screen().commands().len();
-    headless.press_key("escape")?;
-    headless.wait_for_gone("role:dialog[Raw Unit Record]", Duration::from_secs(3))?;
-    wait_for_focus_after(&mut headless, "role:button[Advanced Info…]", before)?;
-    headless.press_key("return")?;
-    headless.wait_for("role:dialog[Raw Unit Record]")?;
-    headless.press("role:dialog[Raw Unit Record] >> role:button[Close]")?;
-    headless.wait_for_gone("role:dialog[Raw Unit Record]", Duration::from_secs(3))?;
+    headless.press("role:tab[Overview & Growth]")?;
+    headless.wait_for("label:Level")?;
     Ok(())
 }
 
@@ -3367,14 +3528,13 @@ fn advanced_info_shows_read_only_raw_identity() -> Result<(), String> {
 fn settings_and_folder_dialogs_close_on_escape() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
 
-    headless.press("role:button[Settings]")?;
+    support::press_recovery_action(&mut headless, "Settings")?;
     headless.wait_for("role:dialog[Settings]")?;
-    let before = headless.screen().commands().len();
     headless.press_key("escape")?;
     headless.wait_for_gone("role:dialog[Settings]", Duration::from_secs(3))?;
-    wait_for_focus_after(&mut headless, "role:button[Settings]", before)?;
+    headless.wait_for("role:combobox[/More|その他|更多/]")?;
 
     // The folder chooser is reachable after confirming a discard; its Escape must close it.
     headless.clear("label:Level")?;
@@ -3399,7 +3559,7 @@ fn settings_and_folder_dialogs_close_on_escape() -> Result<(), String> {
 fn dialogs_return_focus_to_their_trigger_button() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = support::start_headless_desktop();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
 
     // Close with Cancel, wait for the trigger's Focus command, then Return reopens it.
     headless.press("id:roster-add >> role:button")?;
@@ -3464,7 +3624,7 @@ fn new_unit_keyboard_tab_scopes_return_to_the_focused_button() -> Result<(), Str
         Ok(())
     };
 
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
 
     // Cancel path: Tab moves focus to Cancel; Return must close without creating.
     select_keyboard_choices(&mut headless)?;
@@ -3512,7 +3672,7 @@ fn new_unit_keyboard_tab_wraps_without_the_header_close() -> Result<(), String> 
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = support::start_headless_desktop();
 
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
     headless.type_text("Search character name…", "Leda")?;
@@ -3552,7 +3712,7 @@ fn new_unit_dialog_offers_only_real_catalog_characters() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
 
@@ -3605,14 +3765,14 @@ fn convoy_name_sort_lists_items_by_name_and_is_kept_per_file() -> Result<(), Str
     save.save_atomic(&path, 3).map_err(|e| e.to_string())?;
 
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Convoy Storage]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Convoy]")?;
     // This test alone takes about 5s, which is also the default wait; under a loaded parallel run
     // the table can appear just after it, so wait on the table itself with a wider bound.
     headless.wait_until(
         "the convoy table to build",
         Duration::from_secs(15),
-        |screen| screen.matches("text:/Page 1 of 27/").unwrap_or(false),
+        |screen| screen.matches("text:/Page 1 of 2/").unwrap_or(false),
     )?;
 
     let row_y = |headless: &nsh_testing::Headless, label: &str| -> Result<f32, String> {
@@ -3647,30 +3807,28 @@ fn convoy_name_sort_lists_items_by_name_and_is_kept_per_file() -> Result<(), Str
         row_y(&headless, early)? < row_y(&headless, late)?,
         "name order must move the earlier name above the later one"
     );
-    // Empty slots sort after every item, so the first page still shows items.
-    let first_row_y = row_y(&headless, early)?;
     assert!(
-        first_row_y < row_y(&headless, late)?,
+        row_y(&headless, early)? < row_y(&headless, late)?,
         "the first page under name order must still list items"
     );
 
     // The order is page state: it survives a tab switch and is kept per file.
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Convoy Storage]")?;
+    headless.press("role:button[Convoy]")?;
     support::wait_selected(
         &mut headless,
         "role:radio[Name]",
         "the convoy order must survive a tab switch",
     )?;
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
     support::wait_selected(
         &mut headless,
         "role:radio[Slot]",
         "another file must start with the default convoy order",
     )?;
-    headless.press("label:Previous File")?;
+    support::select_auto_file(&mut headless)?;
     headless.wait_for("text:/Auto/")?;
     support::wait_selected(
         &mut headless,
@@ -3702,9 +3860,9 @@ fn convoy_name_sort_lists_items_by_name_and_is_kept_per_file() -> Result<(), Str
     // Changing the order from a later page returns to the first page, so the new head of the
     // table is what the user sees instead of an arbitrary slice of it.
     headless.press("role:button[Next]")?;
-    headless.wait_for("Page 2 of 27")?;
+    headless.wait_for("Page 2 of 2")?;
     headless.press("role:radio[Name]")?;
-    headless.wait_for("Page 1 of 27")?;
+    headless.wait_for("Page 1 of 2")?;
     assert!(
         row_y(&headless, early)? < row_y(&headless, late)?,
         "the first page after reordering must show the new order"
@@ -3756,7 +3914,7 @@ fn roster_scroll_offset_is_restored_per_file() -> Result<(), String> {
     save.save_atomic(&path, 3).map_err(|e| e.to_string())?;
 
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.wait_for("32 units")?;
 
     // The first row's offset inside the scroll viewport tells where the list is scrolled to.
@@ -3790,9 +3948,9 @@ fn roster_scroll_offset_is_restored_per_file() -> Result<(), String> {
     );
 
     // Leaving the tab and returning restores the same offset instead of jumping to the top.
-    headless.press("role:button[Convoy Storage]")?;
+    headless.press("role:button[Convoy]")?;
     headless.wait_for("Storage Warehouse Operations")?;
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
     // The restore is applied a frame after the first layout, so wait for the offset itself rather
     // than sampling once and hoping the timer already ran.
@@ -3810,14 +3968,14 @@ fn roster_scroll_offset_is_restored_per_file() -> Result<(), String> {
     );
 
     // Another file starts at the top; coming back restores this file's offset again.
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
     headless.wait_for("Character Roster")?;
     assert!(
         first_row_offset(&headless)?.abs() < 1.0,
         "another file must start with the roster at the top"
     );
-    headless.press("label:Previous File")?;
+    support::select_auto_file(&mut headless)?;
     headless.wait_for("text:/Auto/")?;
     wait_for_offset(&mut headless, scrolled)?;
     let back_again = first_row_offset(&headless)?;
@@ -3843,9 +4001,9 @@ fn roster_scroll_offset_is_restored_per_file() -> Result<(), String> {
         (parked - 90.0).abs() < 2.0,
         "the roster must park at the dragged offset, got {parked}"
     );
-    headless.press("role:button[Convoy Storage]")?;
+    headless.press("role:button[Convoy]")?;
     headless.wait_for("Storage Warehouse Operations")?;
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
     wait_for_offset(&mut headless, 90.0)?;
     support::wait_selected(
@@ -3869,7 +4027,7 @@ fn roster_keeps_a_stored_top_position_instead_of_revealing_the_inspected_row() -
     save.save_atomic(&path, 3).map_err(|e| e.to_string())?;
 
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.wait_for("32 units")?;
 
     // Inspect a row far down the list, then park the viewport back at the very top. The stored
@@ -3889,9 +4047,9 @@ fn roster_keeps_a_stored_top_position_instead_of_revealing_the_inspected_row() -
     headless.scroll("id:roster-row-0", nsh_core::geometry::Points(-120.0))?;
     wait_for_offset(&mut headless, 0.0)?;
 
-    headless.press("role:button[Convoy Storage]")?;
+    headless.press("role:button[Convoy]")?;
     headless.wait_for("Storage Warehouse Operations")?;
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
 
     // Give a reveal the chance to move the viewport before asserting it did not.
@@ -3918,8 +4076,8 @@ fn flag_value_order_groups_set_flags_and_is_kept_per_file() -> Result<(), String
     save.save_atomic(&path, 3).map_err(|e| e.to_string())?;
 
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Flag Registry]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Flags]")?;
     headless.wait_until(
         "the flag table to build",
         Duration::from_secs(15),
@@ -3965,23 +4123,23 @@ fn flag_value_order_groups_set_flags_and_is_kept_per_file() -> Result<(), String
         "value order must put the set flag above the unset one"
     );
 
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Flag Registry]")?;
+    headless.press("role:button[Flags]")?;
     support::wait_selected(
         &mut headless,
         "role:radio[Value]",
         "the flag order must survive a tab switch",
     )?;
 
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
     support::wait_selected(
         &mut headless,
         "role:radio[Hash]",
         "another file must start with the default flag order",
     )?;
-    headless.press("label:Previous File")?;
+    support::select_auto_file(&mut headless)?;
     headless.wait_for("text:/Auto/")?;
     support::wait_selected(
         &mut headless,
@@ -4003,8 +4161,8 @@ fn support_points_order_lists_the_selected_characters_strongest_partner_first() 
 {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Support Matrix]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Supports]")?;
     headless.wait_for("Relationship Matrix Operations")?;
 
     // Alexandra has several partners; narrow the character list to her.
@@ -4081,10 +4239,8 @@ fn toolbar_names_the_edited_file_even_when_slot_zero_is_read_only() -> Result<()
         "the toolbar must not display the first slot instead of the edited file"
     );
 
-    // Jumping through the Files pane keeps the name, the position and the route consistent.
-    headless.press("role:button[Files]")?;
-    headless.wait_for("Workspace Files Registry")?;
-    headless.press("role:button[Open in Studio] >> nth=1")?;
+    // Jumping through the single document selector keeps the name and route consistent.
+    support::select_file(&mut headless, "Chapter_")?;
     headless.wait_for("Character Roster")?;
     let shown = headless.screen().matches("text:/Chapter_/")?;
     assert!(
@@ -4096,14 +4252,16 @@ fn toolbar_names_the_edited_file_even_when_slot_zero_is_read_only() -> Result<()
 
 #[test]
 fn item_picker_supports_keyboard_selection_and_escape() -> Result<(), String> {
-    let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
+    let app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = support::start_headless_desktop();
+    headless.press("role:tab[Carried Items]")?;
     headless.wait_for("Carried Equipment & Items")?;
     headless.press("role:button[Add] >> nth=0")?;
     headless.wait_for("Search item name or id")?;
-    // Tab reaches the search field, then typing filters the results.
-    headless.press_key("tab")?;
+    // The search field is focused on mount, so typing filters without a tab step.
     headless.type_text("label:Search item name or id", "Sword")?;
+    support::wait_input_text(&mut headless, "label:Search item name or id", "Sword")?;
+    let _ = headless.settle();
     headless.wait_for("id:item-option-0")?;
 
     support::wait_deselected(
@@ -4135,17 +4293,44 @@ fn item_picker_supports_keyboard_selection_and_escape() -> Result<(), String> {
         "Up must move the highlight back",
     )?;
     headless.press_key("return")?;
-    headless.wait_for("text:/Carried items updated/")?;
-    headless.wait_for("Unsaved Changes")?;
+    headless.wait_for("role:button[/^Apply/]")?;
+    assert!(
+        !headless.screen().enabled("role:button[/^Apply/]")?,
+        "preview-only item Apply must stay disabled"
+    );
+    headless.wait_for("text:/Read-back evidence is required for Carried Equipment & Items/")?;
+    assert!(
+        !headless.screen().matches("text:/Unsaved Changes/")?,
+        "choosing an item must not publish a carried-item change"
+    );
+    headless.press_key("escape")?;
+    headless.wait_for_gone("Search item name or id", Duration::from_secs(2))?;
 
-    // Escape closes the picker without editing, keeping the slot as it was.
-    headless.press("role:button[Swap] >> nth=0")?;
+    // Escape also closes a reopened picker without editing, keeping the slot as it was.
+    headless.press("role:button[Add] >> nth=0")?;
     headless.wait_for("Search item name or id")?;
     headless.type_text("label:Search item name or id", "Sword")?;
+    support::wait_input_text(&mut headless, "label:Search item name or id", "Sword")?;
+    let _ = headless.settle();
     headless.wait_for("id:item-option-0")?;
     headless.press_key("down")?;
     headless.press_key("escape")?;
     headless.wait_for_gone("Search item name or id", Duration::from_secs(2))?;
+
+    headless.press("role:button >> text:/^Changes/")?;
+    headless.wait_for("No Pending Changes")?;
+    let saved = fefw_core::domain::SaveFile::from_file(
+        app.workspace().expect("synthetic workspace").join("Auto"),
+    )
+    .map_err(|error| error.to_string())?;
+    assert!(
+        saved
+            .unit_at(0)
+            .map_err(|error| error.to_string())?
+            .items
+            .is_empty(),
+        "keyboard preview or cancellation wrote a carried item"
+    );
     Ok(())
 }
 
@@ -4153,7 +4338,7 @@ fn item_picker_supports_keyboard_selection_and_escape() -> Result<(), String> {
 fn a_draft_on_an_inactive_file_still_blocks_leaving() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.wait_for_gone("Unsaved Changes", Duration::from_secs(2))?;
 
     // Create an unsettled draft on Auto, then switch to another file so the draft is on a
@@ -4161,7 +4346,7 @@ fn a_draft_on_an_inactive_file_still_blocks_leaving() -> Result<(), String> {
     // active file alone.
     headless.clear("label:Level")?;
     headless.type_text("label:Level", "42")?;
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
     headless.wait_for("Unsaved Changes")?;
 

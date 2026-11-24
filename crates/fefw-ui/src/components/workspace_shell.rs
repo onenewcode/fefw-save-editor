@@ -4,16 +4,23 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use fefw_core::app::workspace::identity::{FileId, SessionId, WorkspaceId};
 use nsh_core::prelude::*;
 
+use crate::app::EditorTextContext;
+use crate::components::file_details::{FileDetailsLabels, file_details_pane};
 use crate::state::{ActiveView, AppState, Tab};
 use crate::theme::colors;
+use crate::ui::ReadOnlyState;
+use crate::views::convoy::{
+    ConvoyViewProps, ConvoyViewStateKey, ConvoyViewStatePort, convoy_pane_with_state,
+};
 use crate::views::{
-    convoy_pane, economy_pane, file_content_pane, files_list_pane, flags_pane, history_pane,
-    pending_changes_pane, supports_pane, units_pane,
+    SupportsViewState, economy_pane, flags_pane, history_pane, pending_changes_pane,
+    supports_pane_with_state, units_pane,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct WorkspaceShellProps {
     pub active_view: Signal<ActiveView>,
     pub active_tab: Signal<Tab>,
@@ -28,6 +35,7 @@ pub struct WorkspaceShellProps {
     pub convoy_page: Signal<usize>,
     pub convoy_page_size: Signal<usize>,
     pub convoy_sort: Signal<usize>,
+    pub convoy_view_state: Rc<dyn ConvoyViewStatePort>,
     pub flags_query: Signal<String>,
     pub flags_category: Signal<usize>,
     pub flags_page: Signal<usize>,
@@ -38,6 +46,8 @@ pub struct WorkspaceShellProps {
     pub supports_page: Signal<usize>,
     pub supports_page_size: Signal<usize>,
     pub supports_sort: Signal<usize>,
+    pub supports_selected_char: Signal<Option<u32>>,
+    pub supports_scroll_offset: Signal<f32>,
     pub lang_signal: Signal<String>,
     pub file_revision: Signal<u64>,
     pub drafts_revision: Signal<u64>,
@@ -64,6 +74,7 @@ pub fn render_workspace_shell(
         convoy_page,
         convoy_page_size,
         convoy_sort,
+        convoy_view_state,
         flags_query,
         flags_category,
         flags_page,
@@ -74,6 +85,8 @@ pub fn render_workspace_shell(
         supports_page,
         supports_page_size,
         supports_sort,
+        supports_selected_char,
+        supports_scroll_offset,
         lang_signal,
         file_revision,
         drafts_revision,
@@ -85,22 +98,35 @@ pub fn render_workspace_shell(
         let _ = lang_signal.get();
         let compact = window().width.0 < 1100.0;
         match active_view.get() {
-            ActiveView::Files => scroll()
+            // File metadata is an attached detail surface reached from the single document
+            // selector. Keep the legacy route value readable while the root migrates it to the
+            // `file_details` component, and never render a second workspace file registry here.
+            ActiveView::Files | ActiveView::FileContent => scroll()
                 .flex_1()
                 .p_4()
                 .bg(colors::BG_APP)
-                .child(files_list_pane(
+                .child(file_details_pane(
                     state,
-                    status_text,
-                    active_view,
-                    file_revision,
+                    move || {
+                        let editable = state.with(|s| s.save_file.is_some());
+                        active_view.set(if editable {
+                            ActiveView::Editor(active_tab.get_untracked())
+                        } else {
+                            ActiveView::FileContent
+                        });
+                    },
+                    state.with(|s| FileDetailsLabels {
+                        title: s.t("files.details_title"),
+                        no_file: s.t("files.no_file"),
+                        path_label: s.t("files.path_label"),
+                        bytes_label: s.t("files.bytes_label"),
+                        capability_label: s.t("files.capability_label"),
+                        excluded_detail: s.t("files.global_metadata"),
+                        close: s.t("files.details_close"),
+                        read_only_state_labels: EditorTextContext::new(&s.i18n)
+                            .readonly_state_labels(&ReadOnlyState::Editable),
+                    }),
                 ))
-                .into_element(),
-            ActiveView::FileContent => scroll()
-                .flex_1()
-                .p_4()
-                .bg(colors::BG_APP)
-                .child(file_content_pane(state, active_view))
                 .into_element(),
             ActiveView::PendingChanges => scroll()
                 .flex_1()
@@ -140,6 +166,7 @@ pub fn render_workspace_shell(
                 convoy_page,
                 convoy_page_size,
                 convoy_sort,
+                Rc::clone(&convoy_view_state),
                 flags_query,
                 flags_category,
                 flags_page,
@@ -150,6 +177,8 @@ pub fn render_workspace_shell(
                 supports_page,
                 supports_page_size,
                 supports_sort,
+                supports_selected_char,
+                supports_scroll_offset,
                 lang_signal,
                 file_revision,
                 drafts_revision,
@@ -174,6 +203,7 @@ fn render_editor_workspace(
     convoy_page: Signal<usize>,
     convoy_page_size: Signal<usize>,
     convoy_sort: Signal<usize>,
+    convoy_view_state: Rc<dyn ConvoyViewStatePort>,
     flags_query: Signal<String>,
     flags_category: Signal<usize>,
     flags_page: Signal<usize>,
@@ -184,6 +214,8 @@ fn render_editor_workspace(
     supports_page: Signal<usize>,
     supports_page_size: Signal<usize>,
     supports_sort: Signal<usize>,
+    supports_selected_char: Signal<Option<u32>>,
+    supports_scroll_offset: Signal<f32>,
     lang_signal: Signal<String>,
     file_revision: Signal<u64>,
     drafts_revision: Signal<u64>,
@@ -220,24 +252,32 @@ fn render_editor_workspace(
                             compact,
                         )
                         .into_element(),
-                        Tab::Convoy => convoy_pane(
-                            state,
-                            status_text,
-                            is_dirty,
-                            drafts_revision,
-                            compact,
-                            convoy_query,
-                            convoy_category,
-                            convoy_page,
-                            convoy_page_size,
-                            convoy_sort,
-                        )
-                        .into_element(),
+                        Tab::Convoy => {
+                            let key = state.with(|state| {
+                                ConvoyViewStateKey::from_state(state).unwrap_or_else(|| {
+                                    ConvoyViewStateKey::new(WorkspaceId(0), SessionId(0), FileId(0))
+                                })
+                            });
+                            convoy_pane_with_state(
+                                state,
+                                status_text,
+                                is_dirty,
+                                drafts_revision,
+                                compact,
+                                convoy_query,
+                                convoy_category,
+                                convoy_page,
+                                convoy_page_size,
+                                convoy_sort,
+                                ConvoyViewProps::new(Rc::clone(&convoy_view_state), key),
+                            )
+                            .into_element()
+                        }
                         Tab::Economy => scroll()
                             .flex_1()
                             .child(economy_pane(state, status_text, is_dirty))
                             .into_element(),
-                        Tab::Supports => supports_pane(
+                        Tab::Supports => supports_pane_with_state(
                             state,
                             status_text,
                             is_dirty,
@@ -248,6 +288,10 @@ fn render_editor_workspace(
                             supports_page,
                             supports_page_size,
                             supports_sort,
+                            SupportsViewState {
+                                selected_char: supports_selected_char,
+                                scroll_offset: supports_scroll_offset,
+                            },
                         )
                         .into_element(),
                         Tab::Flags => flags_pane(

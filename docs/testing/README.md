@@ -1,18 +1,16 @@
 # Testing
 
-The project has headless Rust and Python regression suites. Native desktop verification is an
-optional local check; it is not run by CI.
+The project uses pure Rust headless suites for domain logic, application services, and UI automation,
+along with Python regression suites for CI tools and repository mirroring.
 
 | Suite | What it checks | Environment |
 | --- | --- | --- |
 | Rust workspace tests | Save processing, application behavior, and headless UI workflows | Linux, macOS, and Windows CI jobs |
-| Python tool regressions | Fixture handling, scenario rules, reporting, and platform-driver test doubles | Linux fast-check job with `DISPLAY` unset; runs before platform builds |
-| Sync regressions | Main-only synchronization, retained history, and failure recovery | Temporary Git repositories and test doubles; no live platforms |
-| Native UI verification | Selected navigation markers against real window captures | Local Linux/X11 or macOS session with a disposable fixture |
+| UI automation & layout invariants | Exact layout tree geometry, multi-viewport bounds, virtualization node budgets | Headless Cargo runner in Linux, macOS, and Windows CI |
+| Sync regressions | Main-only synchronization, retained history, and failure recovery | Temporary Git repositories and test doubles |
 
-Rust tests own behavioral and layout assertions. Python regressions verify the helper package.
-Native screenshots verify only the selected visible text and explicit plan assertions; they do not
-replace domain, persistence, accessibility, or design-system tests.
+Rust tests own behavioral, domain, layout, and performance assertions. For UI automation details, see
+[Headless UI Automation](headless-ui-automation.md).
 
 An optional local real-save smoke test uses an explicit disposable copy and a headless UI engine;
 it does not run in CI:
@@ -21,20 +19,19 @@ it does not run in CI:
 FEFW_REAL_SAVE_DIR=/path/to/disposable-save-copy cargo test -p fefw-ui --test headless_editor_workflows real_save_roster_flow_smoke -- --ignored --nocapture
 ```
 
-For commands and fixture preparation, see [Tools](../../tools/README.md). The native driver and
-its platform limits are in [Cross-platform driver](cross-platform-driver.md); its screenshot
-heuristics are in [Visual oracle](visual-oracle.md).
+For tool commands and fixture preparation, see [Tools](../../tools/README.md).
 
-## Workspace toolbar coverage
+## Headless Workspace and UI Coverage
 
 The headless workspace suite checks direct slot selection, retention of the departing slot's
 draft, keyboard selection and dismissal, read-only inspection, remembered editor sections,
 and cancelling or failing a confirmed directory change. The editor suite checks directory-wide
 draft review and save/discard scope. Assertions wait for restored inputs, pane content, table
 order and roster layout before checking the result. The layout suite checks both command bands
-at 800pt, 1000pt and 1280pt window widths. Native verification uses the current pane headings.
+at 800pt, 1000pt and 1280pt window widths. The performance suite verifies virtualization node
+budgets across dense data tables to prevent paint starvation.
 
-## CNB mirror verification
+## CNB Mirror Verification
 
 GitHub is authoritative; the sync controller copies `main` to CNB without reverse pushes.
 Both use the current stable compiler and shared catalog inputs from `.ci/config.json`.

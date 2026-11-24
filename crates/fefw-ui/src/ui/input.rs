@@ -61,6 +61,45 @@ pub fn text_input_with_edit(
         .selection_color(|| color(colors::BG_BTN_SECONDARY))
 }
 
+/// Single-line editing with an explicit invalid state.  The error border is a binding while the
+/// focus ring remains a separate outline, so keyboard focus and validation feedback stay visible
+/// at the same time.  The caller owns the raw draft and decides when to clear the error.
+pub fn text_input_with_error(
+    label: impl IntoReactive<SharedString> + 'static,
+    placeholder: impl Into<String>,
+    value: Signal<String>,
+    error: Signal<Option<String>>,
+) -> Input {
+    let placeholder = placeholder.into();
+    input()
+        .label(label)
+        .placeholder(placeholder)
+        .value(move || value.get())
+        .on_change(move |text: &str| value.set(text.to_owned()))
+        .accessibility_state(move || AccessibilityState {
+            invalid: error.get().is_some(),
+            ..AccessibilityState::default()
+        })
+        .w_full()
+        .p(px(10.0))
+        .rounded_md()
+        .border(px(1.0))
+        .border_color(move || {
+            if error.get().is_some() {
+                colors::BORDER_ERROR
+            } else {
+                colors::BORDER_DEFAULT
+            }
+        })
+        .focus(|s| s.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(colors::BORDER_FOCUS))
+        .bg(colors::BG_INPUT)
+        .text_sm()
+        .text_color(colors::TEXT_PRIMARY)
+        .caret_color(|| color(colors::TEXT_PRIMARY))
+        .selection_color(|| color(colors::BG_BTN_SECONDARY))
+}
+
 /// Multiline text editing with a native caret, selection, and newline behavior.
 /// Length validation belongs to the caller; the control never truncates user input.
 pub fn text_area(label: impl IntoReactive<SharedString> + 'static) -> Input {

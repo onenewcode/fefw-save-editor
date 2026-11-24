@@ -6,13 +6,13 @@ use fefw_core::app::workspace::FileId;
 use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
+use crate::components::editor_menu::{EditorMenuAction, EditorMenuLabels, editor_menu};
 use crate::components::save_action::save_workspace;
 use crate::state::{ActiveView, AppState, Tab, ToolbarSnapshot};
 use crate::theme::colors;
 use crate::ui::{
-    ButtonSize, ButtonVariant, icon_chevron_down, icon_chevron_left, icon_chevron_right,
-    icon_folder, icon_gear, ui_button, workspace_command, workspace_destination,
-    workspace_icon_button, workspace_slot_select, workspace_tooltip,
+    ButtonSize, ButtonVariant, icon_chevron_down, icon_folder, ui_button, workspace_destination,
+    workspace_slot_select, workspace_tooltip,
 };
 
 /// Root-owned signals consumed by the workspace command bands.
@@ -99,52 +99,152 @@ pub fn render_toolbar(
         .gap_3()
         .px_4()
         .py_2()
-        .min_h(px(48.0))
-        .child(
-            text(move || {
-                let _ = lang_signal.get();
-                t("app.title")
-            })
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(colors::TEXT_HEADING),
-        )
+        .min_h(px(44.0))
         .child(when(
             move || has_save.get(),
             move || {
-                let open_folder = Rc::clone(&open_folder);
+                let open_folder_select = Rc::clone(&open_folder);
+                let open_folder_btn = Rc::clone(&open_folder);
                 view()
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .min_w(px(0.0))
-                    .child(icon_folder(16.0))
-                    .child(
-                        text(move || {
+                    .child(workspace_slot_select(
+                        move || {
+                            let _ = lang_signal.get();
+                            Some(t("toolbar.choose_slot").into())
+                        },
+                        move || {
+                            let _ = lang_signal.get();
+                            let mut items = toolbar_snapshot
+                                .get()
+                                .slots
+                                .into_iter()
+                                .map(|slot| {
+                                    let status = if slot.has_drafts {
+                                        t("toolbar.draft")
+                                    } else if slot.changed {
+                                        t("app.unsaved_changes")
+                                    } else if !slot.editable {
+                                        t("toolbar.read_only")
+                                    } else {
+                                        String::new()
+                                    };
+                                    let title = if status.is_empty() {
+                                        slot.path.clone()
+                                    } else {
+                                        format!("{} · {status}", slot.path)
+                                    };
+                                    SelectItem::new(slot.file_id.0.to_string(), title)
+                                })
+                                .collect::<Vec<_>>();
+                            items.push(SelectItem::new("__open_folder__", t("action.open_folder")));
+                            items
+                        },
+                        move || {
                             let _ = file_revision.get();
-                            state.with(|s| {
-                                s.game_folder
-                                    .as_ref()
-                                    .and_then(|path| path.file_name())
-                                    .map(|name| name.to_string_lossy().into_owned())
-                                    .unwrap_or_default()
-                            })
-                        })
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(colors::TEXT_HEADING)
-                        .max_w(px(180.0))
-                        .truncate()
-                        .tooltip(workspace_tooltip(move || {
-                            let _ = file_revision.get();
-                            state.with(|s| {
-                                s.game_folder
-                                    .as_ref()
-                                    .map(|p| p.display().to_string())
-                                    .unwrap_or_default()
-                            })
-                        })),
-                    )
+                            state.with(|s| s.current_file_id.map(|id| id.0.to_string().into()))
+                        },
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .w(px(260.0))
+                            .min_w(px(150.0))
+                            .flex_shrink(1.0f32)
+                            .child(icon_folder(15.0))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .min_w(px(0.0))
+                                    .flex_1()
+                                    .child(
+                                        text(move || {
+                                            let _ = file_revision.get();
+                                            state.with(|s| {
+                                                s.game_folder
+                                                    .as_ref()
+                                                    .and_then(|path| path.file_name())
+                                                    .map(|name| name.to_string_lossy().into_owned())
+                                                    .unwrap_or_default()
+                                            })
+                                        })
+                                        .text_sm()
+                                        .text_color(colors::TEXT_MUTED)
+                                        .flex_shrink(1.0f32),
+                                    )
+                                    .child(text(" / ").text_sm().text_color(colors::TEXT_MUTED))
+                                    .child(
+                                        text(move || {
+                                            let _ = file_revision.get();
+                                            state.with(|s| {
+                                                let total = s.available_slots.len();
+                                                let position = s
+                                                    .available_slots
+                                                    .iter()
+                                                    .position(|slot| {
+                                                        slot.file_id
+                                                            == s.current_file_id.map(|id| id.0)
+                                                    })
+                                                    .map_or(0, |index| index + 1);
+                                                if total > 0 && position > 0 {
+                                                    format!(
+                                                        "{} ({position}/{total})",
+                                                        s.active_slot_name()
+                                                    )
+                                                } else {
+                                                    s.active_slot_name()
+                                                }
+                                            })
+                                        })
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors::TEXT_HEADING)
+                                        .flex_shrink(1.0f32)
+                                        .truncate(),
+                                    ),
+                            )
+                            .child(icon_chevron_down(13.0)),
+                        move || saving.get(),
+                        move |next| {
+                            if saving.get_untracked() {
+                                return;
+                            }
+                            let Some(value) = next.as_ref().map(|v| v.to_string()) else {
+                                return;
+                            };
+                            if value == "__open_folder__" {
+                                if is_dirty.get_untracked() {
+                                    open_folder_after_close.set(true);
+                                    close_confirm_open.set(true);
+                                } else {
+                                    (*open_folder_select)();
+                                }
+                                return;
+                            }
+                            let Ok(id) = value.parse::<u64>() else {
+                                return;
+                            };
+                            let editable = state.with(|s| {
+                                s.select_file(FileId(id));
+                                s.save_file.is_some()
+                            });
+                            active_view.set(
+                                if matches!(
+                                    active_view.get_untracked(),
+                                    ActiveView::Files | ActiveView::FileContent
+                                ) {
+                                    ActiveView::FileContent
+                                } else if editable {
+                                    ActiveView::Editor(active_tab.get_untracked())
+                                } else {
+                                    ActiveView::FileContent
+                                },
+                            );
+                            file_revision.update(|v| *v = v.wrapping_add(1));
+                        },
+                    ))
                     .child(
                         ui_button(
                             move || {
@@ -159,7 +259,7 @@ pub fn render_toolbar(
                                     close_confirm_open.set(true);
                                     return;
                                 }
-                                (*open_folder)();
+                                (*open_folder_btn)();
                             },
                         )
                         .element_ref(&folder_ref)
@@ -167,310 +267,75 @@ pub fn render_toolbar(
                     )
             },
         ))
-        .child(when(
-            move || has_save.get(),
-            move || {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        workspace_destination(
-                            move || {
-                                let _ = lang_signal.get();
-                                t("action.studio")
-                            },
-                            move || matches!(active_view.get(), ActiveView::Editor(_)),
-                            move || active_view.set(ActiveView::Editor(active_tab.get_untracked())),
-                        )
-                        .disabled(move || !editable.get()),
-                    )
-                    .child(workspace_destination(
-                        move || {
-                            let _ = lang_signal.get();
-                            t("action.files")
-                        },
-                        move || {
-                            matches!(
-                                active_view.get(),
-                                ActiveView::Files | ActiveView::FileContent
-                            )
-                        },
-                        move || active_view.set(ActiveView::Files),
-                    ))
-                    .child(workspace_destination(
-                        move || {
-                            let _ = lang_signal.get();
-                            t("action.history")
-                        },
-                        move || active_view.get() == ActiveView::History,
-                        move || active_view.set(ActiveView::History),
-                    ))
-            },
-        ))
         .child(view().flex_1())
         .child(when(
             move || has_save.get(),
             move || {
+                let labels = EditorMenuLabels {
+                    trigger: t("action.more"),
+                    history: t("action.history"),
+                    file_details: t("action.save_info"),
+                    settings: t("action.settings"),
+                };
+                let on_action = move |action: EditorMenuAction| match action {
+                    EditorMenuAction::History => active_view.set(ActiveView::History),
+                    EditorMenuAction::FileDetails => active_view.set(ActiveView::FileContent),
+                    EditorMenuAction::Settings => settings_open.set(true),
+                };
                 view()
-                    .test_id("workspace-save")
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(workspace_destination(
-                        move || {
-                            let _ = lang_signal.get();
-                            let label = t("action.changes");
-                            let count = toolbar_snapshot.get().pending_count;
-                            if count == 0 {
-                                label
-                            } else {
-                                format!("{label} ({count})")
-                            }
-                        },
-                        move || active_view.get() == ActiveView::PendingChanges,
-                        move || active_view.set(ActiveView::PendingChanges),
-                    ))
-                    .child(
-                        view()
-                            .tooltip(workspace_tooltip(move || {
-                                let _ = lang_signal.get();
-                                format!("{} · {}", t("toolbar.save_scope"), key_label("mod+s"))
-                            }))
-                            .child(
-                                ui_button(
-                                    move || {
-                                        let _ = lang_signal.get();
-                                        state.with(|s| {
-                                            s.t(if saving.get() {
-                                                "toolbar.saving"
-                                            } else {
-                                                "action.save"
-                                            })
-                                        })
-                                    },
-                                    ButtonVariant::Primary,
-                                    ButtonSize::Sm,
-                                    save,
-                                )
-                                .min_w(px(88.0))
-                                .h(px(32.0))
-                                .disabled(move || {
-                                    let _ = drafts_revision.get();
-                                    let _ = file_revision.get();
-                                    saving.get()
-                                        || toolbar_snapshot.get().pending_count == 0
-                                        || toolbar_snapshot.get().draft_count > 0
-                                }),
-                            ),
-                    )
+                    .focusable(true)
+                    .element_ref(&settings_ref)
+                    .child(editor_menu(labels, move || saving.get(), on_action))
             },
-        ))
-        .child(
-            workspace_command(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(icon_gear(16.0))
-                    .child(
-                        text(move || {
-                            let _ = lang_signal.get();
-                            t("action.settings")
-                        })
-                        .text_xs()
-                        .text_color(colors::TEXT_SECONDARY),
-                    ),
-                move || settings_open.set(true),
-            )
-            .element_ref(&settings_ref),
-        );
+        ));
 
     let lower = when(
         move || has_save.get(),
         move || {
             view()
-                .test_id("document-commands")
                 .flex_row()
                 .flex_wrap()
                 .items_center()
                 .gap_3()
                 .px_4()
                 .py_2()
+                .min_h(px(40.0))
                 .border_t(px(1.0))
                 .border_color(colors::BORDER_SUBTLE)
-                .bg(colors::BG_SIDEBAR)
                 .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .min_w(px(0.0))
-                        .child(
-                            workspace_icon_button(
+                    view().flex_row().items_center().gap_1().children(
+                        [
+                            ("nav.units", Tab::Units),
+                            ("nav.convoy", Tab::Convoy),
+                            ("nav.economy", Tab::Economy),
+                            ("nav.supports", Tab::Supports),
+                            ("nav.flags", Tab::Flags),
+                        ]
+                        .into_iter()
+                        .map(move |(key, tab)| {
+                            workspace_destination(
                                 move || {
                                     let _ = lang_signal.get();
-                                    Some(t("action.previous_file").into())
+                                    t(key)
                                 },
-                                icon_chevron_left(14.0),
                                 move || {
-                                    switch_relative(
-                                        state,
-                                        file_revision,
-                                        is_dirty,
-                                        active_view,
-                                        active_tab,
-                                        false,
-                                    )
+                                    matches!(active_view.get(), ActiveView::Editor(_))
+                                        && active_tab.get() == tab
+                                },
+                                move || {
+                                    active_tab.set(tab);
+                                    active_view.set(ActiveView::Editor(tab));
                                 },
                             )
-                            .disabled(move || {
-                                saving.get() || toolbar_snapshot.get().slots.len() < 2
-                            }),
-                        )
-                        .child(workspace_slot_select(
-                            move || {
-                                let _ = lang_signal.get();
-                                Some(t("toolbar.choose_slot").into())
-                            },
-                            move || {
-                                let _ = lang_signal.get();
-                                toolbar_snapshot
-                                    .get()
-                                    .slots
-                                    .into_iter()
-                                    .map(|slot| {
-                                        let status = if slot.has_drafts {
-                                            t("toolbar.draft")
-                                        } else if slot.changed {
-                                            t("app.unsaved_changes")
-                                        } else if !slot.editable {
-                                            t("toolbar.read_only")
-                                        } else {
-                                            String::new()
-                                        };
-                                        let title = if status.is_empty() {
-                                            slot.path
-                                        } else {
-                                            format!("{} · {status}", slot.path)
-                                        };
-                                        SelectItem::new(slot.file_id.0.to_string(), title)
-                                    })
-                                    .collect()
-                            },
-                            move || {
-                                let _ = file_revision.get();
-                                state.with(|s| s.current_file_id.map(|id| id.0.to_string().into()))
-                            },
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    text(move || {
-                                        let _ = file_revision.get();
-                                        state.with(|s| {
-                                            let total = s.available_slots.len();
-                                            let position = s
-                                                .available_slots
-                                                .iter()
-                                                .position(|slot| {
-                                                    slot.file_id == s.current_file_id.map(|id| id.0)
-                                                })
-                                                .map_or(0, |index| index + 1);
-                                            format!("{} ({position}/{total})", s.active_slot_name())
-                                        })
-                                    })
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(colors::TEXT_HEADING)
-                                    .max_w(px(230.0))
-                                    .truncate(),
-                                )
-                                .child(icon_chevron_down(14.0)),
-                            move || saving.get(),
-                            move |next| {
-                                if saving.get_untracked() {
-                                    return;
-                                }
-                                let Some(id) =
-                                    next.as_ref().and_then(|value| value.parse::<u64>().ok())
-                                else {
-                                    return;
-                                };
-                                let editable = state.with(|s| {
-                                    s.select_file(FileId(id));
-                                    s.save_file.is_some()
-                                });
-                                active_view.set(if editable {
-                                    ActiveView::Editor(active_tab.get_untracked())
-                                } else {
-                                    ActiveView::FileContent
-                                });
-                                file_revision.update(|value| *value = value.wrapping_add(1));
-                            },
-                        ))
-                        .child(
-                            workspace_icon_button(
-                                move || {
-                                    let _ = lang_signal.get();
-                                    Some(t("action.next_file").into())
-                                },
-                                icon_chevron_right(14.0),
-                                move || {
-                                    switch_relative(
-                                        state,
-                                        file_revision,
-                                        is_dirty,
-                                        active_view,
-                                        active_tab,
-                                        true,
-                                    )
-                                },
-                            )
-                            .disabled(move || {
-                                saving.get() || toolbar_snapshot.get().slots.len() < 2
-                            }),
-                        ),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1()
-                        .children(
-                            [
-                                ("nav.units", Tab::Units),
-                                ("nav.convoy", Tab::Convoy),
-                                ("nav.economy", Tab::Economy),
-                                ("nav.supports", Tab::Supports),
-                                ("nav.flags", Tab::Flags),
-                            ]
-                            .into_iter()
-                            .map(move |(key, tab)| {
-                                workspace_destination(
-                                    move || {
-                                        let _ = lang_signal.get();
-                                        t(key)
-                                    },
-                                    move || {
-                                        matches!(active_view.get(), ActiveView::Editor(_))
-                                            && active_tab.get() == tab
-                                    },
-                                    move || {
-                                        active_tab.set(tab);
-                                        active_view.set(ActiveView::Editor(tab));
-                                    },
-                                )
-                                .disabled(move || !editable.get())
-                                .into_element()
-                            }),
-                        ),
+                            .disabled(move || !editable.get())
+                            .into_element()
+                        }),
+                    ),
                 )
                 .child(view().flex_1())
                 .child(
                     view()
+                        .test_id("workspace-save")
                         .flex_row()
                         .items_center()
                         .gap_2()
@@ -492,18 +357,52 @@ pub fn render_toolbar(
                                 }
                             }),
                         )
-                        .child(
-                            text(move || {
+                        .child(workspace_destination(
+                            move || {
                                 let _ = lang_signal.get();
-                                let drafts = toolbar_snapshot.get().draft_count;
-                                if drafts > 0 {
-                                    t("toolbar.drafts").replace("{count}", &drafts.to_string())
+                                let label = t("action.changes");
+                                let count = toolbar_snapshot.get().pending_count;
+                                if count == 0 {
+                                    label
                                 } else {
-                                    String::new()
+                                    format!("{label} ({count})")
                                 }
-                            })
-                            .text_xs()
-                            .text_color(colors::TEXT_MUTED),
+                            },
+                            move || active_view.get() == ActiveView::PendingChanges,
+                            move || active_view.set(ActiveView::PendingChanges),
+                        ))
+                        .child(
+                            view()
+                                .tooltip(workspace_tooltip(move || {
+                                    let _ = lang_signal.get();
+                                    format!("{} · {}", t("toolbar.save_scope"), key_label("mod+s"))
+                                }))
+                                .child(
+                                    ui_button(
+                                        move || {
+                                            let _ = lang_signal.get();
+                                            state.with(|s| {
+                                                s.t(if saving.get() {
+                                                    "toolbar.saving"
+                                                } else {
+                                                    "action.save"
+                                                })
+                                            })
+                                        },
+                                        ButtonVariant::Primary,
+                                        ButtonSize::Sm,
+                                        save,
+                                    )
+                                    .min_w(px(88.0))
+                                    .h(px(32.0))
+                                    .disabled(move || {
+                                        let _ = drafts_revision.get();
+                                        let _ = file_revision.get();
+                                        saving.get()
+                                            || toolbar_snapshot.get().pending_count == 0
+                                            || toolbar_snapshot.get().draft_count > 0
+                                    }),
+                                ),
                         ),
                 )
         },
@@ -517,28 +416,4 @@ pub fn render_toolbar(
         .border_color(colors::BORDER_SUBTLE)
         .child(top)
         .child(lower)
-}
-
-fn switch_relative(
-    state: Stored<AppState>,
-    revision: Signal<u64>,
-    dirty: Signal<bool>,
-    active_view: Signal<ActiveView>,
-    active_tab: Signal<Tab>,
-    next: bool,
-) {
-    let changed = state.with(|s| if next { s.next_slot() } else { s.prev_slot() });
-    if changed {
-        let editable = state.with(|s| s.save_file.is_some());
-        match active_view.get_untracked() {
-            ActiveView::Editor(_) | ActiveView::FileContent => active_view.set(if editable {
-                ActiveView::Editor(active_tab.get_untracked())
-            } else {
-                ActiveView::FileContent
-            }),
-            _ => {}
-        }
-        dirty.set(state.with(|s| s.is_dirty()));
-        revision.update(|value| *value = value.wrapping_add(1));
-    }
 }

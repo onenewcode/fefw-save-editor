@@ -45,6 +45,23 @@ flowchart LR
   and the localized catalog still loads. An already loaded common archive is reused even if
   the requested language comes from a different root. `load_common` explicitly replaces the
   topology on success. Errors returned by either load method preserve the previous state.
+- `catalog/capabilities.rs` exposes a language-free `CatalogCapabilitySnapshot` built from the
+  same validated language archive. It keeps every catalog item searchable/displayable and adds
+  no verified stack/home table, material set, or skill semantic-kind table when the archive does
+  not carry one. In the current archives every item reports
+  `CatalogStackability::Unknown(RuleMetadataUnavailable)` and `CatalogWriteAccess::Unknown`;
+  item kind remains display metadata, not stackability evidence. A missing IID resolves to
+  `Unknown(UnknownItem)`, never `Stack` or `Regular`.
+- `CatalogResolver` builds the capability snapshot before committing a new language load, so a
+  failed load keeps the previous catalog and snapshot. It exposes
+  `catalog_capabilities()`, `item_capability(iid)`, and `item_stackability(iid)`.
+  `load_common()` does not reset item capabilities because the common archive carries support
+  topology, not item rules.
+- `AssetsCatalogFingerprint` is an opaque FNV-1a 64 drift fingerprint over canonical bytes; zero means
+  unavailable. Schema version 1 covers sorted item hashes, parsed item kinds, sorted skill
+  hashes, the no-complete-stack-rule marker, and unknown rule evidence. It excludes language
+  codes, localized names, and display order, so switching language leaves the fingerprint
+  unchanged when language-free identities are unchanged. It is not proof that a rule is correct.
 - `AssetLocator` uses an explicit `FEFW_DATA_DIR` when set and returns a path-specific I/O
   error if it cannot resolve the override to a directory. Automatic discovery accepts the
   first existing directory among executable-relative resource paths (`../Resources/data`
@@ -57,7 +74,8 @@ flowchart LR
 | Path | Contents |
 | :--- | :--- |
 | `crates/fefw-assets/src/catalog/resolver.rs` | On-demand archive loading and validation, borrowed catalog lookups, and the `find_data_dir` convenience method |
-| `crates/fefw-assets/src/catalog/common.rs` | language-free domain enums (`Discipline`, `MasteryGrade`, `SkillListSlot`, `ItemKind`, `FlagCategory`) and EXP thresholds |
+| `crates/fefw-assets/src/catalog/common.rs` | language-free domain enums (`Discipline`, `MasteryGrade`, `SkillListSlot`, `ItemKind`, `FlagCategory`), `CatalogRuleEvidence`, and EXP thresholds |
+| `crates/fefw-assets/src/catalog/capabilities.rs` | `CatalogCapabilitySnapshot`, `CatalogItemCapability`, `CatalogStackability`, `CatalogWriteAccess`, `CatalogCapabilityReason`, `CatalogCapabilityError`, `AssetsCatalogFingerprint` |
 | `crates/fefw-assets/src/catalog/model.rs` | `rkyv`-archived display metadata models, `LanguageCatalogArchive`, and `CommonCatalogArchive` |
 | `crates/fefw-assets/src/locator.rs` | `AssetLocator` data directory resolution with explicit override and ordered discovery |
 | `crates/fefw-assets/src/catalog/mod.rs` | catalog module exports |
@@ -108,9 +126,10 @@ The generated catalog is distributed outside the Git tree as a GitHub Release as
 `tools/fetch_data.sh` runs `FEFW_DATA_BOOTSTRAP=1 cargo run --quiet -p fefw-extractor -- data fetch`
 for a fresh local checkout. The flag allows building the extractor, which depends on
 `fefw-assets`, before the first download. CI pins the catalog tag and SHA-256 in
-`.ci/config.json`. GitHub platforms verify the cached or downloaded archive before extraction,
-without bootstrapping the extractor. Releases reuse verified data on the same runner and
-attach the original catalog archive with a generated SHA-256 sidecar.
+`.ci/config.json`; the GitHub fast-check job publishes them as outputs for the platform jobs.
+GitHub platforms verify the cached or downloaded archive before extraction, without bootstrapping
+the extractor. Releases reuse verified data on the same runner and attach the original catalog
+archive with a generated SHA-256 sidecar.
 
 CNB uses an identical bootstrap copy attached to the same repository's pinned commit in
 `cnb_catalog`. Its temporary build token downloads that attachment with code-read access;

@@ -145,6 +145,52 @@ impl From<ItemKind> for u8 {
     }
 }
 
+/// Evidence level carried by a language-free catalog rule.
+///
+/// The current archive schema has no stack/home table, so existing catalog entries are
+/// `Unknown`. An [`ItemKind`] or a localized name is never evidence for stackability.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[repr(u8)]
+pub enum CatalogRuleEvidence {
+    #[default]
+    Unknown = 0,
+    Inferred = 1,
+    SourceConfirmed = 2,
+    SampleValidated = 3,
+    GameValidated = 4,
+}
+
+impl CatalogRuleEvidence {
+    /// Only game-validated rules may be offered to a writer.
+    #[must_use]
+    pub const fn can_admit_writes(self) -> bool {
+        matches!(self, Self::GameValidated)
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Inferred => "inferred",
+            Self::SourceConfirmed => "source-confirmed",
+            Self::SampleValidated => "sample-validated",
+            Self::GameValidated => "game-validated",
+        }
+    }
+}
+
 /// Error returned when parsing an unrecognized item kind string.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown item kind '{0}'")]

@@ -15,6 +15,8 @@ use fefw_core::error::SaveError;
 use fefw_core::infra::history::HistoryRepository;
 use fefw_core::infra::sniffer::{candidate_save_roots, find_save_directories, scan_save_slots};
 
+use crate::catalog_topology;
+
 const CATALOG_LANGUAGE: &str = "en";
 const COMPRESSION_LEVEL: i32 = 19;
 const MAX_INSPECTED_UNITS: usize = 15;
@@ -329,6 +331,28 @@ where
 
     let units = save.units()?;
     let catalog = load_catalog(data_dir, CATALOG_LANGUAGE)?;
+
+    match catalog_topology(&catalog, &save) {
+        Ok(topology) => {
+            let layout = topology.layout_state();
+            writeln!(
+                stdout,
+                "\n--- Catalog Bridge Topology ---\nregular slots: {}\nfixed stack slots: {}\nobserved count: {:?}\nlayout: {:?}\nrule fingerprint: {}",
+                topology.regular_slots(),
+                topology.stack_slots(),
+                topology.observed_slot_count(),
+                layout,
+                topology.rule_fingerprint(),
+            )?;
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "catalog topology projection unavailable");
+            writeln!(
+                stdout,
+                "\n--- Catalog Bridge Topology ---\nunavailable: {error}"
+            )?;
+        }
+    }
 
     writeln!(stdout, "\n--- Units ({} Total) ---", units.len())?;
     for (index, unit) in units.iter().take(MAX_INSPECTED_UNITS).enumerate() {

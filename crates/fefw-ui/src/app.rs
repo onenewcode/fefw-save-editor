@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use nsh_core::desktop::WindowAttributes;
 use nsh_core::element::desktop::current_window;
@@ -19,8 +20,10 @@ use crate::components::{
     ToolbarProps, WorkspaceShellProps, pick_game_folder, render_status_bar, render_toolbar,
     render_welcome_screen, render_workspace_shell,
 };
+use crate::i18n::{EditorLabels, UiI18n};
 use crate::state::{ActiveView, AppState, Tab};
 use crate::theme::colors;
+use crate::views::convoy::{ConvoyPartition, ConvoyViewStateKey, ConvoyViewStatePort};
 /// Search/category/page position for a paginated domain table, retained per file.
 #[derive(Clone)]
 struct TableViewState {
@@ -45,6 +48,113 @@ impl Default for TableViewState {
 }
 
 type PerFileTableStates = HashMap<u64, TableViewState>;
+
+/// The convoy partition and selected physical slot retained per workspace/session/file.
+#[derive(Debug, Clone, Copy, Default)]
+struct ConvoyViewMemory {
+    partition: ConvoyPartition,
+    selected_slot: Option<u32>,
+}
+
+/// Root-owned per-file state for the convoy pane.
+///
+/// The view receives this store through `ConvoyViewStatePort`, so leaving the tab or switching
+/// files restores the partition and selection without a feature-local compatibility store.
+#[derive(Default)]
+struct ConvoyViewStateStore {
+    states: RefCell<HashMap<ConvoyViewStateKey, ConvoyViewMemory>>,
+}
+
+impl ConvoyViewStateStore {
+    fn clear(&self) {
+        self.states.borrow_mut().clear();
+    }
+}
+
+impl ConvoyViewStatePort for ConvoyViewStateStore {
+    fn partition(&self, key: ConvoyViewStateKey) -> ConvoyPartition {
+        self.states
+            .borrow()
+            .get(&key)
+            .copied()
+            .unwrap_or_default()
+            .partition
+    }
+
+    fn set_partition(&self, key: ConvoyViewStateKey, partition: ConvoyPartition) {
+        self.states.borrow_mut().entry(key).or_default().partition = partition;
+    }
+
+    fn selected_slot(&self, key: ConvoyViewStateKey) -> Option<u32> {
+        self.states
+            .borrow()
+            .get(&key)
+            .and_then(|memory| memory.selected_slot)
+    }
+
+    fn set_selected_slot(&self, key: ConvoyViewStateKey, slot_index: Option<u32>) {
+        self.states
+            .borrow_mut()
+            .entry(key)
+            .or_default()
+            .selected_slot = slot_index;
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct SupportsDocumentState {
+    selected_char: Option<u32>,
+    scroll_offset: f32,
+}
+
+type SupportsViewStates = HashMap<(u64, u64, u64), SupportsDocumentState>;
+
+#[allow(clippy::too_many_arguments)]
+fn restore_supports_view_state(
+    state: Stored<AppState>,
+    file_revision: Signal<u64>,
+    states: Rc<RefCell<SupportsViewStates>>,
+    tracked: Signal<Option<(u64, u64, u64)>>,
+    selected_char: Signal<Option<u32>>,
+    scroll_offset: Signal<f32>,
+) {
+    let states_for_effect = Rc::clone(&states);
+    effect(move || {
+        let _ = file_revision.get();
+        let key = state.with(|app_state| {
+            match (
+                app_state.workspace_id,
+                app_state.session_id,
+                app_state.current_file_id,
+            ) {
+                (Some(workspace_id), Some(session_id), Some(file_id)) => {
+                    Some((workspace_id.0, session_id.0, file_id.0))
+                }
+                _ => None,
+            }
+        });
+        let last = tracked.get();
+        let view = SupportsDocumentState {
+            selected_char: selected_char.get(),
+            scroll_offset: scroll_offset.get(),
+        };
+        if last == key {
+            if let Some(key) = key {
+                states_for_effect.borrow_mut().insert(key, view);
+            }
+            return;
+        }
+        if let Some(key) = last {
+            states_for_effect.borrow_mut().insert(key, view);
+        }
+        let restored = key
+            .and_then(|key| states_for_effect.borrow().get(&key).copied())
+            .unwrap_or_default();
+        selected_char.set(restored.selected_char);
+        scroll_offset.set(restored.scroll_offset);
+        tracked.set(key);
+    });
+}
 
 /// Restores a table's query/category/page when the active file changes: the departing file's
 /// values are written back and the arriving file's values (or defaults) are applied. While the
@@ -100,6 +210,83 @@ use crate::ui::{
     render_settings_dialog,
 };
 
+/// Shared editor text adapter used by composition-root consumers.
+pub struct EditorTextContext {
+    labels: EditorLabels,
+    catalog_picker: Rc<crate::ui::CatalogPickerLocalizer>,
+    readonly_state: Rc<crate::ui::ReadOnlyStateLocalizer>,
+    action_error: Rc<crate::ui::ActionErrorLocalizer>,
+}
+
+impl EditorTextContext {
+    /// Creates the adapter from the root locale engine.
+    #[must_use]
+    pub fn new(i18n: &Arc<UiI18n>) -> Self {
+        let labels = EditorLabels::new(i18n);
+        let catalog_picker = labels.catalog_picker_localizer();
+        let readonly_state = labels.readonly_state_localizer();
+        let action_error = labels.action_error_localizer();
+        Self {
+            labels,
+            catalog_picker,
+            readonly_state,
+            action_error,
+        }
+    }
+
+    /// Returns the localized labels for one catalog empty state.
+    #[must_use]
+    pub fn catalog_empty_text(&self, state: crate::ui::CatalogEmptyState) -> String {
+        self.labels.empty_state_text(state)
+    }
+
+    /// Returns the localized catalog picker labels.
+    #[must_use]
+    pub fn catalog_picker_labels(&self) -> crate::ui::CatalogPickerLabels {
+        self.labels.catalog_picker()
+    }
+
+    /// Returns the localized read-only state labels.
+    #[must_use]
+    pub fn readonly_state_labels(
+        &self,
+        state: &crate::ui::ReadOnlyState,
+    ) -> crate::ui::ReadOnlyStateLabels {
+        self.labels.readonly_state(state)
+    }
+
+    /// Returns the localized action error labels.
+    #[must_use]
+    pub fn action_error_labels(
+        &self,
+        error: &crate::ui::ActionError,
+    ) -> crate::ui::ActionErrorLabels {
+        self.labels.action_error(error)
+    }
+
+    /// Returns the shared localizer for typed catalog reason states.
+    #[must_use]
+    pub fn catalog_picker_localizer(&self) -> Rc<crate::ui::CatalogPickerLocalizer> {
+        Rc::clone(&self.catalog_picker)
+    }
+
+    /// Returns the shared localizer for typed read-only reason states.
+    #[must_use]
+    pub fn readonly_state_localizer(&self) -> Rc<crate::ui::ReadOnlyStateLocalizer> {
+        Rc::clone(&self.readonly_state)
+    }
+
+    /// Returns the shared localizer for typed action-error details.
+    #[must_use]
+    pub fn action_error_localizer(&self) -> Rc<crate::ui::ActionErrorLocalizer> {
+        Rc::clone(&self.action_error)
+    }
+
+    fn refresh(&mut self, i18n: &Arc<UiI18n>) {
+        *self = Self::new(i18n);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Props)]
 pub struct FefwSaveEditorAppProps {}
 
@@ -120,6 +307,10 @@ pub fn FefwSaveEditorApp(
         s.toolbar_snapshot = Some(toolbar_snapshot);
         s.load_last_session();
         s
+    });
+    let editor_text = stored({
+        let i18n = state.with(|s| Arc::clone(&s.i18n));
+        EditorTextContext::new(&i18n)
     });
     state.with(|s| s.refresh_toolbar_snapshot());
     let initial_has_save = state.with(|s| s.session.is_some());
@@ -159,6 +350,8 @@ pub fn FefwSaveEditorApp(
     let convoy_sort = signal(0usize);
     let convoy_states: Rc<RefCell<PerFileTableStates>> = Rc::new(RefCell::new(HashMap::new()));
     let convoy_tracked = signal(None::<u64>);
+    let convoy_view_state: Rc<ConvoyViewStateStore> = Rc::new(ConvoyViewStateStore::default());
+    let convoy_view_port: Rc<dyn ConvoyViewStatePort> = convoy_view_state.clone();
     let flags_query = signal(String::new());
     let flags_category = signal(0usize);
     let flags_page = signal(0usize);
@@ -173,6 +366,11 @@ pub fn FefwSaveEditorApp(
     let supports_sort = signal(0usize);
     let supports_states: Rc<RefCell<PerFileTableStates>> = Rc::new(RefCell::new(HashMap::new()));
     let supports_tracked = signal(None::<u64>);
+    let supports_view_states: Rc<RefCell<SupportsViewStates>> =
+        Rc::new(RefCell::new(HashMap::new()));
+    let supports_selected_char = signal(None::<u32>);
+    let supports_scroll_offset = signal(0.0f32);
+    let supports_view_tracked = signal(None::<(u64, u64, u64)>);
     // History's filter and order live at the app root so leaving the page and returning restores
     // them instead of silently resetting the list to an unfiltered newest-first catalog.
     let history_search = signal(String::new());
@@ -189,6 +387,7 @@ pub fn FefwSaveEditorApp(
     {
         let window = current_window();
         let mut attributes = WindowAttributes::default();
+        attributes.title = Some("FEFW Save Editor".to_owned());
         attributes.close_on_press = Some(false);
         window.set(attributes);
         window.on_close_press(move |_reason| {
@@ -282,8 +481,26 @@ pub fn FefwSaveEditorApp(
         supports_page_size,
         supports_sort,
     );
+    restore_supports_view_state(
+        state,
+        file_revision,
+        Rc::clone(&supports_view_states),
+        supports_view_tracked,
+        supports_selected_char,
+        supports_scroll_offset,
+    );
     let open_folder_after_close = signal(false);
     effect(move || set_color_scheme(theme_signal.get().into()));
+
+    effect(move || {
+        let _ = lang_signal.get();
+        state.with(|app_state| {
+            let i18n = Arc::clone(&app_state.i18n);
+            editor_text.with(|context| {
+                context.refresh(&i18n);
+            });
+        });
+    });
     // One app-level Escape hook cancels the focused numeric field's draft; each field registers
     // itself with `ui::number_input` while focused, so no per-field global key hooks accumulate.
     // The generation stops a new app instance from invoking a closure left by an older one.
@@ -311,6 +528,8 @@ pub fn FefwSaveEditorApp(
         state.with(|s| s.refresh_toolbar_snapshot());
     });
     // Every folder entry point uses one load path so a successful open resets view state exactly once.
+    let convoy_view_state_for_load = Rc::clone(&convoy_view_state);
+    let load_supports_view_states = Rc::clone(&supports_view_states);
     let load_folder: Rc<dyn Fn(PathBuf) -> Result<(), String>> = Rc::new(move |folder: PathBuf| {
         let (loaded, status, dirty) = state.with(|s| {
             let loaded = s.load_folder(folder);
@@ -330,10 +549,15 @@ pub fn FefwSaveEditorApp(
         roster_scrolls.get_untracked().borrow_mut().clear();
         convoy_states.borrow_mut().clear();
         convoy_tracked.set(None);
+        convoy_view_state_for_load.clear();
         flags_states.borrow_mut().clear();
         flags_tracked.set(None);
         supports_states.borrow_mut().clear();
         supports_tracked.set(None);
+        load_supports_view_states.borrow_mut().clear();
+        supports_view_tracked.set(None);
+        supports_selected_char.set(None);
+        supports_scroll_offset.set(0.0);
         history_search.set(String::new());
         history_sort_descending.set(true);
         has_save.set(true);
@@ -396,6 +620,8 @@ pub fn FefwSaveEditorApp(
     };
     let welcome_picker = Rc::clone(&open_folder_picker);
     let close_confirm_picker = Rc::clone(&open_folder_picker);
+    let convoy_view_state_for_close = Rc::clone(&convoy_view_state);
+    let close_supports_view_states = Rc::clone(&supports_view_states);
 
     view()
         .flex_col()
@@ -454,6 +680,7 @@ pub fn FefwSaveEditorApp(
                         convoy_page,
                         convoy_page_size,
                         convoy_sort,
+                        convoy_view_state: Rc::clone(&convoy_view_port),
                         flags_query,
                         flags_category,
                         flags_page,
@@ -464,6 +691,8 @@ pub fn FefwSaveEditorApp(
                         supports_page,
                         supports_page_size,
                         supports_sort,
+                        supports_selected_char,
+                        supports_scroll_offset,
                         lang_signal,
                         file_revision,
                         drafts_revision,
@@ -515,6 +744,11 @@ pub fn FefwSaveEditorApp(
                     status_text.set(status);
                     has_save.set(false);
                     is_dirty.set(false);
+                    convoy_view_state_for_close.clear();
+                    close_supports_view_states.borrow_mut().clear();
+                    supports_view_tracked.set(None);
+                    supports_selected_char.set(None);
+                    supports_scroll_offset.set(0.0);
                 }
             },
             move || {

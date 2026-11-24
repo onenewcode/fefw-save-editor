@@ -33,17 +33,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      catalog-repository: ${{ steps.config.outputs.catalog-repository }}
-      catalog-tag: ${{ steps.config.outputs.catalog-tag }}
-      catalog-sha256: ${{ steps.config.outputs.catalog-sha256 }}
+      catalog-repository: ${{ steps.fast.outputs.catalog-repository }}
+      catalog-tag: ${{ steps.fast.outputs.catalog-tag }}
+      catalog-sha256: ${{ steps.fast.outputs.catalog-sha256 }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Read shared build configuration
-        id: config
-        run: python tools/ci/ci.py config
       - uses: docker://rhysd/actionlint:1.7.7
         with:
           args: -shellcheck=
@@ -53,9 +47,10 @@ jobs:
           enable-cache: true
           cache-dependency-glob: tools/uv.lock
       - name: Run shared fast checks
+        id: fast
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python tools/ci/ci.py fast --skip-actionlint
+        run: python3 tools/ci/ci.py fast --skip-actionlint
 
   build:
     name: ${{ matrix.os }}

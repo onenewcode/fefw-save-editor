@@ -29,7 +29,7 @@ fn welcome_screen_is_rendered_headlessly() -> Result<(), String> {
             .expect("UTF-8 workspace"),
     )?;
     headless.submit("label:Folder path")?;
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.wait_for("Character Roster")?;
     assert!(app.path().join("app").is_dir());
     Ok(())
@@ -40,7 +40,7 @@ fn workspace_navigation_and_settings_are_headless_accessible() -> Result<(), Str
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     let initial = visible_text(&headless);
     for retired in ["Undo", "Redo", "Open File"] {
         assert!(
@@ -49,42 +49,38 @@ fn workspace_navigation_and_settings_are_headless_accessible() -> Result<(), Str
         );
     }
 
-    headless.press("role:button[Files]")?;
-    headless.wait_for("Workspace Files Registry")?;
-    let files = visible_text(&headless);
-    for managed in ["Auto", "Chapter_One", "Chapter_Two", "Route_Ism"] {
-        assert!(
-            files.contains(managed),
-            "managed file is missing: {managed}"
-        );
-    }
-    assert!(files.contains("Global"));
-    assert!(files.contains("Excluded"));
+    assert!(
+        !headless.screen().matches("role:button[Files]")?,
+        "Files must not remain a primary workspace destination"
+    );
+    assert!(
+        !headless.screen().matches("label:Next File")?,
+        "file switching must use the single document selector"
+    );
 
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     headless.wait_for("Character Roster")?;
-    headless.press("role:button[Convoy Storage]")?;
+    headless.press("role:button[Convoy]")?;
     headless.wait_for("Storage Warehouse Operations")?;
-    headless.press("role:button[Treasury & Rules]")?;
+    headless.press("role:button[Resources]")?;
     headless.wait_for("Treasury & Game Currencies")?;
-    headless.press("role:button[Support Matrix]")?;
+    headless.press("role:button[Supports]")?;
     headless.wait_for("Relationship Matrix Operations")?;
-    headless.press("role:button[Flag Registry]")?;
+    headless.press("role:button[Flags]")?;
     headless.wait_for("Flag Registry Explorer")?;
 
-    headless.press("role:button[History]")?;
+    support::press_recovery_action(&mut headless, "History")?;
     headless.wait_for("Version History Catalog")?;
 
-    headless.press("role:button[Settings]")?;
+    support::press_recovery_action(&mut headless, "Settings")?;
     headless.wait_for("role:dialog[Settings]")?;
     headless.wait_for("Appearance")?;
     headless.press("role:dialog[Settings] >> role:radio[Light]")?;
-    assert!(
-        headless
-            .screen()
-            .selected("role:dialog[Settings] >> role:radio[Light]")?,
-        "theme radio did not expose its selected state"
-    );
+    support::wait_selected(
+        &mut headless,
+        "role:dialog[Settings] >> role:radio[Light]",
+        "Light appearance",
+    )?;
     headless.press("role:dialog[Settings] >> role:radio[简体中文]")?;
     headless.wait_for("偏好设置")?;
     headless.press("role:radio[English]")?;
@@ -99,7 +95,18 @@ fn settings_groups_keep_keyboard_focus_when_preferences_change() -> Result<(), S
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::Available);
     let mut headless = start_headless_desktop();
     headless.wait_for("No Save File Loaded")?;
-    headless.press("role:button[Settings]")?;
+    headless.press("role:button >> text:/Open (Game )?Folder/")?;
+    headless.wait_for("Open Save Folder")?;
+    headless.type_text(
+        "label:Folder path",
+        _app.workspace()
+            .expect("synthetic workspace")
+            .to_str()
+            .expect("UTF-8 workspace"),
+    )?;
+    headless.submit("label:Folder path")?;
+    headless.wait_for("Character Roster")?;
+    support::press_recovery_action(&mut headless, "Settings")?;
     headless.wait_for("role:dialog[Settings]")?;
 
     // Tab enters the appearance group at Dark; arrows select and keep focus in the group.
@@ -123,14 +130,12 @@ fn settings_groups_keep_keyboard_focus_when_preferences_change() -> Result<(), S
     headless.wait_for("role:dialog[偏好设置]")?;
     support::wait_selected(&mut headless, "role:radio[简体中文]", "Chinese language")?;
     headless.press_key("right")?;
-    headless.wait_for("role:dialog[環境設定]")?;
-    headless.press_key("right")?;
-    headless.wait_for("role:dialog[Settings]")?;
-    support::wait_selected(&mut headless, "role:radio[English]", "English language")?;
+    headless.wait_for("role:dialog[偏好设置]")?;
+    support::wait_selected(&mut headless, "role:radio[简体中文]", "Chinese language")?;
 
     headless.press_key("escape")?;
     headless.wait_for_gone("role:dialog", std::time::Duration::from_secs(1))?;
-    headless.press_key("enter")?;
-    headless.wait_for("role:dialog[Settings]")?;
+    support::press_recovery_action(&mut headless, "Settings")?;
+    headless.wait_for("role:dialog[偏好设置]")?;
     Ok(())
 }

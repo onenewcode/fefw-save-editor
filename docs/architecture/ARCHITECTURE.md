@@ -10,12 +10,15 @@ live under their owning crate and link from this index only.
 | :--- | :--- | :--- |
 | `fefw-core` | [Application and workspace](fefw-core/application.md) | `crates/fefw-core/src/app/` |
 | `fefw-core` | [Editor command contracts](fefw-core/editor-command-contracts.md) | `crates/fefw-core/src/app/workspace/` |
+| `fefw-core` | [Editor format capabilities](fefw-core/editor-format-capabilities.md) | `crates/fefw-core/src/domain/convoy_topology.rs` |
 | `fefw-core` | [Domain model](fefw-core/domain.md) | `crates/fefw-core/src/domain/` |
 | `fefw-core` | [Infrastructure](fefw-core/infrastructure.md) | `crates/fefw-core/src/infra/` |
 | `fefw-core` | [Save file format](fefw-core/save-format.md) | `crates/fefw-core/src/infra/`, `crates/fefw-core/src/domain/` |
 | `fefw-ui` | [Presentation](fefw-ui/presentation.md) | `crates/fefw-ui/src/` |
+| `fefw-ui` | [Editor UI components](fefw-ui/editor-ui-components.md) | `crates/fefw-ui/src/ui/{catalog_picker,readonly_state,action_error}.rs` |
 | `fefw-cli` | [CLI adapter](fefw-cli/cli.md) | `crates/fefw-cli/src/` |
 | `fefw-assets` | [Game catalog data](fefw-assets/data.md) | `crates/fefw-assets/` |
+| `fefw-assets` | [Editor catalog capabilities](fefw-assets/editor-catalog-capabilities.md) | `crates/fefw-assets/src/catalog/capabilities.rs` |
 | `fefw-extractor` | [Asset extraction tool](fefw-extractor/extractor.md) | `crates/fefw-extractor/src/` |
 
 This document describes overall layering, workspace decomposition, and architectural dependency
@@ -36,6 +39,7 @@ flowchart TD
         Shell["NSH app shell + reactive state"]
         Views["Views: units / convoy / economy / supports / flags"]
         Components["Components: toolbar / folder_picker / save_action / status_bar / welcome / workspace_shell"]
+        SharedUi["Shared UI: picker / read-only / action-error / invalid input"]
         UiI18n["UiI18n (crates/fefw-ui/locales/*.yml)"]
     end
 
@@ -58,6 +62,7 @@ flowchart TD
     subgraph Domain["Domain (fefw-core::domain)"]
         SaveFile["SaveFile aggregate root"]
         Aggregates["Unit / Convoy / SupportMatrix / FlagRegistry / Economy / Mounts"]
+        FormatRules["ConvoyTopology / EvidenceProfile / capability model"]
         Preset["UnitPreset"]
     end
 
@@ -105,10 +110,16 @@ flowchart TD
 - `fefw-ui` owns UI localization (`crates/fefw-ui/locales/` and `src/i18n/`) and static presentation
   assets (`assets/icons/`), and consumes `fefw-core` and `fefw-assets`. Edits go through domain aggregates
   and application commands. The workspace coordinator also uses core's capture, persistence, and
-  history APIs. `CatalogResolver` supplies game entity display names.
-- `fefw-cli` depends on `fefw-core`, `fefw-assets`, `clap`, `tracing`, and `tracing-subscriber`.
+  history APIs. `CatalogResolver` supplies game entity display names. `fefw-ui` also declares
+  `fefw-catalog-bridge` and exposes `catalog_bridge_available()` /
+  `catalog_bridge_schema_version()` at its composition root; feature views must not call the
+  converter directly.
+- `fefw-cli` depends on `fefw-core`, `fefw-assets`, `fefw-catalog-bridge`, `clap`, `tracing`, and
+  `tracing-subscriber`.
   It exposes `detect`, `inspect`, `verify`, `repair-convoy`, `history`, and `locales`. It uses the save
   aggregate for inspection and repair and calls infrastructure APIs for discovery and verification.
+  Its library exposes the same catalog-bridge availability/schema accessors at the composition
+  root; command bodies must not copy converter mappings.
 - `fefw-extractor` uses `fefw-core` for entity hashes and `fefw-assets` for the archive schema.
   Its `extract` subcommand groups identifiers by canonical prefix and scans `GameData/Item.bin`
   for identifiers and adjacent item kind bytes. It applies a lexical language-code guard and
@@ -116,6 +127,13 @@ flowchart TD
   The `data` subcommand packs, verifies, fetches, and uploads the catalog archive.
   `ExtractionReport` emits bounded examples for recorded pipeline diagnostics and summarizes
   counts by severity. Fatal extraction errors yield a nonzero exit status.
+- `fefw-catalog-bridge` is a workspace member outside both `fefw-core` and `fefw-assets`. It
+  depends on both crates and implements the single `pipeline::convert` entry point
+  (`CatalogRuleInput -> CatalogRuleOutput`) with typed schema/Unknown/fingerprint errors. Both
+  `fefw-ui` and `fefw-cli` declare it as a workspace dependency and expose composition-root
+  accessors; neither core nor assets depends on it. The CLI consumes the converter at runtime
+  through `catalog_topology` during inspection. The UI has not yet injected the converted
+  topology into `WorkspaceApplication` or its read model; that wiring remains follow-up work.
 
 ## 2. Workspace decomposition
 
@@ -130,8 +148,9 @@ fefw-save-editor/
 │   ├── fefw-core/                  # engine + domain library (pure, no UI, no YAML)
 │   │   ├── src/
 │   │   │   ├── app/                # batch, commands, diff, memento, search, workspace/
-│   │   │   ├── domain/             # save_file, unit, convoy, support_matrix,
-│   │   │   │                       # flag_registry, economy, mounts, preset
+│   │   │   │                       # workspace/{editor_actions,read_model,operations}
+│   │   │   ├── domain/             # save_file, unit, convoy, convoy_topology,
+│   │   │   │                       # support_matrix, flag_registry, economy, mounts, preset
 │   │   │   └── infra/              # ast, container, endian, hash, pointer,
 │   │   │                           # snapshot, sniffer, splice, persist, export,
 │   │   │                           # workspace_reader/, history/
@@ -140,6 +159,9 @@ fefw-save-editor/
 │   │   ├── build.rs                # fails the build when the fetched catalog is missing
 │   │   ├── data/                   # fetched release asset: zero-copy rkyv archives (common/, <lang>/)
 │   │   └── src/                    # catalog resolver, model, common enums, locator
+│   ├── fefw-catalog-bridge/        # shared assets->core rule converter (no UI/CLI)
+│   │   ├── src/                    # lib, typed error, fingerprint, pipeline converter
+│   │   └── tests/                  # registration/converter tests
 │   ├── fefw-cli/                   # headless CLI binary `fefw-editor` (clap)
 │   │   ├── README.md               # command usage & safety notes
 │   │   ├── src/lib.rs              # library target exposing command API and `run`
@@ -149,7 +171,8 @@ fefw-save-editor/
 │   ├── fefw-ui/                    # Longbridge NSH desktop application
 │   │   ├── assets/                 # static UI assets (icons/github.svg, etc.)
 │   │   ├── locales/                # runtime UI locale packs (en-US, ja-JP, zh-CN, ...)
-│   │   ├── src/                    # app, state/, theme, i18n/, components/, views/, main
+│   │   ├── src/                    # app, state/, theme, i18n/, components/, views/, ui/, main
+│   │   │                           # ui/{catalog_picker,readonly_state,action_error}
 │   │   └── tests/                  # headless workflow, interaction, and layout regressions
 │   └── fefw-extractor/             # extracted RomFS reader + rkyv catalog generator
 │       ├── src/                    # main, data, diagnostics, romfs, msbt, item_table, export

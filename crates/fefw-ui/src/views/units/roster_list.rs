@@ -15,7 +15,7 @@ use std::time::Duration;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
-use fefw_core::app::workspace::{NumericField, OpaqueRecordId};
+use fefw_core::app::workspace::{FileId, NumericField, OpaqueRecordId};
 
 use crate::state::AppState;
 use crate::theme::colors;
@@ -39,8 +39,9 @@ enum RosterMutationResult {
     },
 }
 
-/// The roster rows: `(index, name, class, level, hp, max_hp)`; the filter matches the name.
-type RosterRow = (usize, String, String, u8, u32, u32);
+/// The roster rows: `(index, name, class, level, hp, max_hp, person_id)`.
+/// The stable record id remains resolved separately for the row action.
+type RosterRow = (usize, String, String, u8, u32, u32, u32);
 
 fn roster_rows(state: Stored<AppState>) -> Vec<RosterRow> {
     state.with(|s| {
@@ -54,7 +55,7 @@ fn roster_rows(state: Stored<AppState>) -> Vec<RosterRow> {
                     .map(|(idx, u)| {
                         let name = s.unit_name(u.person_id, Some(idx));
                         let class_name = s.job_name(u.active_class);
-                        (idx, name, class_name, u.level, u.hp, u.max_hp)
+                        (idx, name, class_name, u.level, u.hp, u.max_hp, u.person_id)
                     })
                     .collect()
             })
@@ -67,6 +68,8 @@ fn roster_row_matches(row: &RosterRow, query: &str) -> bool {
         return true;
     }
     row.1.to_lowercase().contains(query)
+        || row.2.to_lowercase().contains(query)
+        || format!("0x{:x}", row.6).contains(query)
 }
 
 fn filtered_roster_rows(rows: Vec<RosterRow>, query: &str) -> Vec<RosterRow> {
@@ -93,7 +96,7 @@ fn ordered_roster_rows(rows: Vec<RosterRow>, query: &str, sort: usize) -> Vec<Ro
 fn visible_roster_indices(state: Stored<AppState>, query: &str, sort: usize) -> Vec<usize> {
     ordered_roster_rows(roster_rows(state), query, sort)
         .into_iter()
-        .map(|(idx, _, _, _, _, _)| idx)
+        .map(|(idx, _, _, _, _, _, _)| idx)
         .collect()
 }
 
@@ -262,6 +265,10 @@ pub fn render_roster_list(
     let batch_level_ref = element_ref();
     let batch_cancel_ref = element_ref();
     let batch_apply_ref = element_ref();
+    // A confirmation carries the complete file/record identity captured when it opened.  The
+    // toolbar can switch files while the dialog is visible, so resolving by the current index at
+    // confirmation time would be an unsafe fallback.
+    let delete_target = signal(None::<(FileId, OpaqueRecordId)>);
     let batch_focus_slot = signal(0u8);
     let batch_was_open = signal(false);
     effect(move || {
@@ -384,6 +391,9 @@ pub fn render_roster_list(
         if let Some(message) = blocked {
             status_text.set(Some((message, true)));
         } else {
+            let target =
+                state.with(|s| s.current_file_id.zip(s.unit_record_id(s.selected_unit_idx)));
+            delete_target.set(target);
             confirm_delete_open.set(true);
         }
     });
@@ -723,10 +733,16 @@ pub fn render_roster_list(
                     let query = search_text.get().to_lowercase();
 
                     let filtered = ordered_roster_rows(roster_rows(state), &query, sort_mode.get());
+                    let duplicate_pids = filtered.iter().fold(HashMap::new(), |mut counts, row| {
+                        *counts.entry(row.6).or_insert(0usize) += 1;
+                        counts
+                    });
 
                     let mut list = view().flex_col().gap(px(6.0));
-                    for (idx, name, class_name, level, hp, max_hp) in filtered {
+                    for (idx, name, class_name, level, hp, max_hp, person_id) in filtered {
                         let is_fallen = hp == 0;
+                        let duplicate_pid =
+                            duplicate_pids.get(&person_id).copied().unwrap_or(0) > 1;
                         let record_id = state.with(|s| s.unit_record_id(idx));
                         let row_label = format!("#{idx:02} {name} · Lv.{level} {class_name}");
                         let row_ref = element_ref();
@@ -869,6 +885,17 @@ pub fn render_roster_list(
                                                                 }),
                                                         )
                                                         .child(when(
+                                                            move || duplicate_pid,
+                                                            move || {
+                                                                ui_badge(
+                                                                    format!(
+                                                                        "PID 0x{person_id:08X}"
+                                                                    ),
+                                                                    BadgeVariant::Info,
+                                                                )
+                                                            },
+                                                        ))
+                                                        .child(when(
                                                             move || selected_unit.get() == idx,
                                                             move || {
                                                                 ui_badge(
@@ -978,11 +1005,22 @@ pub fn render_roster_list(
                         let file = s
                             .current_file_name()
                             .unwrap_or_else(|| s.t("units.roster_title"));
-                        let unit = s
-                            .save_file
-                            .as_ref()
-                            .and_then(|save| save.unit_at(s.selected_unit_idx).ok())
-                            .map(|record| s.unit_name(record.person_id, Some(s.selected_unit_idx)))
+                        let unit = delete_target
+                            .get()
+                            .and_then(|(_, record_id)| {
+                                s.session
+                                    .as_ref()?
+                                    .get_document(s.current_file_id?)?
+                                    .record_index
+                                    .get_idx(record_id)
+                            })
+                            .and_then(|idx| {
+                                s.save_file
+                                    .as_ref()?
+                                    .unit_at(idx)
+                                    .ok()
+                                    .map(|record| s.unit_name(record.person_id, Some(idx)))
+                            })
                             .unwrap_or_default();
                         (file, unit)
                     });
@@ -999,8 +1037,10 @@ pub fn render_roster_list(
             move || {
                 let (result, dirty) = state.with(|s| {
                     let success_message = s.t("units.units_deleted");
-                    let result = s
-                        .unit_record_id(s.selected_unit_idx)
+                    let result = delete_target
+                        .get()
+                        .filter(|(file_id, _)| Some(*file_id) == s.current_file_id)
+                        .map(|(_, record_id)| record_id)
                         .ok_or_else(|| s.t("units.units_mutation_failed"))
                         .and_then(|record_id| s.delete_unit(record_id));
                     let result = match result {
@@ -1017,6 +1057,7 @@ pub fn render_roster_list(
                     };
                     (result, s.is_dirty())
                 });
+                delete_target.set(None);
                 publish_roster_mutation(
                     result,
                     dirty,
@@ -1027,7 +1068,7 @@ pub fn render_roster_list(
                     drafts_revision,
                 );
             },
-            move || {},
+            move || delete_target.set(None),
         ))
         // New-record dialog: character and class are chosen from the real game catalog.
         .child(new_unit_dialog(
@@ -1171,6 +1212,12 @@ fn batch_level_dialog(
                             .text_xs()
                             .text_color(colors::TEXT_MUTED),
                         )
+                        .child(
+                            text(move || selected_target_preview(state, &selection.get()))
+                                .text_xs()
+                                .text_color(colors::TEXT_SECONDARY)
+                                .truncate(),
+                        )
                         .child(ui_number_input(
                             NumberInputProps::new(
                                 batch_level,
@@ -1258,6 +1305,38 @@ fn batch_level_dialog(
                 )
         },
     )
+}
+
+fn selected_target_preview(state: Stored<AppState>, selection: &[OpaqueRecordId]) -> String {
+    let names = state.with(|s| {
+        let Some(file_id) = s.current_file_id else {
+            return Vec::new();
+        };
+        let Some(document) = s
+            .session
+            .as_ref()
+            .and_then(|session| session.get_document(file_id))
+        else {
+            return Vec::new();
+        };
+        selection
+            .iter()
+            .filter_map(|record_id| {
+                let index = document.record_index.get_idx(*record_id)?;
+                let unit = s.save_file.as_ref()?.unit_at(index).ok()?;
+                Some(format!(
+                    "#{:02} {} [record 0x{:016X}]",
+                    index + 1,
+                    s.unit_name(unit.person_id, Some(index)),
+                    record_id.0
+                ))
+            })
+            .collect::<Vec<_>>()
+    });
+    if names.is_empty() {
+        return String::new();
+    }
+    format!("Targets: {}", names.join(", "))
 }
 
 fn apply_level_to_selection(

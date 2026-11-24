@@ -3,8 +3,8 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
-use fefw_core::app::commands::BatchUnlockSupportConversationsCommand;
 use fefw_core::domain::MAX_SUPPORT_POINTS;
 use nsh_core::prelude::*;
 
@@ -18,6 +18,23 @@ use crate::ui::{
 };
 use crate::views::number_input_labels;
 
+#[path = "supports_projection.rs"]
+pub mod projection;
+
+use self::projection::{
+    ConversationProjection, ConversationWriteCapabilities, FlagOccurrenceFact, PhaseState,
+    StageSupport, SupportRank, WriteEligibility,
+};
+
+/// Capabilities supplied by the application port.
+///
+/// WP02 has not injected `WorkspaceApplication` support-conversation capabilities yet, so every
+/// C/B/A/S write direction remains disabled rather than being inferred from catalog membership.
+#[must_use]
+pub const fn application_support_conversation_capabilities() -> ConversationWriteCapabilities {
+    ConversationWriteCapabilities::UNAVAILABLE
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct SupportPairDisplay {
     pair_hash: u32,
@@ -27,17 +44,12 @@ struct SupportPairDisplay {
     right: String,
     title: String,
     points: u32,
+    extra: u32,
     rank_label: String,
-    rank_variant: BadgeVariant,
-    max_support_rank: String,
-    conversations: [ConversationDisplay; 4],
-    conversation_hashes: HashMap<String, u32>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct ConversationDisplay {
-    rank: &'static str,
-    unlocked: bool,
+    relationship_rank: Option<SupportRank>,
+    relationship_label: String,
+    relationship_variant: BadgeVariant,
+    conversations: [ConversationProjection; 4],
 }
 
 #[derive(Clone)]
@@ -53,7 +65,6 @@ struct SupportLabels {
     col_action: String,
     max_points: String,
     reset_points: String,
-    unlock_rank: String,
     characters: String,
     partners: String,
     points_updated: String,
@@ -75,12 +86,29 @@ impl SupportLabels {
             col_action: state.t("supports.col_action"),
             max_points: state.t("supports.max_points_btn"),
             reset_points: state.t("supports.reset_points"),
-            unlock_rank: state.t("supports.unlock_rank"),
             characters: state.t("supports.characters"),
             partners: state.t("supports.partners"),
             points_updated: state.t("supports.points_updated"),
             points_failed: state.t("supports.points_failed"),
             empty: state.t("supports.empty_filter"),
+        }
+    }
+}
+
+/// Root-owned, per-file support view state that can be restored across remounts.
+#[derive(Clone, Copy)]
+pub struct SupportsViewState {
+    pub selected_char: Signal<Option<u32>>,
+    pub scroll_offset: Signal<f32>,
+}
+
+impl SupportsViewState {
+    /// Local fallback used until WP00 wires root per-file state.
+    #[must_use]
+    pub fn transient() -> Self {
+        Self {
+            selected_char: signal(None),
+            scroll_offset: signal(0.0),
         }
     }
 }
@@ -98,13 +126,46 @@ pub fn supports_pane(
     page_size: Signal<usize>,
     sort_mode: Signal<usize>,
 ) -> impl IntoElement {
+    supports_pane_with_state(
+        state,
+        status_text,
+        is_dirty,
+        drafts_revision,
+        compact,
+        search,
+        rank_filter,
+        page,
+        page_size,
+        sort_mode,
+        SupportsViewState::transient(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn supports_pane_with_state(
+    state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    drafts_revision: Signal<u64>,
+    compact: bool,
+    search: Signal<String>,
+    rank_filter: Signal<usize>,
+    page: Signal<usize>,
+    page_size: Signal<usize>,
+    sort_mode: Signal<usize>,
+    view_state: SupportsViewState,
+) -> impl IntoElement {
     let revision = signal(0u64);
+    let editable = state.with(|s| active_file_editable(s));
     // The partner list is filtered by the selected character; pagination no longer applies.
     let _ = (page, page_size);
     // The viewed character is kept by a language-independent identity (the canonical id's
     // stable 32-bit hash), never by position in the filtered list, so typing a query cannot
     // silently switch to another person.
-    let selected_char: Signal<Option<u32>> = signal(None);
+    let selected_char = view_state.selected_char;
+    let scroll_offset = view_state.scroll_offset;
+    let scroll_ref = element_ref();
+    let restore_scroll = signal(true);
     // Set when the current query hides the viewed character, so the pane can say why.
     let hidden_selection = signal(false);
     let labels = state.with(|s| SupportLabels::from_state(s));
@@ -190,70 +251,78 @@ pub fn supports_pane(
                         .flex_row()
                         .items_center()
                         .gap(px(8.0))
-                        .child(ui_button(
-                            toolbar_labels.max_all_points.clone(),
-                            ButtonVariant::Primary,
-                            ButtonSize::Sm,
-                            {
-                                let row_points = row_points.clone();
-                                let row_resets = row_resets.clone();
-                                let report_result = report_result.clone();
-                                move || {
-                                    let points = state.with(|s| {
-                                        let hashes = s
-                                            .catalog
-                                            .read()
-                                            .map(|catalog| catalog.support_point_hashes().clone())
-                                            .unwrap_or_default();
-                                        let Some(matrix) = s
-                                            .save_file
-                                            .as_ref()
-                                            .and_then(|save| save.supports(&hashes))
-                                        else {
-                                            return Vec::new();
-                                        };
-                                        matrix
-                                            .entries
-                                            .keys()
-                                            .map(|hash| (*hash, MAX_SUPPORT_POINTS))
-                                            .collect::<Vec<_>>()
-                                    });
-                                    let hashes: Vec<u32> =
-                                        points.iter().map(|(hash, _)| *hash).collect();
-                                    let result =
-                                        state.with(|s| s.set_support_points_batch(&points));
-                                    if result.is_ok() {
-                                        for hash in &hashes {
-                                            if let Some(signal) = row_points.borrow().get(hash) {
-                                                signal.set(MAX_SUPPORT_POINTS);
-                                            }
-                                            if let Some(token) = row_resets.borrow().get(hash) {
-                                                token.update(|revision| {
-                                                    *revision = revision.wrapping_add(1);
-                                                });
-                                            }
-                                        }
-                                        clear_support_drafts(state, &hashes);
-                                        drafts_revision.update(|revision| {
-                                            *revision = revision.wrapping_add(1);
+                        .child(
+                            ui_button(
+                                toolbar_labels.max_all_points.clone(),
+                                ButtonVariant::Primary,
+                                ButtonSize::Sm,
+                                {
+                                    let row_points = row_points.clone();
+                                    let row_resets = row_resets.clone();
+                                    let report_result = report_result.clone();
+                                    move || {
+                                        let points = state.with(|s| {
+                                            let hashes = s
+                                                .catalog
+                                                .read()
+                                                .map(|catalog| {
+                                                    catalog.support_point_hashes().clone()
+                                                })
+                                                .unwrap_or_default();
+                                            let Some(matrix) = s
+                                                .save_file
+                                                .as_ref()
+                                                .and_then(|save| save.supports(&hashes))
+                                            else {
+                                                return Vec::new();
+                                            };
+                                            matrix
+                                                .entries
+                                                .keys()
+                                                .map(|hash| (*hash, MAX_SUPPORT_POINTS))
+                                                .collect::<Vec<_>>()
                                         });
+                                        let hashes: Vec<u32> =
+                                            points.iter().map(|(hash, _)| *hash).collect();
+                                        let result =
+                                            set_support_points_batch_checked(state, &points);
+                                        if result.is_ok() {
+                                            for hash in &hashes {
+                                                if let Some(signal) = row_points.borrow().get(hash)
+                                                {
+                                                    signal.set(MAX_SUPPORT_POINTS);
+                                                }
+                                                if let Some(token) = row_resets.borrow().get(hash) {
+                                                    token.update(|revision| {
+                                                        *revision = revision.wrapping_add(1);
+                                                    });
+                                                }
+                                            }
+                                            clear_support_drafts(state, &hashes);
+                                            drafts_revision.update(|revision| {
+                                                *revision = revision.wrapping_add(1);
+                                            });
+                                        }
+                                        report_result(result.map(|_| ()));
                                     }
-                                    report_result(result.map(|_| ()));
-                                }
-                            },
-                        ))
-                        .child(ui_button(
-                            toolbar_labels.unlock_all.clone(),
-                            ButtonVariant::Secondary,
-                            ButtonSize::Sm,
-                            {
-                                let report_result = report_result.clone();
-                                move || {
-                                    let result = unlock_all_supports(&state);
-                                    report_result(result);
-                                }
-                            },
-                        )),
+                                },
+                            )
+                            .disabled(!editable),
+                        )
+                        .child(
+                            ui_button(
+                                toolbar_labels.unlock_all.clone(),
+                                ButtonVariant::Secondary,
+                                ButtonSize::Sm,
+                                || {},
+                            )
+                            .disabled(true),
+                        )
+                        .child(
+                            text(state.with(|s| s.t("supports.batch_unavailable")))
+                                .text_xs()
+                                .text_color(colors::TEXT_MUTED),
+                        ),
                 ),
         ),
     );
@@ -366,11 +435,11 @@ pub fn supports_pane(
                 .into_iter()
                 .filter(|pair| pair.left_id == current || pair.right_id == current)
                 .filter(|pair| match filter {
-                    1 => pair.points >= MAX_SUPPORT_POINTS,
-                    2 => (2400..MAX_SUPPORT_POINTS).contains(&pair.points),
-                    3 => (1600..2400).contains(&pair.points),
-                    4 => (800..1600).contains(&pair.points),
-                    5 => pair.points < 800,
+                    1 => pair.relationship_rank == Some(SupportRank::S),
+                    2 => pair.relationship_rank == Some(SupportRank::A),
+                    3 => pair.relationship_rank == Some(SupportRank::B),
+                    4 => pair.relationship_rank == Some(SupportRank::C),
+                    5 => pair.relationship_rank.is_none(),
                     _ => true,
                 })
                 .collect();
@@ -394,9 +463,9 @@ pub fn supports_pane(
                 )
             };
             let (partner_width, points_width, rank_width, conversations_width) = if compact {
-                (80.0, 135.0, 50.0, 110.0)
+                (80.0, 135.0, 50.0, 150.0)
             } else {
-                (280.0, 155.0, 110.0, 210.0)
+                (280.0, 155.0, 130.0, 220.0)
             };
 
             let header = view()
@@ -439,21 +508,33 @@ pub fn supports_pane(
                     )
                     .into_element()
             } else {
-                let total = rows.len();
                 scroll()
                     .flex_1()
                     .min_h(px(0.0))
+                    .element_ref(&scroll_ref)
+                    .on_scroll(move |event: &ScrollEvent| {
+                        scroll_offset.set(event.offset.y.0);
+                    })
+                    .on_layout(move |bounds: &Bounds<Points>| {
+                        if bounds.size.height.0 > 0.0 && restore_scroll.try_set(false) {
+                            let offset = scroll_offset.get_untracked();
+                            if offset > 0.0 {
+                                spawn(async move {
+                                    timer(Duration::from_millis(0)).await;
+                                    scroll_ref.scroll_to_offset(px(offset), false);
+                                });
+                            }
+                        }
+                    })
                     .child(view().flex_col().children(rows.into_iter().enumerate().map(
                         |(index, pair)| {
                             support_row(
                                 state,
-                                status_text,
                                 is_dirty,
                                 drafts_revision,
-                                revision,
                                 pair,
                                 index,
-                                total,
+                                compact,
                                 current_name.clone(),
                                 partner_width,
                                 points_width,
@@ -557,13 +638,11 @@ fn header_cell(label: String, width: f32) -> impl IntoElement {
 #[allow(clippy::too_many_arguments)]
 fn support_row(
     state: Stored<AppState>,
-    status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
     drafts_revision: Signal<u64>,
-    revision: Signal<u64>,
     pair: SupportPairDisplay,
     index: usize,
-    total: usize,
+    compact: bool,
     current: String,
     partner_width: f32,
     points_width: f32,
@@ -576,6 +655,7 @@ fn support_row(
     row_resets: Rc<RefCell<HashMap<u32, Signal<u64>>>>,
 ) -> impl IntoElement {
     let pair_hash = pair.pair_hash;
+    let editable = state.with(|s| active_file_editable(s));
     let point_signal = row_points
         .borrow()
         .get(&pair_hash)
@@ -595,7 +675,7 @@ fn support_row(
     let partner_label = format!("#{index:02} {partner}");
     let draft_key = state.with(|s| {
         s.current_file_id
-            .map(|file_id| format!("support:{}:{pair_hash:08X}", file_id.0))
+            .map(|file_id| projection::draft_key(file_id.0, pair_hash))
     });
     let draft = draft_key.as_ref().and_then(|key| {
         state.with(|s| {
@@ -604,16 +684,61 @@ fn support_row(
                 .map(|draft| SharedString::from(draft.raw_text.clone()))
         })
     });
-    let accessible_pair = format!("{} 0x{pair_hash:08X}", pair.title);
-    let max_rank = pair.max_support_rank.clone();
+    let accessible_pair = format!(
+        "{} 0x{pair_hash:08X} extra 0x{:08X} relationship {}",
+        pair.title, pair.extra, pair.relationship_label
+    );
     let row_labels = labels.clone();
+    let rank_cell = if compact {
+        view()
+            .w(px(rank_width))
+            .child(
+                text(format!(
+                    "{} {} · {} {}",
+                    state.with(|s| s.t("supports.points_level_short")),
+                    pair.rank_label,
+                    state.with(|s| s.t("supports.relationship_rank_short")),
+                    pair.relationship_label
+                ))
+                .w_full()
+                .truncate()
+                .text_xs()
+                .text_color(colors::TEXT_SECONDARY),
+            )
+            .into_element()
+    } else {
+        view()
+            .w(px(rank_width))
+            .flex_col()
+            .gap(px(3.0))
+            .child(
+                text(format!(
+                    "{} {}",
+                    state.with(|s| s.t("supports.points_level")),
+                    pair.rank_label
+                ))
+                .w_full()
+                .truncate()
+                .text_xs()
+                .text_color(colors::TEXT_SECONDARY),
+            )
+            .child(ui_badge(
+                format!(
+                    "{} {}",
+                    state.with(|s| s.t("supports.relationship_rank")),
+                    pair.relationship_label
+                ),
+                pair.relationship_variant,
+            ))
+            .into_element()
+    };
 
     view()
         .flex_row()
         .items_center()
         .gap(px(8.0))
         .px(px(10.0))
-        .py(px(5.0))
+        .py(px(1.0))
         .border_b(px(1.0))
         .border_color(colors::BORDER_SUBTLE)
         .child(
@@ -636,7 +761,7 @@ fn support_row(
                     {
                         let report_result = report_result.clone();
                         move |points| {
-                            let result = state.with(|s| s.set_support_points(pair_hash, points));
+                            let result = set_support_points_checked(state, pair_hash, points);
                             let applied = result.is_ok();
                             if !applied {
                                 let confirmed =
@@ -662,65 +787,15 @@ fn support_row(
                 .suffix(row_labels.points_suffix.clone()),
             )),
         )
-        .child(
-            view()
-                .w(px(rank_width))
-                .child(ui_badge(pair.rank_label.clone(), pair.rank_variant)),
-        )
+        .child(rank_cell)
         .child(
             view()
                 .w(px(conversations_width))
                 .flex_row()
-                .items_center()
+                .items_start()
                 .gap(px(4.0))
-                .children(pair.conversations.iter().map(|conversation| {
-                    let supported = conversation_supported(conversation.rank, &max_rank);
-                    let unlocked = conversation.unlocked;
-                    let flag_hash = pair.conversation_hashes.get(conversation.rank).copied();
-                    if !supported {
-                        return text(format!("{} –", conversation.rank))
-                            .text_xs()
-                            .font_family("monospace")
-                            .text_color(colors::TEXT_MUTED)
-                            .into_element();
-                    }
-                    if unlocked {
-                        return text(format!("{} ✓", conversation.rank))
-                            .text_xs()
-                            .font_family("monospace")
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(colors::STATUS_SUCCESS)
-                            .into_element();
-                    }
-                    let unlock_label = format!("{} {}", row_labels.unlock_rank, conversation.rank);
-                    ui_button(
-                        format!("{} –", conversation.rank),
-                        ButtonVariant::Ghost,
-                        ButtonSize::Sm,
-                        move || {
-                            let Some(hash) = flag_hash else {
-                                return;
-                            };
-                            let result = state.with(|s| s.set_flag(hash, 1));
-                            match &result {
-                                Ok(()) => status_text.set(Some((
-                                    state.with(|s| s.t("supports.points_updated")),
-                                    false,
-                                ))),
-                                Err(error) => {
-                                    tracing::warn!(%error, "support flag update failed");
-                                    status_text.set(Some((
-                                        state.with(|s| s.t("supports.points_failed")),
-                                        true,
-                                    )));
-                                }
-                            }
-                            is_dirty.set(state.with(|s| s.is_dirty()));
-                            revision.update(|value| *value = value.wrapping_add(1));
-                        },
-                    )
-                    .accessibility_label(unlock_label)
-                    .into_element()
+                .children(pair.conversations.iter().copied().map(|conversation| {
+                    conversation_control(state, conversation, (conversations_width - 12.0) / 4.0)
                 })),
         )
         .child(
@@ -729,61 +804,225 @@ fn support_row(
                 .flex_row()
                 .justify_end()
                 .gap(px(6.0))
-                .child(ui_button(
-                    row_labels.max_points.clone(),
-                    ButtonVariant::Secondary,
-                    ButtonSize::Sm,
-                    {
-                        let report_result = report_result.clone();
-                        let row_resets = row_resets.clone();
-                        move || {
-                            let result =
-                                state.with(|s| s.set_support_points(pair_hash, MAX_SUPPORT_POINTS));
-                            if result.is_ok() {
-                                clear_support_drafts(state, &[pair_hash]);
-                                point_signal.set(MAX_SUPPORT_POINTS);
-                                if let Some(token) = row_resets.borrow().get(&pair_hash) {
-                                    token.update(|revision| {
+                .child(
+                    ui_button(
+                        if compact {
+                            state.with(|s| s.t("supports.max_points_short"))
+                        } else {
+                            row_labels.max_points.clone()
+                        },
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        {
+                            let report_result = report_result.clone();
+                            let row_resets = row_resets.clone();
+                            move || {
+                                let result = set_support_points_checked(
+                                    state,
+                                    pair_hash,
+                                    MAX_SUPPORT_POINTS,
+                                );
+                                if result.is_ok() {
+                                    clear_support_drafts(state, &[pair_hash]);
+                                    point_signal.set(MAX_SUPPORT_POINTS);
+                                    if let Some(token) = row_resets.borrow().get(&pair_hash) {
+                                        token.update(|revision| {
+                                            *revision = revision.wrapping_add(1);
+                                        });
+                                    }
+                                    is_dirty.set(state.with(|s| s.is_dirty()));
+                                    drafts_revision.update(|revision| {
                                         *revision = revision.wrapping_add(1);
                                     });
                                 }
-                                is_dirty.set(state.with(|s| s.is_dirty()));
-                                drafts_revision.update(|revision| {
-                                    *revision = revision.wrapping_add(1);
-                                });
+                                report_result(result);
                             }
-                            report_result(result);
-                        }
-                    },
-                ))
-                .child(ui_button(
-                    row_labels.reset_points.clone(),
-                    ButtonVariant::Ghost,
-                    ButtonSize::Sm,
-                    {
-                        let report_result = report_result.clone();
-                        let row_resets = row_resets.clone();
-                        move || {
-                            let result = state.with(|s| s.set_support_points(pair_hash, 0));
-                            if result.is_ok() {
-                                clear_support_drafts(state, &[pair_hash]);
-                                point_signal.set(0);
-                                if let Some(token) = row_resets.borrow().get(&pair_hash) {
-                                    token.update(|revision| {
+                        },
+                    )
+                    .disabled(!editable)
+                    .accessibility_label(row_labels.max_points.clone()),
+                )
+                .child(
+                    ui_button(
+                        if compact {
+                            state.with(|s| s.t("supports.reset_points_short"))
+                        } else {
+                            row_labels.reset_points.clone()
+                        },
+                        ButtonVariant::Ghost,
+                        ButtonSize::Sm,
+                        {
+                            let report_result = report_result.clone();
+                            let row_resets = row_resets.clone();
+                            move || {
+                                let result = set_support_points_checked(state, pair_hash, 0);
+                                if result.is_ok() {
+                                    clear_support_drafts(state, &[pair_hash]);
+                                    point_signal.set(0);
+                                    if let Some(token) = row_resets.borrow().get(&pair_hash) {
+                                        token.update(|revision| {
+                                            *revision = revision.wrapping_add(1);
+                                        });
+                                    }
+                                    is_dirty.set(state.with(|s| s.is_dirty()));
+                                    drafts_revision.update(|revision| {
                                         *revision = revision.wrapping_add(1);
                                     });
                                 }
-                                is_dirty.set(state.with(|s| s.is_dirty()));
-                                drafts_revision.update(|revision| {
-                                    *revision = revision.wrapping_add(1);
-                                });
+                                report_result(result);
                             }
-                            report_result(result);
-                        }
-                    },
-                )),
+                        },
+                    )
+                    .disabled(!editable)
+                    .accessibility_label(row_labels.reset_points.clone()),
+                ),
         )
-        .child(view().w(px(0.0)).child(text(format!("{total}"))))
+}
+
+fn conversation_control(
+    state: Stored<AppState>,
+    conversation: ConversationProjection,
+    stage_width: f32,
+) -> AnyElement {
+    let rank = conversation.rank.as_str();
+    let status = match conversation.support {
+        StageSupport::NotSupported => state.with(|s| s.t("supports.not_available")),
+        StageSupport::Unknown => state.with(|s| s.t("supports.unknown_metadata")),
+        StageSupport::Supported => match conversation.state {
+            PhaseState::Achieved => state.with(|s| s.t("supports.available")),
+            PhaseState::NotReached => state.with(|s| s.t("supports.locked")),
+            PhaseState::Unknown { value } => state
+                .with(|s| s.t("supports.unknown_state"))
+                .replace("{value}", &value.to_string()),
+        },
+    };
+    let status_color = match conversation.state {
+        PhaseState::Achieved if conversation.support == StageSupport::Supported => {
+            colors::STATUS_SUCCESS
+        }
+        PhaseState::Unknown { .. } => colors::STATUS_WARNING,
+        _ => colors::TEXT_MUTED,
+    };
+    let action = if conversation.support == StageSupport::Supported {
+        let (label_key, accessible_key) = match conversation.state {
+            PhaseState::Achieved => ("supports.cancel_achieved_short", "supports.cancel_achieved"),
+            PhaseState::NotReached | PhaseState::Unknown { .. } => {
+                ("supports.mark_achieved_short", "supports.mark_achieved")
+            }
+        };
+        let label = state.with(|s| s.t(label_key));
+        let accessible = state.with(|s| format!("{} {rank}", s.t(accessible_key)));
+        Some(
+            view()
+                .w_full()
+                .role(AccessibilityRole::Button)
+                .label(accessible)
+                .disabled(true)
+                .child(
+                    text(label)
+                        .w_full()
+                        .truncate()
+                        .text_xs()
+                        .text_color(colors::TEXT_MUTED),
+                )
+                .into_element(),
+        )
+    } else {
+        None
+    };
+    let reason = match conversation.state {
+        PhaseState::Achieved => conversation.set_false,
+        PhaseState::NotReached | PhaseState::Unknown { .. } => conversation.set_true,
+    };
+    let reason = (!matches!(
+        reason,
+        WriteEligibility::Allowed
+            | WriteEligibility::AlreadyAchieved
+            | WriteEligibility::NotAchieved
+    ))
+    .then(|| write_eligibility_label(state, reason));
+    conversation_text_row(rank, status, status_color, stage_width, action, reason)
+}
+
+fn conversation_text_row(
+    rank: &str,
+    status: String,
+    status_color: nsh_core::element::AdaptiveColor,
+    width: f32,
+    action: Option<AnyElement>,
+    reason: Option<String>,
+) -> AnyElement {
+    let status = match reason {
+        Some(reason) => format!("{status} · {reason}"),
+        None => status,
+    };
+    view()
+        .w(px(width))
+        .flex_col()
+        .gap(px(1.0))
+        .child(
+            text(format!("{rank} {status}"))
+                .w_full()
+                .min_w(px(0.0))
+                .truncate()
+                .text_xs()
+                .font_family("monospace")
+                .text_color(status_color),
+        )
+        .children(action)
+        .into_element()
+}
+
+fn write_eligibility_label(state: Stored<AppState>, eligibility: WriteEligibility) -> String {
+    let key = match eligibility {
+        WriteEligibility::Unverified => "supports.write_unverified",
+        WriteEligibility::CapabilityUnavailable => "supports.capability_unavailable",
+        WriteEligibility::StaleCapability => "supports.capability_stale",
+        WriteEligibility::Unsupported => "supports.write_unsupported",
+        WriteEligibility::MissingTarget => "supports.missing_occurrence",
+        WriteEligibility::AmbiguousTarget => "supports.ambiguous_occurrence",
+        WriteEligibility::UnknownState => "supports.unknown_state_write",
+        WriteEligibility::Allowed
+        | WriteEligibility::AlreadyAchieved
+        | WriteEligibility::NotAchieved => return String::new(),
+    };
+    state.with(|s| s.t(key))
+}
+
+fn active_file_editable(state: &AppState) -> bool {
+    let Some(file_id) = state.current_file_id else {
+        return false;
+    };
+    state
+        .session
+        .as_ref()
+        .and_then(|session| session.get_document(file_id))
+        .is_some_and(|document| document.is_domain_editable())
+}
+
+fn read_only_message(state: Stored<AppState>) -> String {
+    state.with(|s| s.t("editor.readonly.read_only"))
+}
+
+fn set_support_points_checked(
+    state: Stored<AppState>,
+    pair_hash: u32,
+    points: u32,
+) -> Result<(), String> {
+    if !state.with(|s| active_file_editable(s)) {
+        return Err(read_only_message(state));
+    }
+    state.with(|s| s.set_support_points(pair_hash, points))
+}
+
+fn set_support_points_batch_checked(
+    state: Stored<AppState>,
+    points: &[(u32, u32)],
+) -> Result<(), String> {
+    if !state.with(|s| active_file_editable(s)) {
+        return Err(read_only_message(state));
+    }
+    state.with(|s| s.set_support_points_batch(points))
 }
 
 /// Stable 32-bit identity for a canonical (language-free) character id.
@@ -806,29 +1045,6 @@ fn character_choices(state: &AppState, query: &str) -> Vec<(u32, String)> {
     }
     choices.sort_by_key(|choice| choice.1.to_lowercase());
     choices
-}
-
-/// Conversation ranks are ordered C < B < A < S; a string comparison would place "C" and "B"
-/// above "A" and wrongly disable them when the pair's maximum rank is "A".
-fn conversation_rank_order(rank: &str) -> Option<u8> {
-    match rank {
-        "C" => Some(0),
-        "B" => Some(1),
-        "A" => Some(2),
-        "S" => Some(3),
-        _ => None,
-    }
-}
-
-fn conversation_supported(rank: &str, max_rank: &str) -> bool {
-    match (
-        conversation_rank_order(rank),
-        conversation_rank_order(max_rank),
-    ) {
-        (Some(rank), Some(max)) => rank <= max,
-        // Unknown labels keep the previous permissive behaviour rather than hiding a control.
-        _ => true,
-    }
 }
 
 fn support_draft_field(pair_hash: u32) -> FieldId {
@@ -902,14 +1118,7 @@ fn collect_pairs(state: &AppState) -> (Vec<SupportPairDisplay>, HashSet<u32>) {
     let Some(matrix) = save.supports(&known_hashes) else {
         return (Vec::new(), known_hashes);
     };
-    let active_flags: HashSet<u32> = save
-        .flags()
-        .maps
-        .iter()
-        .flat_map(|map| &map.flags)
-        .filter(|flag| flag.value != 0)
-        .map(|flag| flag.hash)
-        .collect();
+    let occurrences = support_flag_occurrences(save);
     let unknown = state.t("supports.unknown");
     let mut hashes: Vec<u32> = matrix.entries.keys().copied().collect();
     hashes.sort_unstable();
@@ -927,13 +1136,20 @@ fn collect_pairs(state: &AppState) -> (Vec<SupportPairDisplay>, HashSet<u32>) {
                 (pair.a == left && pair.b == right) || (pair.a == right && pair.b == left)
             });
             let flags = pair_info.map(|pair| pair.flags.clone()).unwrap_or_default();
-            let conversation = |rank: &'static str| ConversationDisplay {
-                rank,
-                unlocked: flags
-                    .get(rank)
-                    .is_some_and(|hash| active_flags.contains(hash)),
-            };
-            let (rank_label, rank_variant) = rank_badge(state, entry.points);
+            let max_rank = pair_info.map(|pair| pair.max.as_str());
+            let conversations = SupportRank::ALL.map(|rank| {
+                projection::project_conversation(
+                    rank,
+                    max_rank,
+                    flags.get(rank.as_str()).copied(),
+                    &occurrences,
+                    application_support_conversation_capabilities(),
+                )
+            });
+            let rank_label = point_rank_label(state, entry.points);
+            let relationship_rank = projection::relationship_rank(&conversations);
+            let (relationship_label, relationship_variant) =
+                relationship_badge(state, relationship_rank);
             Some(SupportPairDisplay {
                 pair_hash,
                 left_id: character_identity(left),
@@ -942,34 +1158,62 @@ fn collect_pairs(state: &AppState) -> (Vec<SupportPairDisplay>, HashSet<u32>) {
                 right: right_name.clone(),
                 title: format!("{left_name} & {right_name}"),
                 points: entry.points,
+                extra: entry.extra,
                 rank_label,
-                rank_variant,
-                max_support_rank: pair_info
-                    .map_or_else(|| "S".to_string(), |pair| pair.max.clone()),
-                conversations: [
-                    conversation("C"),
-                    conversation("B"),
-                    conversation("A"),
-                    conversation("S"),
-                ],
-                conversation_hashes: flags,
+                relationship_rank,
+                relationship_label,
+                relationship_variant,
+                conversations,
             })
         })
         .collect();
     (rows, known_hashes)
 }
 
-fn rank_badge(state: &AppState, points: u32) -> (String, BadgeVariant) {
+fn support_flag_occurrences(save: &fefw_core::domain::SaveFile) -> Vec<FlagOccurrenceFact> {
+    let registry = save.flags();
+    let mut facts = Vec::new();
+    for map in &registry.maps {
+        let mut occurrences = HashMap::<u32, u32>::new();
+        for (entry_index, flag) in map.flags.iter().enumerate() {
+            let occurrence = occurrences.entry(flag.hash).or_default();
+            facts.push(FlagOccurrenceFact {
+                key: projection::FlagOccurrenceKey {
+                    map_index: map.map_index,
+                    entry_index,
+                    occurrence: *occurrence,
+                    hash: flag.hash,
+                },
+                value: flag.value,
+                is_wide: flag.is_wide,
+            });
+            *occurrence += 1;
+        }
+    }
+    facts
+}
+
+fn point_rank_label(state: &AppState, points: u32) -> String {
     if points >= MAX_SUPPORT_POINTS {
-        (state.t("supports.rank_s_max"), BadgeVariant::Accent)
+        state.t("supports.rank_s_max")
     } else if points >= 2400 {
-        (state.t("supports.rank_a"), BadgeVariant::Warning)
+        state.t("supports.rank_a")
     } else if points >= 1600 {
-        (state.t("supports.rank_b"), BadgeVariant::Info)
+        state.t("supports.rank_b")
     } else if points >= 800 {
-        (state.t("supports.rank_c"), BadgeVariant::Success)
+        state.t("supports.rank_c")
     } else {
-        (state.t("supports.rank_none"), BadgeVariant::Default)
+        state.t("supports.rank_none")
+    }
+}
+
+fn relationship_badge(state: &AppState, rank: Option<SupportRank>) -> (String, BadgeVariant) {
+    match rank {
+        Some(SupportRank::S) => (state.t("supports.rank_s_max"), BadgeVariant::Accent),
+        Some(SupportRank::A) => (state.t("supports.rank_a"), BadgeVariant::Warning),
+        Some(SupportRank::B) => (state.t("supports.rank_b"), BadgeVariant::Info),
+        Some(SupportRank::C) => (state.t("supports.rank_c"), BadgeVariant::Success),
+        None => (state.t("supports.rank_none"), BadgeVariant::Default),
     }
 }
 
@@ -984,58 +1228,9 @@ fn current_support_points(state: &AppState, pair_hash: u32) -> Option<u32> {
         .map(|entry| entry.points)
 }
 
-fn unlock_all_supports(state: &Stored<AppState>) -> Result<(), String> {
-    state.with(|s| {
-        let Some(save) = s.save_file.as_ref() else {
-            return Ok(());
-        };
-        let Ok(catalog) = s.catalog.read() else {
-            return Ok(());
-        };
-        let hashes = catalog.support_point_hashes().clone();
-        let Some(matrix) = save.supports(&hashes) else {
-            return Ok(());
-        };
-        let mut flags = Vec::new();
-        for &pair_hash in matrix.entries.keys() {
-            let Some((left, right)) = catalog.support_pair_chars(pair_hash) else {
-                continue;
-            };
-            let Some(pair) = catalog.support_pairs().iter().find(|pair| {
-                (pair.a == left && pair.b == right) || (pair.a == right && pair.b == left)
-            }) else {
-                continue;
-            };
-            flags.extend(pair.flags.values().copied());
-        }
-        drop(catalog);
-        s.dispatch_command(Box::new(BatchUnlockSupportConversationsCommand::new(flags)))
-            .map(|_| ())
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn conversation_rank_order_is_c_b_a_s() {
-        assert!(conversation_supported("C", "A"));
-        assert!(conversation_supported("B", "A"));
-        assert!(conversation_supported("A", "A"));
-        assert!(!conversation_supported("S", "A"));
-        assert!(conversation_supported("C", "S"));
-        assert!(conversation_supported("S", "S"));
-        assert!(!conversation_supported("A", "B"));
-        // A lexical comparison would have disabled C and B here.
-        assert!(conversation_rank_order("C") < conversation_rank_order("A"));
-    }
-
-    #[test]
-    fn unknown_ranks_stay_permissive() {
-        assert!(conversation_supported("Z", "A"));
-        assert!(conversation_supported("C", "?"));
-    }
 
     #[test]
     fn character_identity_is_language_independent() {

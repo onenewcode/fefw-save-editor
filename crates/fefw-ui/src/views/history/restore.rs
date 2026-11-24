@@ -1,19 +1,70 @@
-//! History version restore preview and execution view.
+//! History restore guards and disabled production surface.
+//!
+//! Dirty/draft guards remain visible, but no version is read and no restore is
+//! executed until WP02 exposes the facade preview/command port.
 
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::state::history::HistorySubMode;
 use crate::theme::colors;
-use crate::ui::{BadgeVariant, ButtonSize, ButtonVariant, card_panel, ui_badge, ui_button};
+use crate::ui::{ButtonSize, ButtonVariant, card_panel, ui_button};
 
-fn to_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+use super::list::{HistoryPortMissing, disabled_action};
+
+/// Preconditions collected before a full-directory restore is allowed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RestoreGuard {
+    pub workspace_dirty: bool,
+    pub draft_count: usize,
+    pub pending_count: usize,
+    pub busy: bool,
+}
+
+impl RestoreGuard {
+    /// A draft in any file blocks restore, even when the selected file is clean.
+    #[must_use]
+    pub fn blocks_restore(&self) -> bool {
+        self.workspace_dirty || self.draft_count > 0 || self.pending_count > 0 || self.busy
+    }
+
+    pub fn rejection_reason(&self) -> Option<RestoreBlockedReason> {
+        if self.busy {
+            Some(RestoreBlockedReason::Busy)
+        } else if self.draft_count > 0 {
+            Some(RestoreBlockedReason::Drafts)
+        } else if self.pending_count > 0 || self.workspace_dirty {
+            Some(RestoreBlockedReason::PendingChanges)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RestoreBlockedReason {
+    Busy,
+    Drafts,
+    PendingChanges,
+}
+
+/// Missing public port needed for the preview to be driven by WP02/facade.
+#[must_use]
+pub fn restore_port_request() -> HistoryPortMissing {
+    HistoryPortMissing::Restore
+}
+
+/// Stable identity of the version a restore confirmation would affect.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RestoreTarget {
+    pub version_id: fefw_core::infra::history::version::VersionId,
+    pub display_number: u32,
+    pub file_count: usize,
 }
 
 pub fn history_restore_pane(
     state: Stored<AppState>,
-    status_text: Signal<Option<(String, bool)>>,
+    _status_text: Signal<Option<(String, bool)>>,
     sub_mode: Signal<HistorySubMode>,
 ) -> impl IntoElement {
     view()
@@ -74,151 +125,44 @@ pub fn history_restore_pane(
                     .text_color(colors::STATUS_WARNING),
                 ),
         )
-        // Manifest Entries & Restore Action
+        // Guard and disabled production surface
         .child(dynamic(move || {
-            let (target_id, version_num, manifest_entries) = state.with(|s| {
-                if let (Some(repo), Some(vid)) =
-                    (&s.history_repo, s.history_view.selected_version_id)
-                    && let Ok(Some(v)) = repo.get_version(vid)
-                {
-                    return (Some(vid), v.display_number, v.files);
+            let guard = state.with(|s| {
+                let session = s.session.as_ref();
+                RestoreGuard {
+                    workspace_dirty: s.is_dirty(),
+                    draft_count: s.drafts.drafts.len(),
+                    pending_count: session
+                        .map(|session| session.compute_pending_changes().len())
+                        .unwrap_or(0),
+                    busy: s.busy_operation.is_some(),
                 }
-                (None, 0, Vec::new())
             });
-
-            let Some(vid) = target_id else {
-                return card_panel(
-                    state.with(|s| s.t("history.no_version_selected")),
-                    Some(state.with(|s| s.t("history.notice"))),
-                    view().p(px(8.0)).child(
-                        text(state.with(|s| s.t("history.select_version")))
-                            .text_sm()
-                            .text_color(colors::TEXT_MUTED),
-                    ),
-                )
-                .into_element();
+            let reason = match guard.rejection_reason() {
+                Some(RestoreBlockedReason::Busy) => state.with(|s| s.t("status.operation_busy")),
+                Some(RestoreBlockedReason::Drafts | RestoreBlockedReason::PendingChanges) => {
+                    state.with(|s| s.t("history.restore_blocked_dirty"))
+                }
+                None => state.with(|s| s.t("history.notice")),
             };
-
-            let mut col = view().flex_col().gap(px(12.0));
-
-            col = col.child(
+            card_panel(
+                state.with(|s| s.t("history.restore_title")),
+                Some(reason),
                 view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .p(px(8.0))
                     .child(
-                        text(format!(
-                            "{} #{version_num} ({})",
-                            state.with(|s| s.t("history.restore")),
-                            state.with(|s| {
-                                s.t("history.file_count")
-                                    .replace("{count}", &manifest_entries.len().to_string())
-                            })
-                        ))
-                        .text_sm()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(colors::TEXT_PRIMARY),
+                        text(restore_port_request().request().to_string())
+                            .text_xs()
+                            .text_color(colors::TEXT_MUTED),
                     )
-                    .child(ui_button(
-                        format!(
-                            "{} #{version_num}",
-                            state.with(|s| s.t("history.confirm_restore"))
-                        ),
+                    .child(disabled_action(
+                        state.with(|s| s.t("history.confirm_restore")),
                         ButtonVariant::Danger,
                         ButtonSize::Sm,
-                        move || {
-                            let message = state.with(|s| {
-                                match s.restore_version(vid) {
-                                    Ok(v_rec) => {
-                                        let message = s.t("history.restore_succeeded").replace(
-                                            "{version}",
-                                            &v_rec.display_number.to_string(),
-                                        );
-                                        s.status_message = Some((message, false));
-                                    }
-                                    Err(error) => {
-                                        tracing::warn!(%error, "version restore failed");
-                                        let message =
-                                            if error.to_string().contains("unsettled field inputs")
-                                            {
-                                                s.t("history.restore_blocked_dirty")
-                                            } else {
-                                                s.t("history.restore_failed")
-                                            };
-                                        s.status_message = Some((message, true));
-                                    }
-                                }
-                                s.status_message.clone()
-                            });
-                            status_text.set(message);
-                            sub_mode.set(HistorySubMode::List);
-                        },
                     )),
-            );
-
-            for m in manifest_entries {
-                let path = m.path_key.display_path();
-                let size = m.byte_len;
-                let sha_hex = to_hex(&m.content_sha256);
-                let sha_preview = if sha_hex.len() >= 16 {
-                    format!("{}…", &sha_hex[..16])
-                } else {
-                    sha_hex
-                };
-
-                let card = view()
-                    .p(px(8.0))
-                    .rounded_md()
-                    .bg(colors::BG_CARD)
-                    .border(px(1.0))
-                    .border_color(colors::BORDER_DEFAULT)
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(ui_badge(
-                                        state.with(|s| s.t("history.target")),
-                                        BadgeVariant::Default,
-                                    ))
-                                    .child(
-                                        text(path)
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(colors::TEXT_PRIMARY),
-                                    ),
-                            )
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(12.0))
-                                    .child(
-                                        text(
-                                            state
-                                                .with(|s| s.t("history.byte_count"))
-                                                .replace("{size}", &size.to_string()),
-                                        )
-                                        .text_xs()
-                                        .text_color(colors::TEXT_MUTED),
-                                    )
-                                    .child(
-                                        text(format!("SHA: {sha_preview}"))
-                                            .text_xs()
-                                            .font_family("monospace")
-                                            .text_color(colors::TEXT_MUTED),
-                                    ),
-                            ),
-                    );
-
-                col = col.child(card);
-            }
-
-            col.into_element()
+            )
+            .into_element()
         }))
 }

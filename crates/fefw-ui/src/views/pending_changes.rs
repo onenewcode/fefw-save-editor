@@ -2,13 +2,224 @@
 
 use nsh_core::prelude::*;
 
-use fefw_core::app::workspace::FileId;
-use fefw_core::app::workspace::changes::{DiscardScope, PendingDiff};
-use fefw_core::app::workspace::identity::OpaqueRecordId;
+use fefw_core::app::workspace::WorkspaceSession;
+use fefw_core::app::workspace::changes::{
+    DiscardPreview, DiscardScope, PendingChangeSet, PendingDiff,
+};
+use fefw_core::app::workspace::identity::{FieldId, OpaqueRecordId};
+use fefw_core::app::workspace::read_model::WorkspaceBinding;
+use fefw_core::app::workspace::{FileId, FolderGeneration, SessionId, WorkspaceId};
 
 use crate::state::{ActiveView, AppState};
 use crate::theme::colors;
 use crate::ui::{BadgeVariant, ButtonSize, ButtonVariant, card_panel, ui_badge, ui_button};
+
+const WHOLE_FILE_FIELD: &str = "document.content";
+
+/// Stable identity for one pending-diff row, independent of locale or list position.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PendingRowKey {
+    pub file_id: u64,
+    pub record_id: Option<u64>,
+    pub field_id: String,
+}
+
+/// Scope proposed for one pending-diff row.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum PendingDiscardScope {
+    Field(PendingRowKey),
+    File(u64),
+    Unsupported,
+}
+
+/// A pending diff grouped under its owning file, with a conservative discard scope.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PendingRow {
+    pub key: PendingRowKey,
+    pub diff: PendingDiff,
+    pub scope: PendingDiscardScope,
+    pub whole_file_fallback: bool,
+}
+
+/// One file group in the changes review, keeping duplicate record identities separate.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PendingFileGroup {
+    pub file_id: u64,
+    pub display_path: String,
+    pub rows: Vec<PendingRow>,
+}
+
+/// Directory-wide review snapshot: settled diffs and unsettled drafts stay separate.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct PendingReview {
+    pub files: Vec<PendingFileGroup>,
+    pub draft_count: usize,
+}
+
+/// A draft row has its own identity and is never represented as a domain diff.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PendingDraftRow {
+    pub key: String,
+    pub label: String,
+    pub raw_text: String,
+    pub invalid: bool,
+    pub owner: String,
+}
+
+/// Captures one directory-wide review from the app state without mutating it.
+#[must_use]
+pub fn project_pending_review(state: &AppState) -> PendingReview {
+    let files = state
+        .session
+        .as_ref()
+        .map(|session| group_pending_changes(&session.compute_pending_changes()))
+        .unwrap_or_default();
+    PendingReview {
+        files,
+        draft_count: state.drafts.drafts.len(),
+    }
+}
+
+/// A discard confirmation bound to the exact session/revision that produced it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PendingDiscardConfirmation {
+    pub session_id: SessionId,
+    pub folder_generation: FolderGeneration,
+    pub session_revision: u64,
+    pub scope: DiscardScope,
+    pub preview: DiscardPreview,
+}
+
+impl PendingRowKey {
+    pub fn from_diff(diff: &PendingDiff) -> Self {
+        Self {
+            file_id: diff.file_id.0,
+            record_id: diff.record_id.map(|record| record.0),
+            field_id: diff.field_id.as_str().to_string(),
+        }
+    }
+}
+
+/// Groups a pending set without merging duplicate record identities.
+///
+/// Semantic field diffs expose a field scope; the whole-file fallback is tagged
+/// explicitly and can only be discarded as a file. Unknown granular fields do
+/// not expand to a larger scope.
+#[must_use]
+pub fn group_pending_changes(changes: &PendingChangeSet) -> Vec<PendingFileGroup> {
+    let mut grouped: std::collections::BTreeMap<u64, PendingFileGroup> =
+        std::collections::BTreeMap::new();
+    for diff in &changes.diffs {
+        let file_id = diff.file_id.0;
+        let key = PendingRowKey::from_diff(diff);
+        let whole_file_fallback = diff.field_id.as_str() == WHOLE_FILE_FIELD;
+        let scope = match diff.field_id.as_str() {
+            "document.content" => PendingDiscardScope::File(file_id),
+            "economy.gold"
+            | "economy.renown"
+            | "economy.karma"
+            | "settings.difficulty"
+            | "settings.mode"
+            | "settings.playthrough" => PendingDiscardScope::Field(key.clone()),
+            field if field.starts_with("unit.") && diff.record_id.is_some() => {
+                PendingDiscardScope::Field(key.clone())
+            }
+            field if field.starts_with("support.points.") => {
+                PendingDiscardScope::Field(key.clone())
+            }
+            _ => PendingDiscardScope::Unsupported,
+        };
+        let group = grouped.entry(file_id).or_insert_with(|| PendingFileGroup {
+            file_id,
+            display_path: diff.path_key.display_path(),
+            rows: Vec::new(),
+        });
+        group.rows.push(PendingRow {
+            key,
+            diff: diff.clone(),
+            scope,
+            whole_file_fallback,
+        });
+    }
+    grouped.into_values().collect()
+}
+
+/// Returns true when a row did not yield an applicable minimal scope.
+#[must_use]
+pub fn discard_scope_unavailable(scope: &PendingDiscardScope) -> bool {
+    matches!(scope, PendingDiscardScope::Unsupported)
+}
+
+/// Checks every identity component needed to accept a discard confirmation.
+#[must_use]
+pub fn preview_matches_binding(binding: &WorkspaceBinding, preview: &DiscardPreview) -> bool {
+    binding.session_id == preview.session_id
+        && binding.folder_generation == preview.folder_generation
+        && binding.session_revision == preview.session_revision
+}
+
+/// Captures the identities exposed by the current session fields.
+///
+/// Temporary W1 adapter: WP02 should expose this through
+/// `WorkspaceApplication::binding()` and the view should consume that port.
+#[must_use]
+pub fn preview_binding(session: &WorkspaceSession) -> WorkspaceBinding {
+    WorkspaceBinding {
+        workspace_id: WorkspaceId(session.workspace_id.0),
+        session_id: session.session_id,
+        folder_generation: session.folder_generation,
+        session_revision: session.session_revision,
+        baseline_manifest_hash: session.baseline_manifest_hash,
+    }
+}
+
+/// Captures a confirmation only when the preview matches the current binding.
+pub fn bind_discard_confirmation(
+    binding: &WorkspaceBinding,
+    preview: DiscardPreview,
+) -> Result<PendingDiscardConfirmation, Box<DiscardPreview>> {
+    if !preview_matches_binding(binding, &preview) {
+        return Err(Box::new(preview));
+    }
+    Ok(PendingDiscardConfirmation {
+        session_id: preview.session_id,
+        folder_generation: preview.folder_generation,
+        session_revision: preview.session_revision,
+        scope: preview.scope.clone(),
+        preview,
+    })
+}
+
+/// Revalidates and applies a bound discard; stale previews are refused without mutation.
+///
+/// This is the exact facade port requested from WP02: capture `binding()` and
+/// `preview_discard(scope)`, then submit only a still-current preview through
+/// `apply_discard(preview)`. The helper keeps the revalidation rule testable
+/// while WP00 wires the facade into `AppState`.
+pub fn confirm_bound_discard(
+    current_binding: &WorkspaceBinding,
+    confirmation: &PendingDiscardConfirmation,
+    fresh_preview: &DiscardPreview,
+) -> bool {
+    current_binding.session_id == confirmation.session_id
+        && current_binding.folder_generation == confirmation.folder_generation
+        && current_binding.session_revision == confirmation.session_revision
+        && confirmation.scope == confirmation.preview.scope
+        && *fresh_preview == confirmation.preview
+}
+
+/// Converts a field row scope back to the core discard scope, without widening it.
+#[must_use]
+pub fn field_scope(row: &PendingRow) -> Option<DiscardScope> {
+    let PendingDiscardScope::Field(key) = &row.scope else {
+        return None;
+    };
+    Some(DiscardScope::Field {
+        file_id: FileId(key.file_id),
+        field_id: FieldId::new(key.field_id.clone()),
+        record_id: key.record_id.map(OpaqueRecordId),
+    })
+}
 
 /// Localized field name for a draft row, falling back to the stable field id.
 fn draft_field_label(state: &AppState, field_id: &str) -> String {
@@ -197,14 +408,18 @@ pub fn pending_changes_pane(
                                 let _ = drafts_revision.get();
                                 let _ = file_revision.get();
                                 state.with(|s| {
-                                    if let Some(sess) = &s.session {
-                                        let changes = sess.compute_pending_changes();
+                                    if s.session.is_some() {
+                                        let review = project_pending_review(s);
+                                        let field_count: usize = review
+                                            .files
+                                            .iter()
+                                            .flat_map(|file| file.rows.iter())
+                                            .count();
+                                        let file_count = review.files.len();
                                         format!(
                                             "{summary_fields}: {} · {summary_files}: {} · \
                                              {summary_drafts}: {}",
-                                            changes.len(),
-                                            changes.affected_file_count(),
-                                            s.drafts.drafts.len()
+                                            field_count, file_count, review.draft_count
                                         )
                                     } else {
                                         no_workspace.clone()
@@ -264,48 +479,44 @@ pub fn pending_changes_pane(
             let _ = is_dirty.get();
             let _ = drafts_revision.get();
             let _ = file_revision.get();
-            let (diffs, drafts, is_empty) = state.with(|s| {
-                let c = s
-                    .session
-                    .as_ref()
-                    .map(|session| session.compute_pending_changes())
-                    .unwrap_or_default();
-                let drafts: Vec<(String, String, String, bool, Option<String>)> = s
+            let (review, drafts, is_empty) = state.with(|s| {
+                let review = project_pending_review(s);
+                let drafts: Vec<PendingDraftRow> = s
                     .drafts
                     .drafts
                     .iter()
                     .map(|(key, draft)| {
-                        let file = draft
+                        let owner_file = draft
                             .file_id
                             .and_then(|id| {
                                 s.session
                                     .as_ref()
                                     .and_then(|session| session.get_document(id))
                             })
-                            .map(|doc| doc.entry.display_path.clone());
+                            .map(|doc| doc.entry.display_path.clone())
+                            .unwrap_or_else(|| s.t("pending.draft_owner_unknown"));
                         let location =
                             if draft.file_id.is_none() || draft.file_id == s.current_file_id {
                                 draft_location(s, draft.field_id.as_str(), draft.unit_record)
                             } else {
                                 None
                             };
-                        (
-                            key.clone(),
-                            draft_field_label(s, draft.field_id.as_str()),
-                            draft.raw_text.clone(),
-                            draft.validation_error.is_some(),
-                            match (file, location) {
-                                (Some(file), Some(location)) => {
-                                    Some(format!("{file} · {location}"))
-                                }
-                                (Some(file), None) => Some(file),
-                                (None, location) => location,
-                            },
-                        )
+                        let owner = match location {
+                            Some(location) => format!("{owner_file} · {location}"),
+                            None => owner_file,
+                        };
+                        PendingDraftRow {
+                            key: key.clone(),
+                            label: draft_field_label(s, draft.field_id.as_str()),
+                            raw_text: draft.raw_text.clone(),
+                            invalid: draft.validation_error.is_some(),
+                            owner,
+                        }
                     })
                     .collect();
-                let empty = c.diffs.is_empty() && drafts.is_empty();
-                (c.diffs, drafts, empty)
+                let empty =
+                    review.files.iter().all(|file| file.rows.is_empty()) && drafts.is_empty();
+                (review, drafts, empty)
             });
 
             if is_empty {
@@ -315,26 +526,20 @@ pub fn pending_changes_pane(
                     .into_element();
             }
 
-            // Group diffs by file_id
-            use std::collections::BTreeMap;
-            let mut grouped: BTreeMap<u64, (String, Vec<PendingDiff>)> = BTreeMap::new();
-            for d in diffs {
-                let fid_raw = d.file_id.0;
-                let path_display = d.path_key.display_path();
-                grouped
-                    .entry(fid_raw)
-                    .or_insert_with(|| (path_display, Vec::new()))
-                    .1
-                    .push(d);
-            }
-
             let mut col = view().flex_col().gap(px(12.0));
 
             // Drafts are not domain diffs yet, but they block save and are visible here so
             // they can be resolved or explicitly discarded in the same place.
             if !drafts.is_empty() {
                 let mut rows = view().flex_col().gap(px(6.0));
-                for (key, label, draft_text, invalid, location) in drafts {
+                for draft_row in drafts {
+                    let PendingDraftRow {
+                        key,
+                        label,
+                        raw_text,
+                        invalid,
+                        owner,
+                    } = draft_row;
                     let key_for_discard = key.clone();
                     let badge_text = if invalid {
                         draft_invalid_badge.clone()
@@ -364,16 +569,13 @@ pub fn pending_changes_pane(
                                         },
                                     ))
                                     .child(
-                                        text(match location {
-                                            Some(location) => format!("{location} · {label}"),
-                                            None => label,
-                                        })
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(colors::TEXT_PRIMARY),
+                                        text(format!("{owner} · {label}"))
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(colors::TEXT_PRIMARY),
                                     )
                                     .child(
-                                        text(draft_text)
+                                        text(raw_text)
                                             .text_xs()
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(if invalid {
@@ -411,22 +613,36 @@ pub fn pending_changes_pane(
                 ));
             }
 
-            for (fid_raw, (path_str, file_diffs)) in grouped {
+            for file in review.files {
+                let PendingFileGroup {
+                    file_id: fid_raw,
+                    display_path: path_str,
+                    rows: file_rows,
+                } = file;
                 let fid = FileId(fid_raw);
                 let p_str = path_str.clone();
-                let count = file_diffs.len();
+                let count = file_rows.len();
 
                 let mut rows = view().flex_col().gap(px(6.0));
 
-                for d in file_diffs {
-                    let field_id = d.field_id.clone();
-                    let record_id = d.record_id;
+                for row in file_rows {
+                    let PendingRow {
+                        key,
+                        diff: d,
+                        scope,
+                        whole_file_fallback,
+                    } = row;
                     let cat = d.category.clone();
                     let ent = d.entity_name.clone();
-                    let fld = d.field_name.clone();
+                    let fld = if whole_file_fallback {
+                        state.with(|s| s.t("pending.whole_file_fallback"))
+                    } else {
+                        d.field_name.clone()
+                    };
                     let base_val = d.baseline_display.clone();
                     let curr_val = d.current_display.clone();
-                    let fid_for_discard = field_id.clone();
+                    let row_scope = scope.clone();
+                    let row_key = key;
 
                     rows = rows.child(
                         view()
@@ -442,6 +658,15 @@ pub fn pending_changes_pane(
                                     .items_center()
                                     .gap(px(12.0))
                                     .child(ui_badge(cat, BadgeVariant::Default))
+                                    .child(if whole_file_fallback {
+                                        ui_badge(
+                                            state.with(|s| s.t("pending.whole_file_badge")),
+                                            BadgeVariant::Warning,
+                                        )
+                                        .into_element()
+                                    } else {
+                                        view().into_element()
+                                    })
                                     .child(
                                         text(format!("{ent} · {fld}"))
                                             .text_sm()
@@ -461,30 +686,69 @@ pub fn pending_changes_pane(
                                             .text_color(colors::STATUS_SUCCESS),
                                     ),
                             )
-                            .child(ui_button(
-                                discard_field.clone(),
-                                ButtonVariant::Ghost,
-                                ButtonSize::Sm,
-                                move || {
-                                    let f_id = fid_for_discard.clone();
-                                    let (message, dirty) = state.with(|s| {
-                                        s.discard_scope(DiscardScope::Field {
-                                            file_id: fid,
-                                            field_id: f_id,
-                                            record_id,
+                            .child(if discard_scope_unavailable(&row_scope) {
+                                text(state.with(|s| s.t("pending.discard_unavailable")))
+                                    .text_xs()
+                                    .text_color(colors::TEXT_MUTED)
+                                    .into_element()
+                            } else {
+                                let scope = match &row_scope {
+                                    PendingDiscardScope::Field(_) => DiscardScope::Field {
+                                        file_id: FileId(row_key.file_id),
+                                        field_id: FieldId::new(row_key.field_id.clone()),
+                                        record_id: row_key.record_id.map(OpaqueRecordId),
+                                    },
+                                    PendingDiscardScope::File(file_id) => DiscardScope::Document {
+                                        file_id: FileId(*file_id),
+                                    },
+                                    PendingDiscardScope::Unsupported => unreachable!(),
+                                };
+                                ui_button(
+                                    discard_field.clone(),
+                                    ButtonVariant::Ghost,
+                                    ButtonSize::Sm,
+                                    move || {
+                                        let (message, dirty) = state.with(|s| {
+                                            let Some(session) = s.session.as_ref() else {
+                                                return (s.t("pending.no_workspace"), s.is_dirty());
+                                            };
+                                            let binding = preview_binding(session);
+                                            let preview = session.preview_discard(scope.clone());
+                                            let Ok(confirmation) =
+                                                bind_discard_confirmation(&binding, preview)
+                                            else {
+                                                let message = s.t("pending.discard_stale");
+                                                s.status_message = Some((message.clone(), true));
+                                                return (message, s.is_dirty());
+                                            };
+                                            let current_preview =
+                                                session.preview_discard(scope.clone());
+                                            if !confirm_bound_discard(
+                                                &binding,
+                                                &confirmation,
+                                                &current_preview,
+                                            ) {
+                                                let message = s.t("pending.discard_stale");
+                                                s.status_message = Some((message.clone(), true));
+                                                return (message, s.is_dirty());
+                                            }
+                                            s.discard_scope(scope.clone());
+                                            s.sync_active_save_file();
+                                            s.refresh_toolbar_snapshot();
+                                            s.status_message.clone().unwrap_or_default()
                                         });
-                                        (s.status_message.clone(), s.is_dirty())
-                                    });
-                                    status_text.set(message);
-                                    is_dirty.set(dirty);
-                                    changes_revision.update(|value| {
-                                        *value = value.wrapping_add(1);
-                                    });
-                                    drafts_revision.update(|value| {
-                                        *value = value.wrapping_add(1);
-                                    });
-                                },
-                            )),
+                                        status_text.set(Some((message, dirty)));
+                                        is_dirty.set(dirty);
+                                        changes_revision.update(|value| {
+                                            *value = value.wrapping_add(1);
+                                        });
+                                        drafts_revision.update(|value| {
+                                            *value = value.wrapping_add(1);
+                                        });
+                                    },
+                                )
+                                .into_element()
+                            }),
                     );
                 }
 

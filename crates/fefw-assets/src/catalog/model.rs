@@ -1,5 +1,6 @@
 //! Game Entity View Models & Display Metadata.
 
+use crate::catalog::capabilities::CatalogItemCapability;
 use crate::catalog::common::{FlagCategory, ItemKind};
 use rkyv::{Archive, Deserialize, Serialize};
 use serde::{Deserialize as SerdeDeserialize, Serialize as SerdeSerialize};
@@ -43,6 +44,12 @@ impl ItemDisplayInfo {
     pub fn item_kind(&self) -> ItemKind {
         self.kind.parse().unwrap_or(ItemKind::Other)
     }
+
+    /// Read-only capability projected from display metadata.
+    #[must_use]
+    pub fn catalog_capability(&self) -> CatalogItemCapability {
+        CatalogItemCapability::display_only(self.hash, self.item_kind())
+    }
 }
 
 /// Borrowed item metadata from a validated rkyv archive.
@@ -58,6 +65,12 @@ impl<'a> ItemDisplayRef<'a> {
     #[must_use]
     pub fn item_kind(&self) -> ItemKind {
         self.kind.parse().unwrap_or(ItemKind::Other)
+    }
+
+    /// Read-only capability projected from borrowed display metadata.
+    #[must_use]
+    pub fn catalog_capability(&self) -> CatalogItemCapability {
+        CatalogItemCapability::display_only(self.hash, self.item_kind())
     }
 }
 

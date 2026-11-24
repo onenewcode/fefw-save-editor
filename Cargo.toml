@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/fefw-core",
     "crates/fefw-assets",
+    "crates/fefw-catalog-bridge",
     "crates/fefw-cli",
     "crates/fefw-ui",
     "crates/fefw-extractor",
@@ -17,6 +18,7 @@ rust-version = "1.97"
 # Workspace member crates
 fefw-core = { path = "crates/fefw-core" }
 fefw-assets = { path = "crates/fefw-assets" }
+fefw-catalog-bridge = { path = "crates/fefw-catalog-bridge" }
 
 # Shared Core dependencies
 clap = { version = "4.6.7", features = ["derive"] }

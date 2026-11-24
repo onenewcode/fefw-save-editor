@@ -277,7 +277,20 @@ fn every_source_referenced_locale_key_ships_in_every_language() {
         .keys()
         .filter_map(|key| key.split('.').next())
         .collect::<BTreeSet<_>>();
-    let referenced = referenced_locale_keys(&rust_sources(), &prefixes);
+    let mut referenced = referenced_locale_keys(&rust_sources(), &prefixes);
+    // These are stable pending field ids, not locale keys. The textual scanner
+    // must not reinterpret them as missing nested locale keys.
+    for key in [
+        "settings.difficulty",
+        "settings.mode",
+        "settings.playthrough",
+    ] {
+        assert!(
+            !key.contains(' '),
+            "field id {key} must be a stable literal"
+        );
+        referenced.remove(key);
+    }
     assert!(
         !referenced.is_empty(),
         "no source locale keys were discovered"
@@ -309,6 +322,96 @@ fn every_source_referenced_locale_key_ships_in_every_language() {
             assert!(
                 entries.contains_key(&key),
                 "{code} is missing dynamic locale key {key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pending_and_history_review_keys_are_registered_in_every_language() {
+    const KEYS: &[&str] = &[
+        "pending.discard_stale",
+        "pending.discard_unavailable",
+        "pending.draft_owner_unknown",
+        "pending.whole_file_badge",
+        "pending.whole_file_fallback",
+        "history.compare_historical_notice",
+        "history.export_no_baseline_change",
+    ];
+
+    for (code, entries) in load_locales() {
+        for key in KEYS {
+            assert!(
+                entries
+                    .get(*key)
+                    .is_some_and(|value| !value.trim().is_empty()),
+                "{code} is missing a nonempty {key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn convoy_reason_keys_are_registered_and_localized_in_every_language() {
+    const KEYS: &[&str] = &[
+        "convoy.capability.unknown_profile",
+        "convoy.capability.unknown_format",
+        "convoy.capability.unsupported_build",
+        "convoy.capability.missing_metadata",
+        "convoy.capability.unknown_scope",
+        "convoy.capability.read_only_scope",
+        "convoy.capability.no_topology",
+        "convoy.capability.no_codec",
+        "convoy.capability.version_mismatch",
+        "convoy.capability.unknown_catalog_fingerprint",
+        "convoy.capability.uninitialized",
+        "convoy.capability.anomalous",
+        "convoy.capability.layout_unknown",
+        "convoy.capability.evidence_required",
+        "convoy.capability.missing_block",
+        "convoy.capability.missing_record",
+        "convoy.capability.protected_file",
+        "convoy.capability.readable",
+        "convoy.capability.verified",
+        "convoy.capability.other",
+        "convoy.stackability.regular",
+        "convoy.stackability.stack",
+        "convoy.stackability.unknown",
+        "convoy.stackability.unknown.missing_catalog_rule",
+        "convoy.stackability.unknown.unknown_profile",
+        "convoy.stackability.unknown.incomplete_profile",
+        "convoy.stackability.unknown.unverified_profile",
+        "convoy.stackability.unknown.unverified_rule",
+        "convoy.stackability.unknown.unknown_codec_version",
+        "convoy.stackability.unknown.unknown_save_version",
+        "convoy.stackability.unknown.unknown_catalog_fingerprint",
+        "convoy.scope.missing",
+        "convoy.scope.one_transporter",
+        "convoy.rule.quantity_anomaly",
+    ];
+    let locales = load_locales();
+    let english = locales.get("en-US").expect("English locale should exist");
+    for key in KEYS {
+        let en = english
+            .get(*key)
+            .unwrap_or_else(|| panic!("en-US is missing {key}"));
+        assert!(!en.trim().is_empty(), "en-US.{key} must not be empty");
+        for code in ["zh-CN", "ja-JP"] {
+            let translated = locales
+                .get(code)
+                .and_then(|entries| entries.get(*key))
+                .unwrap_or_else(|| panic!("{code} is missing {key}"));
+            assert!(
+                !translated.trim().is_empty(),
+                "{code}.{key} must not be empty"
+            );
+            assert_ne!(
+                translated, en,
+                "{code}.{key} must not fall back to English copy"
+            );
+            assert!(
+                !translated.contains("convoy."),
+                "{code}.{key} must not expose a raw locale key"
             );
         }
     }

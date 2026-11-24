@@ -74,6 +74,9 @@ pub mod colors {
     pub const BORDER_DEFAULT: AdaptiveColor = AdaptiveColor::rgb(0x64748B, 0x707A86); // 4.55:1 / 3.45:1 minimum non-text contrast
     pub const BORDER_SUBTLE: AdaptiveColor = AdaptiveColor::rgb(0xE2E8F0, 0x21262D); // Slate-200 / Subtle dark divider
     pub const BORDER_FOCUS: AdaptiveColor = AdaptiveColor::rgb(0x1D4ED8, 0x79C0FF); // 6.41:1 / 7.72:1 focus ring
+    pub const BORDER_ERROR: AdaptiveColor = AdaptiveColor::rgb(0x8F1717, 0xFF9A90); // Error boundary, visible with focus ring
+    pub const BORDER_WARNING: AdaptiveColor = AdaptiveColor::rgb(0x783006, 0xE3B341); // Warning boundary
+    pub const BORDER_INFO: AdaptiveColor = AdaptiveColor::rgb(0x124484, 0x79C0FF); // Informational boundary
 
     // Button & Interactive Surface Tokens
     pub const BG_BTN_PRIMARY: AdaptiveColor = AdaptiveColor::rgb(0x1E3A8A, 0x0F3D91); // White text: 10.36:1 / 10.02:1
@@ -146,6 +149,19 @@ pub mod motion {
     pub const DISTANCE_MD: f32 = 8.0;
     /// Large entrance slide distance (16pt).
     pub const DISTANCE_LG: f32 = 16.0;
+}
+
+/// Shared layout spacing for overlays and dense editor surfaces.
+#[allow(dead_code)]
+pub mod spacing {
+    /// Inset around a picker, dialog or sheet surface.
+    pub const SURFACE_INSET: f32 = 16.0;
+    /// Gap between a control and its adjacent helper/status row.
+    pub const CONTROL_GAP: f32 = 8.0;
+    /// Gap between sections in a compact editor surface.
+    pub const SECTION_GAP: f32 = 12.0;
+    /// Minimum result row padding on pointer and keyboard targets.
+    pub const ROW_INSET: f32 = 8.0;
 }
 
 #[cfg(test)]
@@ -308,6 +324,20 @@ mod tests {
                 contrast(colors::BORDER_FOCUS.dark, surface.dark) >= 3.0,
                 "dark focus ring on surface {index}"
             );
+            for (name, border) in [
+                ("error", colors::BORDER_ERROR),
+                ("warning", colors::BORDER_WARNING),
+                ("info", colors::BORDER_INFO),
+            ] {
+                assert!(
+                    contrast(border.light, surface.light) >= 3.0,
+                    "light {name} boundary on surface {index}"
+                );
+                assert!(
+                    contrast(border.dark, surface.dark) >= 3.0,
+                    "dark {name} boundary on surface {index}"
+                );
+            }
         }
     }
 

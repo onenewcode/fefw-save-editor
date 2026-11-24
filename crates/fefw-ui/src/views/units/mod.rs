@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 pub mod new_unit;
 pub mod roster_list;
+pub mod unit_growth;
 pub mod unit_inventory;
 pub mod unit_masteries;
 pub mod unit_overview;
@@ -26,11 +27,11 @@ use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::DraftCallback;
 use roster_list::render_roster_list;
+use unit_growth::{UnitSection, render_unit_advanced, render_unit_section_nav};
 use unit_inventory::render_unit_inventory;
 use unit_masteries::render_unit_masteries;
 use unit_overview::render_unit_overview;
-use unit_skills::render_unit_skills;
-use unit_stats::render_unit_stats;
+use unit_skills::{SkillDestination, render_skill_destination};
 
 /// Stable draft-table key for one numeric field of one unit record.
 pub(crate) fn unit_draft_key(
@@ -97,15 +98,14 @@ pub fn units_pane(
     drafts_revision: Signal<u64>,
     compact: bool,
 ) -> impl IntoElement {
+    let active_section = signal(UnitSection::OverviewGrowth);
     // Dialog state lives at the pane so the inspector can keep background controls out of the
     // dialogs' Tab loops while a roster modal is open.
     let new_unit_open = signal(false);
     let confirm_delete_open = signal(false);
-    let advanced_open = signal(false);
     let roster_modal_open = signal(false);
     effect(move || {
-        roster_modal_open
-            .set(new_unit_open.get() || confirm_delete_open.get() || advanced_open.get());
+        roster_modal_open.set(new_unit_open.get() || confirm_delete_open.get());
     });
     let roster_search_focused = signal(false);
     let roster_multi_select = signal(false);
@@ -197,7 +197,7 @@ pub fn units_pane(
                 item_restore_focus,
                 units_rev,
                 roster_modal_open,
-                advanced_open,
+                active_section,
             )
         }))
         .into_element();
@@ -257,7 +257,7 @@ fn render_unit_inspector(
     item_restore_focus: Signal<Option<crate::views::units::unit_inventory::ItemFocusTarget>>,
     units_rev: Signal<usize>,
     roster_modal_open: Signal<bool>,
-    advanced_open: Signal<bool>,
+    active_section: Signal<UnitSection>,
 ) -> AnyElement {
     // Subscribe this render to record-count changes, including deletion of the last unit.
     let _ = units_rev.get();
@@ -310,107 +310,71 @@ fn render_unit_inspector(
             .into_element();
     }
 
-    let overview = render_unit_overview(
-        state,
-        status_text,
-        is_dirty,
-        drafts_revision,
-        unit_idx,
-        roster_modal_open,
-        advanced_open,
-    )
-    .into_element();
-    let stats = render_unit_stats(
-        state,
-        status_text,
-        is_dirty,
-        drafts_revision,
-        units_rev,
-        unit_idx,
-        compact,
-    )
-    .into_element();
-    let masteries = render_unit_masteries(
-        state,
-        status_text,
-        is_dirty,
-        drafts_revision,
-        units_rev,
-        unit_idx,
-        compact,
-    )
-    .into_element();
-    let skills = render_unit_skills(
-        state,
-        status_text,
-        is_dirty,
-        unit_idx,
-        !compact,
-        skill_target,
-        skill_query,
-        skill_restore_focus,
-    )
-    .into_element();
-    let inventory = render_unit_inventory(
-        state,
-        status_text,
-        unit_idx,
-        compact,
-        item_target,
-        item_query,
-        units_rev,
-        is_dirty,
-        item_restore_focus,
-    )
-    .into_element();
+    let section_nav = render_unit_section_nav(state, active_section, compact);
+    let section_body = dynamic(move || match active_section.get() {
+        UnitSection::OverviewGrowth => render_unit_overview(
+            state,
+            status_text,
+            is_dirty,
+            drafts_revision,
+            unit_idx,
+            roster_modal_open,
+        )
+        .into_element(),
+        UnitSection::Advanced => render_unit_advanced(state, unit_idx).into_element(),
+        UnitSection::Masteries => render_unit_masteries(
+            state,
+            status_text,
+            is_dirty,
+            drafts_revision,
+            units_rev,
+            unit_idx,
+            compact,
+        )
+        .into_element(),
+        UnitSection::Arts => render_skill_destination(
+            state,
+            status_text,
+            is_dirty,
+            unit_idx,
+            !compact,
+            SkillDestination::Arts,
+            skill_target,
+            skill_query,
+            skill_restore_focus,
+        )
+        .into_element(),
+        UnitSection::Traits => render_skill_destination(
+            state,
+            status_text,
+            is_dirty,
+            unit_idx,
+            !compact,
+            SkillDestination::Traits,
+            skill_target,
+            skill_query,
+            skill_restore_focus,
+        )
+        .into_element(),
+        UnitSection::Carried => render_unit_inventory(
+            state,
+            status_text,
+            unit_idx,
+            compact,
+            item_target,
+            item_query,
+            units_rev,
+            is_dirty,
+            item_restore_focus,
+        )
+        .into_element(),
+    });
 
-    if compact {
-        // Narrow windows become one reversible column; each area keeps its own heading.
-        view()
-            .flex_col()
-            .w_full()
-            .gap(px(12.0))
-            .child(overview)
-            .child(stats)
-            .child(masteries)
-            .child(skills)
-            .child(inventory)
-            .into_element()
-    } else {
-        // Desktop: two balanced columns so every area stays visible without page scrolling.
-        // Fields keep one line of sight per task, and neither column grows tall enough to
-        // push the other below the fold.
-        view()
-            .flex_col()
-            .w_full()
-            .gap(px(12.0))
-            .child(overview)
-            .child(
-                view()
-                    .flex_row()
-                    .w_full()
-                    .gap(px(12.0))
-                    // Left: the fields users edit most, in one aligned form column.
-                    .child(
-                        view()
-                            .w(relative(0.56))
-                            .min_w(px(0.0))
-                            .flex_col()
-                            .gap(px(12.0))
-                            .child(stats)
-                            .child(masteries),
-                    )
-                    // Right: reference content, which needs no editing space.
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex_col()
-                            .gap(px(12.0))
-                            .child(skills)
-                            .child(inventory),
-                    ),
-            )
-            .into_element()
-    }
+    view()
+        .flex_col()
+        .w_full()
+        .gap(px(12.0))
+        .child(section_nav)
+        .child(section_body)
+        .into_element()
 }

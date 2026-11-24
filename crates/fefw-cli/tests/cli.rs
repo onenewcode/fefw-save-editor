@@ -5,6 +5,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
+use fefw_assets::AssetLocator;
 use fefw_cli::{Cli, CliError, CommandContext, Commands, run};
 use fefw_core::SaveFile;
 use fefw_core::infra::endian::write_u32_le;
@@ -79,6 +80,14 @@ fn synthetic_save() -> Vec<u8> {
 
 fn write_save(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).expect("write synthetic save");
+}
+
+fn available_english_catalog() -> Option<PathBuf> {
+    let data_root = std::env::var_os("FEFW_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| AssetLocator::resolve_data_dir().ok())?;
+    let catalog = data_root.join("en").join("catalog.rkyv");
+    catalog.is_file().then_some(catalog)
 }
 
 #[test]
@@ -266,12 +275,22 @@ fn verify_valid_save_succeeds() {
 
 #[test]
 fn inspect_uses_available_catalog_for_unit_names() {
+    let Some(workspace_catalog) = available_english_catalog() else {
+        eprintln!(
+            "SKIP inspect_uses_available_catalog_for_unit_names: no en/catalog.rkyv; \
+             set FEFW_DATA_DIR or fetch the catalog data"
+        );
+        return;
+    };
     let temp_dir = TempDir::new("inspect");
     let data_dir = temp_dir.path.join("data");
-    let workspace_data =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../fefw-assets/data/en/catalog.rkyv");
     fs::create_dir_all(data_dir.join("en")).expect("create language directory");
-    fs::copy(workspace_data, data_dir.join("en/catalog.rkyv")).expect("copy language catalog");
+    if let Err(error) = fs::copy(workspace_catalog, data_dir.join("en/catalog.rkyv")) {
+        eprintln!(
+            "SKIP inspect_uses_available_catalog_for_unit_names: could not copy catalog: {error}"
+        );
+        return;
+    }
     let save_path = temp_dir.path.join("Auto");
     write_save(&save_path, &synthetic_save());
 
@@ -287,6 +306,12 @@ fn inspect_uses_available_catalog_for_unit_names() {
     let output = String::from_utf8(stdout).expect("stdout is UTF-8");
     assert!(output.contains("Units (0 Total)"));
     assert!(output.contains("Header FNV-1a32: OK"));
+    assert!(
+        output.contains("--- Catalog Bridge Topology ---"),
+        "inspect must consume the shared converter rather than only report availability"
+    );
+    assert!(output.contains("regular slots: 999"));
+    assert!(output.contains("fixed stack slots: 330"));
 }
 
 #[test]

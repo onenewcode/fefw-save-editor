@@ -16,9 +16,9 @@ fn field_document_and_workspace_discard_are_operational() -> Result<(), String> 
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     set_level(&mut headless, "17")?;
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     set_level(&mut headless, "18")?;
     headless.press("role:button[/Changes/]")?;
     headless.wait_for("Pending Changes")?;
@@ -30,9 +30,9 @@ fn field_document_and_workspace_discard_are_operational() -> Result<(), String> 
     headless.press("role:button[/Discard Changes in/] >> nth=0")?;
     headless.wait_for("No Pending Changes")?;
 
-    headless.press("role:button[Unit Studio]")?;
+    headless.press("role:button[Units]")?;
     set_level(&mut headless, "19")?;
-    headless.press("label:Next File")?;
+    support::select_next_file(&mut headless)?;
     set_level(&mut headless, "20")?;
     headless.press("role:button[/Changes/]")?;
     headless.wait_for("Pending Changes")?;
@@ -43,33 +43,34 @@ fn field_document_and_workspace_discard_are_operational() -> Result<(), String> 
 }
 
 #[test]
-fn skill_edit_enters_pending_changes_and_can_be_discarded() -> Result<(), String> {
+fn skill_preview_does_not_enter_pending_changes() -> Result<(), String> {
     let app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
+    headless.press("role:tab[Combat Arts]")?;
     headless.wait_for("Combat arts & skills")?;
-    headless.press("role:button[Edit] >> nth=0")?;
+    headless.press("role:button[Add…] >> nth=0")?;
     support::open_skill_picker(&mut headless)?;
-    headless.type_text("label:Search skill name or id", "Battle")?;
-    headless.wait_for("role:button >> text:/Battle Blow/ >> nth=0")?;
-    headless.press("role:button >> text:/Battle Blow/ >> nth=0")?;
-    headless.wait_for("text:/Skill entry updated/")?;
-
-    // The edit must be a tracked pending change, not an untracked payload write.
-    headless.press("role:button[/^Changes/]")?;
-    headless.wait_for("Pending Changes")?;
-    let pending = headless.screen().texts().join("\n");
+    headless.type_text("label:Search skill name or id", "0xCD7E6704")?;
+    headless.wait_for("role:button >> text:/0xCD7E6704/")?;
+    headless.press("id:skill-option-0")?;
+    headless.wait_for("role:button[/^Apply/]")?;
     assert!(
-        pending.contains("Skills"),
-        "a skill edit does not appear in the pending change list: {pending}"
+        !headless.screen().enabled("role:button[/^Apply/]")?,
+        "preview-only skill Apply must stay disabled"
     );
+    headless.wait_for("text:/Read-back evidence is required for Combat arts & skills/")?;
+    headless.press("role:button[Cancel] >> nth=0")?;
+    headless.wait_for_gone("Search skill name or id", std::time::Duration::from_secs(3))?;
 
-    // Discarding the workspace scope must restore the stored id.
-    headless.press("role:button >> text:/Discard/ >> nth=0")?;
+    // Previewing the replacement must not create a domain diff or an untracked payload write.
+    headless.press("role:button[/^Changes/]")?;
+    headless.wait_for("No Pending Changes")?;
     let after = headless.screen().texts().join("\n");
     assert!(
-        !after.contains("Skills"),
-        "the discarded skill edit still appears as pending: {after}"
+        !after.contains("Skills") && after.contains("Modified fields: 0"),
+        "a preview-only skill interaction created pending state: {after}"
     );
+    assert!(!headless.screen().enabled("role:button[Save All]")?);
     let saved = fefw_core::domain::SaveFile::from_file(
         app.workspace().expect("synthetic workspace").join("Auto"),
     )
@@ -81,7 +82,7 @@ fn skill_edit_enters_pending_changes_and_can_be_discarded() -> Result<(), String
             .and_then(|list| list.first())
             .copied(),
         Some(0xCD7E_6704),
-        "discarding left the edited id in the working copy"
+        "previewing left the edited id in the working copy"
     );
     Ok(())
 }

@@ -9,6 +9,7 @@
 use std::rc::Rc;
 
 use fefw_assets::{JobChoice, UnitChoice};
+use fefw_core::app::workspace::{FileId, OpaqueRecordId};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
@@ -164,6 +165,8 @@ pub fn new_unit_dialog(
     let class_choices = signal(Vec::<JobChoice>::new());
     let selected_character = signal(None::<u32>);
     let selected_class = signal(None::<u32>);
+    let template_file = signal(None::<FileId>);
+    let template_record = signal(None::<OpaqueRecordId>);
     let message = signal(None::<String>);
     let catalog_available = signal(true);
     let character_highlight = signal(None::<usize>);
@@ -240,6 +243,8 @@ pub fn new_unit_dialog(
                     .and_then(|save| save.unit_at(selected_unit.get()).ok())
                     .map(|unit| unit.active_class)
             });
+            template_file.set(state.with(|s| s.current_file_id));
+            template_record.set(state.with(|s| s.unit_record_id(selected_unit.get())));
             selected_class.set(template_class);
             selected_character.set(None);
             let (characters, classes, existing) = state.with(|s| {
@@ -317,6 +322,14 @@ pub fn new_unit_dialog(
                 return;
             };
             let template_idx = selected_unit.get();
+            let template_still_current = state.with(|s| {
+                s.current_file_id == template_file.get()
+                    && s.unit_record_id(template_idx) == template_record.get()
+            });
+            if !template_still_current {
+                message.set(Some(state.with(|s| s.t("units.units_mutation_failed"))));
+                return;
+            }
             let class_hash = selected_class.get().or_else(|| {
                 state.with(|s| {
                     s.save_file

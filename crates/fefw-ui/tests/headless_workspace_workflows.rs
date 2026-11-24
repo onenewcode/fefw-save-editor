@@ -33,7 +33,7 @@ fn folder_dialog_rejects_invalid_paths_and_loads_a_valid_folder() -> Result<(), 
             .expect("UTF-8 workspace"),
     )?;
     headless.press("role:button[Open Folder]")?;
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     Ok(())
 }
 
@@ -48,7 +48,7 @@ fn system_folder_picker_loads_the_chosen_folder() -> Result<(), String> {
     // workspace in it. The in-app path entry never shows.
     headless.on_pick_paths(vec![workspace.to_path_buf()])?;
     headless.press("role:button[/Open (Game )?Folder/]")?;
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     assert!(
         headless
             .screen()
@@ -103,7 +103,7 @@ fn cancelling_the_system_folder_picker_changes_nothing() -> Result<(), String> {
 fn a_failed_folder_switch_keeps_the_open_workspace_and_explains_why() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
 
     // The folder the picker returns may be gone by the time it is opened.
     let missing = PathBuf::from("/nonexistent-fefw-save-folder");
@@ -139,7 +139,7 @@ fn switching_folders_with_unsaved_work_confirms_then_opens_the_picker() -> Resul
     let app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let workspace = app.workspace().expect("synthetic workspace").to_path_buf();
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.clear("label:Level")?;
     headless.type_text("label:Level", "17")?;
 
@@ -169,25 +169,19 @@ fn dynamic_file_refresh_and_previous_next_navigation_are_accessible() -> Result<
     let _workspace = app.workspace().expect("synthetic workspace");
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
-    headless.wait_for("label:Next File")?;
-    headless.press("label:Next File")?;
+    headless.wait_for("Character Roster")?;
     assert!(
-        headless
-            .screen()
-            .texts()
-            .iter()
-            .any(|text| text.contains("(2/4)"))
+        !headless.screen().matches("label:Next File")?,
+        "file switching must use the single document selector"
     );
+    headless.press("role:combobox[Choose save slot]")?;
+    headless.wait_for("role:listbox")?;
+    headless.press("role:option[Chapter_One]")?;
+    headless.wait_for(r"text:/Chapter_One \(2/4\)/")?;
     headless.wait_for("File: Chapter_One")?;
-    headless.press("label:Previous File")?;
-    assert!(
-        headless
-            .screen()
-            .texts()
-            .iter()
-            .any(|text| text.contains("(1/4)"))
-    );
+    headless.press("role:combobox[Choose save slot]")?;
+    headless.press("role:option[/^Auto/]")?;
+    headless.wait_for(r"text:/Auto \(1/4\)/")?;
     headless.wait_for("File: Auto")?;
 
     Ok(())
@@ -198,7 +192,7 @@ fn save_file_creates_a_version_and_reports_success() -> Result<(), String> {
     let app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
 
-    headless.wait_for("Unit Studio")?;
+    headless.wait_for("Character Roster")?;
     headless.clear("label:Level")?;
     headless.type_text("label:Level", "17")?;
     headless.submit("label:Level")?;
@@ -258,15 +252,15 @@ fn cancelling_a_confirmed_folder_change_keeps_the_old_draft() -> Result<(), Stri
 }
 
 #[test]
-fn returning_to_studio_remembers_the_last_editor_section() -> Result<(), String> {
+fn returning_to_an_editor_domain_remembers_the_last_section() -> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();
-    headless.wait_for("Unit Studio")?;
-    headless.press("role:button[Treasury & Rules]")?;
+    headless.wait_for("Character Roster")?;
+    headless.press("role:button[Resources]")?;
     headless.wait_for("label:Gold Treasury")?;
-    headless.press("role:button[History]")?;
+    support::press_recovery_action(&mut headless, "History")?;
     headless.wait_for("Version History Catalog")?;
-    headless.press("role:button[Studio]")?;
+    headless.press("role:button[Resources]")?;
     headless.wait_for("label:Gold Treasury")?;
     assert!(!headless.screen().matches("label:Level")?);
     Ok(())
@@ -328,9 +322,8 @@ fn read_only_file_selection_opens_inspection_and_disables_editor_commands() -> R
     headless.press("role:combobox[Choose save slot]")?;
     headless.wait_for("role:option[notes.txt · Read only]")?;
     headless.press("role:option[notes.txt · Read only]")?;
-    headless.wait_for("File Content Inspection")?;
-    assert!(!headless.screen().enabled("role:button[Studio]")?);
-    assert!(!headless.screen().enabled("role:button[Unit Studio]")?);
+    headless.wait_for("File Details")?;
+    assert!(!headless.screen().enabled("role:button[Units]")?);
     assert!(!headless.screen().matches("label:Level")?);
     Ok(())
 }

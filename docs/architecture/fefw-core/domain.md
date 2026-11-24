@@ -38,6 +38,26 @@ uses a single aligned splice that relocates references to surviving records.
 helper serializes one map through aligned splice and AST read-back. Workspace discard uses
 the same helper to restore an entry's original width or remove a newly added entry.
 
+`convoy_topology` is a separate, language-free capability model; it does not mutate `SaveFile`.
+`EvidenceProfile` records a build label, optional save version, `FormatFamily`, codec version,
+`ScopeId` (`Main` or an indexed embedded payload plus member path), a `CatalogFingerprint`, and
+per-`EditAction` evidence. `EvidenceLevel` distinguishes `Unknown`, `Inferred`,
+`SourceConfirmed`, `SampleValidated`, and `GameValidated`; only `GameValidated` admits a write,
+and a missing action entry stays `Unknown`. `EvidenceProfile::source_confirmed_131072` records
+the externally documented 1.1.1 / 131072 shape as `SourceConfirmed` without claiming a save or
+game round trip.
+
+`ConvoyTopology::try_new_131072` describes the candidate 999-regular-slot plus 330-fixed-stack
+layout: regular slots are `0..=998`, stack ordinal `n` has home `999 + n`, and capacity is
+validated in `1..=999`. Construction rejects a wrong or duplicate home, duplicate item rule, or
+out-of-range capacity. `ConvoyLayoutState` keeps observed counts as `Uninitialized` (`0`),
+`Initialized` (1329), `Anomalous`, or `Unknown` without normalizing them. An item without a
+verified rule stays `Stackability::Unknown`; no name, translation, current holder, or UI tab
+becomes stackability evidence. `ScopeCapability` records a scope access state and a separate
+`ActionCapability` for `Read`, `Set`, `Add`, `Replace`, `Remove`, `Batch`, and `Repair`; writes
+require their own `GameValidated` evidence. The fingerprint is a drift check only, not a save
+checksum and not proof that a rule is correct.
+
 ## Source files (`crates/fefw-core/src/domain/`)
 
 | File | Contents |
@@ -45,6 +65,7 @@ the same helper to restore an entry's original width or remove a newly added ent
 | `save_file.rs` | `SaveFile` aggregate root; accessors, unit lifecycle and insertion, original-map flag reconstruction, `save_atomic` |
 | `unit.rs` | `UnitAggregate`, `UnitStats`, `CarriedItem`, `WeaponMastery`, in-place writers |
 | `convoy.rs` | `ConvoyAggregate`, `ConvoySlot`, `CONVOY_CAPACITY` (1329), salvage |
+| `convoy_topology.rs` | `ConvoyTopology`, `EvidenceProfile`, `ScopeCapability`, `ActionCapability`, `Stackability`, `ConvoyLayoutState`, `CatalogFingerprint`, 131072 consts |
 | `support_matrix.rs` | `SupportMatrixAggregate`, conversation flag hashing |
 | `flag_registry.rs` | `FlagRegistryAggregate`, `FlagMap`, `FlagEntry` (narrow/wide) |
 | `economy.rs` | `EconomyAggregate`, `GameSettings`, `Difficulty`, `GameMode` |

@@ -50,8 +50,8 @@ uv run --project tools --frozen ruff format tools
 uv run --project tools --frozen ruff check --select I --fix tools
 ```
 
-UI automation is optional and runs on demand for presentation, component, theme, or
-layout changes. See [testing](docs/testing/README.md) for the dual-tier strategy,
-[drivers](docs/testing/cross-platform-driver.md) for OS-level input, and
-[visual oracle](docs/testing/visual-oracle.md) for thresholds. CLI options and
-snapshot artifacts are documented in [tools](tools/README.md).
+UI automation is native and runs via headless Rust suites (`cargo test -p fefw-ui`).
+See [testing](docs/testing/README.md) for the testing strategy and
+[headless automation](docs/testing/headless-ui-automation.md) for layout geometry,
+multi-viewport invariants, and virtualization budgets. Tool commands and CI
+mirroring are documented in [tools](tools/README.md).

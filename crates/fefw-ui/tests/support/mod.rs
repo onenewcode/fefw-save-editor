@@ -1,6 +1,11 @@
 //! Shared deterministic fixtures for `fefw-ui` integration tests.
 
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
+
+pub mod layout_oracle;
+pub mod platform_input;
+pub use layout_oracle::*;
+pub use platform_input::*;
 
 use std::cell::RefCell;
 use std::fs;
@@ -45,7 +50,7 @@ fn with_isolated_app_dir(build: impl FnOnce() -> Headless) -> Headless {
     let mut built = build();
     // The app root is built by the first frame, not by `Headless::start`.
     built
-        .wait_for_within("FEFW Save Editor", std::time::Duration::from_secs(15))
+        .wait_for_within("id:workspace-commands", std::time::Duration::from_secs(15))
         .expect("the app renders its shell before the startup lock is released");
     built.first_render().expect("the rendered app settles");
     drop(guard);
@@ -329,6 +334,47 @@ pub fn open_skill_picker(headless: &mut Headless) -> Result<(), String> {
     headless.wait_for("Search skill name or id")?;
     let _ = headless.settle();
     Ok(())
+}
+
+/// Opens the low-frequency More menu and activates one of its typed entries.
+pub fn press_recovery_action(headless: &mut Headless, label: &str) -> Result<(), String> {
+    headless.press("role:combobox[/More|その他|更多/]")?;
+    headless.wait_for("role:listbox")?;
+    let escaped = label
+        .replace('\\', "\\\\")
+        .replace('(', "\\(")
+        .replace(')', "\\)")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+        .replace('.', "\\.")
+        .replace('*', "\\*")
+        .replace('+', "\\+")
+        .replace('?', "\\?")
+        .replace('{', "\\{")
+        .replace('}', "\\}")
+        .replace('|', "\\|")
+        .replace('^', "\\^")
+        .replace('$', "\\$");
+    headless.press(&format!("role:option[/{escaped}/]"))?;
+    Ok(())
+}
+
+/// Selects a file through the one document dropdown, never a row index or arrow shortcut.
+pub fn select_file(headless: &mut Headless, label: &str) -> Result<(), String> {
+    headless.press("role:combobox[Choose save slot]")?;
+    headless.wait_for("role:listbox")?;
+    headless.press(&format!("role:option[/^{label}/] >> nth=0"))?;
+    Ok(())
+}
+
+/// Moves to the next catalog file through the document dropdown.
+pub fn select_next_file(headless: &mut Headless) -> Result<(), String> {
+    select_file(headless, "Chapter_One")
+}
+
+/// Returns to the Auto save through the document dropdown.
+pub fn select_auto_file(headless: &mut Headless) -> Result<(), String> {
+    select_file(headless, "Auto")
 }
 
 /// How long an assertion that observes a reactive state waits for it to land.
