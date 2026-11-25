@@ -1,6 +1,6 @@
 //! Language-independent projections for treasury values and campaign rules.
 
-use fefw_core::app::workspace::identity::FileId;
+use crate::application::workspace::identity::FileId;
 
 /// A campaign rule value classified against the known values for its field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

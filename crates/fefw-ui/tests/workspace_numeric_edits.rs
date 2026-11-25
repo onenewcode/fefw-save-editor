@@ -2,10 +2,10 @@ use std::fs;
 
 mod support;
 
-use fefw_core::app::workspace::{NumericField, UnitStat};
 use fefw_core::domain::SaveFile;
+use fefw_ui::application::workspace::{NumericField, UnitStat};
 use fefw_ui::state::AppState;
-use fefw_ui::state::operations::{SaveOutcome, WorkspaceCoordinator};
+use fefw_ui::state::operations::WorkspaceCoordinator;
 use tempfile::tempdir;
 
 #[test]
@@ -101,7 +101,10 @@ fn typed_numeric_batch_publishes_once_and_persists_values() {
     }
 
     let save_outcome = WorkspaceCoordinator::save_all(&mut state).expect("save workspace");
-    assert!(matches!(save_outcome, SaveOutcome::Saved { .. }));
+    assert!(
+        save_outcome.is_some(),
+        "a pending change prepares a save job"
+    );
     assert!(!state.is_dirty());
 
     let saved = SaveFile::from_bytes(
@@ -139,7 +142,6 @@ fn typed_numeric_batch_publishes_once_and_persists_values() {
                 (NumericField::UnitLevel, 12),
                 (NumericField::UnitExp, 87),
                 (NumericField::UnitHpCurrent, 7),
-                (NumericField::UnitHpMax, 45),
                 (NumericField::UnitStat(UnitStat::HpGained), 1),
                 (NumericField::UnitStat(UnitStat::Strength), 2),
                 (NumericField::UnitStat(UnitStat::Magic), 3),
@@ -172,7 +174,7 @@ fn typed_numeric_batch_publishes_once_and_persists_values() {
         .unit_at(0)
         .expect("first unit");
     assert_eq!((first.level, first.exp), (12, 87));
-    assert_eq!((first.hp, first.max_hp), (7, 45));
+    assert_eq!(first.hp, 7);
     assert_eq!(first.stats.to_array(), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!(
         first
@@ -189,7 +191,7 @@ fn typed_numeric_batch_publishes_once_and_persists_values() {
         .unit_at(1)
         .expect("second unit");
     assert_eq!((second.level, second.exp), (1, 0));
-    assert_eq!((second.hp, second.max_hp), (20, 20));
+    assert_eq!(second.hp, 20);
     assert_eq!(
         second
             .masteries
@@ -200,7 +202,7 @@ fn typed_numeric_batch_publishes_once_and_persists_values() {
     );
 
     let unit_save = WorkspaceCoordinator::save_all(&mut state).expect("save unit edits");
-    assert!(matches!(unit_save, SaveOutcome::Saved { .. }));
+    assert!(unit_save.is_some(), "a pending change prepares a save job");
     assert!(!state.is_dirty());
     let saved_units = SaveFile::from_bytes(
         fs::read(workspace_dir.join("Auto")).expect("saved unit bytes"),
@@ -210,7 +212,7 @@ fn typed_numeric_batch_publishes_once_and_persists_values() {
     .units()
     .expect("saved units");
     assert_eq!((saved_units[0].level, saved_units[0].exp), (12, 87));
-    assert_eq!((saved_units[0].hp, saved_units[0].max_hp), (7, 45));
+    assert_eq!(saved_units[0].hp, 7);
     assert_eq!(saved_units[0].stats.to_array(), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!(
         saved_units[0]
@@ -285,17 +287,4 @@ fn support_points_publish_pending_difference_and_refresh_projection() {
             .any(|diff| diff.field_id.as_str() == format!("support.{target:08X}"))
     );
     assert!(state.is_dirty());
-}
-
-#[test]
-fn repair_convoy_reports_failure_instead_of_claiming_success() {
-    let temp = tempdir().expect("temporary directory");
-    let app_dir = temp.path().join("app");
-    fs::create_dir_all(&app_dir).expect("application directory");
-
-    let mut state = AppState::new_in(app_dir.clone());
-    assert!(
-        state.repair_convoy().is_err(),
-        "repair without an open save must report failure"
-    );
 }

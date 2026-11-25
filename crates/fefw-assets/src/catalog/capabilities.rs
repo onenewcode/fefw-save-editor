@@ -1,15 +1,15 @@
 //! Language-free catalog capabilities and fingerprints.
 //!
-//! The existing `catalog.rkyv` schema carries display metadata only. It has no verified
+//! The existing `catalog.rkyv` schema carries display metadata only. It has no fixed
 //! stack/home table, item-class rules, or skill semantic-kind table. This module therefore
-//! exposes every catalog item as searchable/displayable while keeping stackability and
-//! write access either unknown or read-only. No localized name and no [`ItemKind`] is
-//! allowed to become stackability evidence.
+//! exposes every catalog item as searchable/displayable while keeping stackability explicit
+//! when stack/home metadata is unavailable. No localized name and no [`ItemKind`] synthesizes
+//! a fixed stack home ordinal.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use super::common::{CatalogRuleEvidence, ItemKind};
+use super::common::ItemKind;
 use super::model::{ArchivedLanguageCatalogArchive, LanguageCatalogArchive};
 
 /// Version of the capability semantics and canonical fingerprint encoding.
@@ -73,9 +73,9 @@ pub enum CatalogWriteAccess {
     /// The rule set cannot establish whether a write is safe.
     #[default]
     Unknown,
-    /// The target is known but writes are not admitted for this rule revision.
+    /// The target is known but writes are disabled for format safety.
     ReadOnly,
-    /// The target and rule evidence passed every admission gate.
+    /// The target passed format-safety admission checks.
     Writable,
 }
 
@@ -91,7 +91,6 @@ impl CatalogWriteAccess {
 pub enum CatalogCapabilityReason {
     RuleMetadataUnavailable,
     UnknownItem,
-    UnverifiedEvidence { level: CatalogRuleEvidence },
     DuplicateIdentity,
     UnsortedIdentity,
     InvalidArchive,
@@ -128,12 +127,11 @@ pub struct CatalogItemCapability {
     pub kind: ItemKind,
     pub stackability: CatalogStackability,
     pub write_access: CatalogWriteAccess,
-    pub evidence: CatalogRuleEvidence,
     pub reason: CatalogCapabilityReason,
 }
 
 impl CatalogItemCapability {
-    /// Capability for display metadata that carries no verified rule table.
+    /// Capability for display metadata that carries no rule table.
     #[must_use]
     pub fn display_only(item_hash: u32, kind: ItemKind) -> Self {
         Self {
@@ -143,7 +141,6 @@ impl CatalogItemCapability {
                 CatalogCapabilityReason::RuleMetadataUnavailable,
             ),
             write_access: CatalogWriteAccess::Unknown,
-            evidence: CatalogRuleEvidence::Unknown,
             reason: CatalogCapabilityReason::RuleMetadataUnavailable,
         }
     }
@@ -158,7 +155,6 @@ impl CatalogItemCapability {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatalogCapabilitySnapshot {
     fingerprint: AssetsCatalogFingerprint,
-    evidence: CatalogRuleEvidence,
     has_complete_stack_rules: bool,
     items: HashMap<u32, CatalogItemCapability>,
 }
@@ -174,7 +170,6 @@ impl CatalogCapabilitySnapshot {
     pub fn empty() -> Self {
         Self {
             fingerprint: AssetsCatalogFingerprint::UNKNOWN,
-            evidence: CatalogRuleEvidence::Unknown,
             has_complete_stack_rules: false,
             items: HashMap::new(),
         }
@@ -270,9 +265,8 @@ impl CatalogCapabilitySnapshot {
         }
 
         // These switches are part of the fingerprint so a future archive can rotate it
-        // when it adds verified rules without changing the current binary layout.
+        // when it adds fixed stack rules without changing the current binary layout.
         canonical.push(0); // complete stack/home table
-        canonical.push(CatalogRuleEvidence::Unknown as u8);
 
         let fingerprint = AssetsCatalogFingerprint::of_canonical_bytes(&canonical);
         let items = by_hash
@@ -282,7 +276,6 @@ impl CatalogCapabilitySnapshot {
 
         Ok(Self {
             fingerprint,
-            evidence: CatalogRuleEvidence::Unknown,
             has_complete_stack_rules: false,
             items,
         })
@@ -301,11 +294,6 @@ impl CatalogCapabilitySnapshot {
     #[must_use]
     pub const fn fingerprint(&self) -> AssetsCatalogFingerprint {
         self.fingerprint
-    }
-
-    #[must_use]
-    pub const fn evidence(&self) -> CatalogRuleEvidence {
-        self.evidence
     }
 
     #[must_use]

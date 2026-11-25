@@ -146,7 +146,6 @@ impl WriteEligibility {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectionCapability {
     Verified { revision: u64 },
-    EvidenceRequired,
     Unavailable,
 }
 
@@ -159,14 +158,14 @@ pub struct ConversationWriteCapabilities {
 }
 
 impl ConversationWriteCapabilities {
-    /// No typed application capability is available.
-    pub const UNAVAILABLE: Self = Self {
+    /// No write capability is available in read-only scope.
+    pub const READ_ONLY: Self = Self {
         observed_revision: 0,
         set_true: DirectionCapability::Unavailable,
         set_false: DirectionCapability::Unavailable,
     };
 
-    /// Both directions verified for one observed collection revision.
+    /// Both directions allowed for one observed collection revision.
     #[must_use]
     pub const fn verified(observed_revision: u64) -> Self {
         Self {
@@ -180,7 +179,7 @@ impl ConversationWriteCapabilities {
         }
     }
 
-    /// Only set-true verified for one observed collection revision.
+    /// Only set-true allowed for one observed collection revision.
     #[must_use]
     pub const fn set_true_only(observed_revision: u64) -> Self {
         Self {
@@ -188,7 +187,7 @@ impl ConversationWriteCapabilities {
             set_true: DirectionCapability::Verified {
                 revision: observed_revision,
             },
-            set_false: DirectionCapability::EvidenceRequired,
+            set_false: DirectionCapability::Unavailable,
         }
     }
 }
@@ -340,7 +339,6 @@ fn direction_eligibility(
             WriteEligibility::Allowed
         }
         DirectionCapability::Verified { .. } => WriteEligibility::StaleCapability,
-        DirectionCapability::EvidenceRequired => WriteEligibility::Unverified,
         DirectionCapability::Unavailable => WriteEligibility::CapabilityUnavailable,
     }
 }
@@ -413,14 +411,14 @@ mod tests {
             Some("S"),
             Some(1),
             &[fact(0, 0, 1, 1)],
-            ConversationWriteCapabilities::UNAVAILABLE,
+            ConversationWriteCapabilities::READ_ONLY,
         );
         let b = project_conversation(
             SupportRank::B,
             Some("S"),
             Some(2),
             &[fact(0, 1, 2, 1)],
-            ConversationWriteCapabilities::UNAVAILABLE,
+            ConversationWriteCapabilities::READ_ONLY,
         );
         let empty = |rank| {
             project_conversation(
@@ -428,7 +426,7 @@ mod tests {
                 Some("S"),
                 None,
                 &[],
-                ConversationWriteCapabilities::UNAVAILABLE,
+                ConversationWriteCapabilities::READ_ONLY,
             )
         };
         let pair = SupportPairProjection::new(
@@ -469,6 +467,6 @@ mod tests {
             ConversationWriteCapabilities::set_true_only(0),
         );
         assert_eq!(phase.state, PhaseState::Achieved);
-        assert_eq!(phase.set_false, WriteEligibility::Unverified);
+        assert_eq!(phase.set_false, WriteEligibility::CapabilityUnavailable);
     }
 }

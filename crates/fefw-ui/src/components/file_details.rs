@@ -4,8 +4,8 @@
 //! file from a visible row index.  It reads the selected `FileId`, keeps the relative path in the
 //! heading, and presents capability restrictions beside the bytes that remain inspectable.
 
-use fefw_core::app::workspace::FileId;
-use fefw_core::infra::workspace_reader::FileCapability;
+use crate::application::workspace::FileCapability;
+use crate::application::workspace::FileId;
 use nsh_core::prelude::*;
 
 use crate::app::EditorTextContext;
@@ -198,6 +198,49 @@ pub fn file_details_pane(
                         text(body_labels.excluded_detail.clone())
                             .text_xs()
                             .text_color(colors::STATUS_WARNING),
+                    );
+                }
+                let excluded_items = state.with(|value| {
+                    value
+                        .session
+                        .as_ref()
+                        .map(|sess| {
+                            sess.coverage
+                                .excluded_observations
+                                .iter()
+                                .map(|obs| {
+                                    format!(
+                                        "{} — {}",
+                                        obs.path_key.display_path(),
+                                        obs.policy_reason
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                });
+                if !excluded_items.is_empty() {
+                    body = body.child(
+                        view()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .p(px(10.0))
+                            .rounded_md()
+                            .bg(colors::BG_CARD_SUBTLE)
+                            .border(px(1.0))
+                            .border_color(colors::BORDER_SUBTLE)
+                            .child(
+                                text(body_labels.excluded_detail.clone())
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(colors::TEXT_SECONDARY),
+                            )
+                            .children(excluded_items.into_iter().map(|line| {
+                                text(line)
+                                    .text_xs()
+                                    .text_color(colors::TEXT_MUTED)
+                                    .into_element()
+                            })),
                     );
                 }
                 card_panel(

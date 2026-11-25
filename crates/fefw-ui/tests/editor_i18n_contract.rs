@@ -1,4 +1,4 @@
-//! Contract tests for the WP00 i18n adapters that fill shared UI labels.
+//! Contract tests for the i18n adapters that fill shared UI labels.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

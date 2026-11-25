@@ -1,32 +1,16 @@
 use fefw_core::domain::convoy_topology::{
-    ActionCapability, CapabilityAccess, CapabilityReason, CatalogFingerprint, ConvoyLayoutState,
-    ConvoyTopology, EditAction, EvidenceLevel, EvidenceProfile, FormatFamily, PayloadPath,
-    REGULAR_SLOTS_131072, STACK_CAPACITY_131072, STACK_SLOTS_131072, ScopeId, StackHome,
-    Stackability, StackabilityUnknownReason, TOTAL_SLOTS_131072, TopologyError,
+    CapabilityAccess, CapabilityReason, CatalogFingerprint, ConvoyLayoutState, ConvoyTopology,
+    EditAction, FormatProfile, PayloadPath, REGULAR_SLOTS_131072, STACK_CAPACITY_131072,
+    STACK_SLOTS_131072, ScopeId, StackHome, Stackability, StackabilityUnknownReason,
+    TOTAL_SLOTS_131072, TopologyError,
 };
 
 fn fingerprint() -> CatalogFingerprint {
     CatalogFingerprint::from_u64(0xA11C_E5C0_DEC0_DE01)
 }
 
-fn confirmed_profile() -> EvidenceProfile {
-    EvidenceProfile::source_confirmed_131072(fingerprint())
-}
-
-fn game_validated_profile() -> EvidenceProfile {
-    let mut profile = EvidenceProfile::new(
-        "1.1.1",
-        Some(131_072),
-        FormatFamily::Transporter999Plus330,
-        1,
-        ScopeId::main_transporter(),
-        fingerprint(),
-        EvidenceLevel::GameValidated,
-    );
-    for action in EditAction::ALL {
-        profile = profile.with_action_evidence(action, EvidenceLevel::GameValidated);
-    }
-    profile
+fn format_profile() -> FormatProfile {
+    FormatProfile::transporter_131072(fingerprint())
 }
 
 fn stack_rule(item_hash: u32, ordinal: u16) -> (u32, Stackability) {
@@ -42,7 +26,7 @@ fn stack_rule(item_hash: u32, ordinal: u16) -> (u32, Stackability) {
 #[test]
 fn layout_131072_has_999_regular_and_330_fixed_stack_homes() {
     let topology = ConvoyTopology::try_new_131072(
-        confirmed_profile(),
+        format_profile(),
         Some(TOTAL_SLOTS_131072),
         [
             (0x1000_0001, Stackability::Regular),
@@ -74,7 +58,7 @@ fn layout_131072_has_999_regular_and_330_fixed_stack_homes() {
     ));
 
     let capability = topology.scope_capability();
-    assert_eq!(capability.access, CapabilityAccess::ReadOnly);
+    assert_eq!(capability.access, CapabilityAccess::Writable);
     for action in [
         EditAction::Set,
         EditAction::Add,
@@ -84,8 +68,8 @@ fn layout_131072_has_999_regular_and_330_fixed_stack_homes() {
         EditAction::Repair,
     ] {
         assert!(
-            !capability.allows(action),
-            "source-confirmed 131072 must not be writable without sample/game validation"
+            capability.allows(action),
+            "valid 131072 topology with initialized layout must admit {action:?}"
         );
     }
 }
@@ -93,7 +77,7 @@ fn layout_131072_has_999_regular_and_330_fixed_stack_homes() {
 #[test]
 fn wrong_home_is_rejected() {
     let error = ConvoyTopology::try_new_131072(
-        confirmed_profile(),
+        format_profile(),
         Some(TOTAL_SLOTS_131072),
         [(
             0x2000_0001,
@@ -119,7 +103,7 @@ fn wrong_home_is_rejected() {
 #[test]
 fn duplicate_home_is_rejected() {
     let error = ConvoyTopology::try_new_131072(
-        confirmed_profile(),
+        format_profile(),
         Some(TOTAL_SLOTS_131072),
         [stack_rule(0x2000_0001, 7), stack_rule(0x2000_0002, 7)],
     )
@@ -137,7 +121,7 @@ fn duplicate_home_is_rejected() {
 #[test]
 fn uninitialized_count_is_read_only() {
     let topology =
-        ConvoyTopology::try_new_131072(confirmed_profile(), Some(0), [stack_rule(0x2000_0001, 0)])
+        ConvoyTopology::try_new_131072(format_profile(), Some(0), [stack_rule(0x2000_0001, 0)])
             .expect("valid declared layout with an uninitialized observed count");
 
     assert_eq!(
@@ -159,7 +143,7 @@ fn uninitialized_count_is_read_only() {
 #[test]
 fn anomalous_count_is_read_only() {
     let topology = ConvoyTopology::try_new_131072(
-        confirmed_profile(),
+        format_profile(),
         Some(TOTAL_SLOTS_131072 - 1),
         [stack_rule(0x2000_0001, 0)],
     )
@@ -189,7 +173,7 @@ fn anomalous_count_is_read_only() {
 
 #[test]
 fn unknown_profile_is_unknown_and_never_defaults_to_stack() {
-    let topology = ConvoyTopology::try_new_131072(EvidenceProfile::unknown(), None, Vec::new())
+    let topology = ConvoyTopology::try_new_131072(FormatProfile::unknown(), None, Vec::new())
         .expect("unknown profile can be represented");
 
     assert!(matches!(
@@ -211,7 +195,7 @@ fn unknown_profile_is_unknown_and_never_defaults_to_stack() {
 #[test]
 fn known_profile_without_catalog_rule_stays_unknown() {
     let topology =
-        ConvoyTopology::try_new_131072(confirmed_profile(), Some(TOTAL_SLOTS_131072), Vec::new())
+        ConvoyTopology::try_new_131072(format_profile(), Some(TOTAL_SLOTS_131072), Vec::new())
             .expect("valid empty rule set");
 
     assert!(matches!(
@@ -225,21 +209,19 @@ fn known_profile_without_catalog_rule_stays_unknown() {
 #[test]
 fn rule_fingerprint_changes_with_home_and_catalog_fingerprint() {
     let base = ConvoyTopology::try_new_131072(
-        confirmed_profile(),
+        format_profile(),
         Some(TOTAL_SLOTS_131072),
         [stack_rule(0x2000_0001, 0)],
     )
     .expect("base topology");
     let different_home = ConvoyTopology::try_new_131072(
-        confirmed_profile(),
+        format_profile(),
         Some(TOTAL_SLOTS_131072),
         [stack_rule(0x2000_0001, 1)],
     )
     .expect("topology with a different home");
     let different_catalog = ConvoyTopology::try_new_131072(
-        EvidenceProfile::source_confirmed_131072(CatalogFingerprint::from_u64(
-            0x55AA_55AA_55AA_55AA,
-        )),
+        FormatProfile::transporter_131072(CatalogFingerprint::from_u64(0x55AA_55AA_55AA_55AA)),
         Some(TOTAL_SLOTS_131072),
         [stack_rule(0x2000_0001, 0)],
     )
@@ -267,7 +249,7 @@ fn scope_identity_distinguishes_main_and_embedded_payloads() {
 
 #[test]
 fn unknown_catalog_fingerprint_stays_unknown_and_read_only() {
-    let profile = EvidenceProfile::source_confirmed_131072(CatalogFingerprint::UNKNOWN);
+    let profile = FormatProfile::transporter_131072(CatalogFingerprint::UNKNOWN);
     let topology = ConvoyTopology::try_new_131072(
         profile,
         Some(TOTAL_SLOTS_131072),
@@ -292,7 +274,7 @@ fn unknown_catalog_fingerprint_stays_unknown_and_read_only() {
 
 #[test]
 fn missing_build_identity_stays_unknown_and_read_only() {
-    let mut profile = confirmed_profile();
+    let mut profile = format_profile();
     profile.build.clear();
     let topology = ConvoyTopology::try_new_131072(
         profile,
@@ -321,39 +303,26 @@ fn missing_build_identity_stays_unknown_and_read_only() {
 }
 
 #[test]
-fn unverified_action_evidence_keeps_rule_unknown() {
-    let profile =
-        game_validated_profile().with_action_evidence(EditAction::Add, EvidenceLevel::Unknown);
-    let topology = ConvoyTopology::try_new_131072(
-        profile,
-        Some(TOTAL_SLOTS_131072),
-        [stack_rule(0x2000_0001, 0)],
-    )
-    .expect("unverified action evidence is representable");
+fn unknown_observed_slot_count_is_read_only() {
+    let topology =
+        ConvoyTopology::try_new_131072(format_profile(), None, [stack_rule(0x2000_0001, 0)])
+            .expect("missing observed count is representable");
 
-    assert!(matches!(
-        topology.stackability(0x2000_0001),
-        Stackability::Unknown {
-            reason: StackabilityUnknownReason::UnverifiedRule
-        }
-    ));
-    assert!(matches!(
-        topology.scope_capability().action(EditAction::Add).reason(),
-        CapabilityReason::EvidenceRequired {
-            action: EditAction::Add,
-            actual: EvidenceLevel::Unknown
-        }
-    ));
+    assert_eq!(topology.layout_state(), ConvoyLayoutState::Unknown);
+    let capability = topology.scope_capability();
+    assert_eq!(capability.access, CapabilityAccess::ReadOnly);
+    assert_eq!(capability.reason, CapabilityReason::LayoutUnknown);
+    assert!(!capability.action(EditAction::Add).allows_write());
 }
 
 #[test]
-fn game_validated_profile_admits_each_write_action() {
+fn valid_131072_profile_admits_each_write_action() {
     let topology = ConvoyTopology::try_new_131072(
-        game_validated_profile(),
+        format_profile(),
         Some(TOTAL_SLOTS_131072),
         [stack_rule(0x2000_0001, 0)],
     )
-    .expect("game-validated profile");
+    .expect("valid 131072 profile");
     let capability = topology.scope_capability();
 
     assert_eq!(capability.access, CapabilityAccess::Writable);
@@ -365,35 +334,15 @@ fn game_validated_profile_admits_each_write_action() {
 }
 
 #[test]
-fn action_capability_cannot_grant_write_without_game_validation() {
-    let capability = ActionCapability::new(
-        EditAction::Add,
-        CapabilityAccess::Writable,
-        CapabilityReason::Verified,
-        EvidenceLevel::SampleValidated,
-    );
-
-    assert_eq!(capability.access(), CapabilityAccess::ReadOnly);
-    assert!(matches!(
-        capability.reason(),
-        CapabilityReason::EvidenceRequired {
-            action: EditAction::Add,
-            actual: EvidenceLevel::SampleValidated
-        }
-    ));
-    assert!(!capability.allows_write());
-}
-
-#[test]
 fn rule_fingerprint_changes_with_scope_version_build_and_codec() {
     let base = ConvoyTopology::try_new_131072(
-        confirmed_profile(),
+        format_profile(),
         Some(TOTAL_SLOTS_131072),
         [stack_rule(0x2000_0001, 0)],
     )
     .expect("base topology");
 
-    let mut embedded_profile = confirmed_profile();
+    let mut embedded_profile = format_profile();
     embedded_profile.scope = ScopeId::embedded_block(0x1234_5678, 1, "Transporter", []);
     let embedded = ConvoyTopology::try_new_131072(
         embedded_profile,
@@ -402,7 +351,7 @@ fn rule_fingerprint_changes_with_scope_version_build_and_codec() {
     )
     .expect("embedded scope topology");
 
-    let mut versioned_profile = confirmed_profile();
+    let mut versioned_profile = format_profile();
     versioned_profile.save_version = Some(131_073);
     versioned_profile.build = "1.1.2".to_owned();
     versioned_profile.codec_version = 2;
@@ -420,7 +369,7 @@ fn rule_fingerprint_changes_with_scope_version_build_and_codec() {
 #[test]
 fn duplicate_item_identity_is_rejected() {
     let error = ConvoyTopology::try_new_131072(
-        confirmed_profile(),
+        format_profile(),
         Some(TOTAL_SLOTS_131072),
         [
             (0x2000_0001, Stackability::Regular),

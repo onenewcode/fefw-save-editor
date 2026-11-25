@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use fefw_core::app::workspace::{
-    ActionCapability, FileId, NumericField, OpaqueRecordId, UnitRecordView, UnitStat,
+use crate::application::workspace::{
+    ActionCapability, FileId, NumericField, OpaqueRecordId, UnitRecordView,
 };
 use fefw_core::domain::convoy_topology::CapabilityAccess;
 use nsh_core::prelude::*;
@@ -18,8 +18,8 @@ use crate::app::EditorTextContext;
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    EvidenceReason, ReadOnlyReason, ReadOnlyState, ReadOnlyStateLabels, ReadOnlyStateLocalizer,
-    UnknownReason, card_panel,
+    ReadOnlyReason, ReadOnlyState, ReadOnlyStateLabels, ReadOnlyStateLocalizer, UnknownReason,
+    card_panel,
 };
 
 /// The six local sections in the unit inspector.
@@ -153,8 +153,7 @@ pub struct UnitRosterRow {
     pub name: String,
     pub class_name: String,
     pub level: u8,
-    pub hp: u32,
-    pub max_hp: u32,
+    pub hp: u8,
 }
 
 /// Builds roster rows from the DTO records.  The name resolver belongs to the UI adapter and may
@@ -176,7 +175,6 @@ pub fn roster_rows(
             class_name: class_name(record.active_class),
             level: record.level,
             hp: record.hp,
-            max_hp: record.max_hp,
         })
         .collect()
 }
@@ -285,8 +283,7 @@ impl UnitBatchOutcome {
     }
 }
 
-/// Maps a WP02 capability to the shared read-only presentation state.  A missing capability is
-/// intentionally evidence-gated so callers never turn an absent profile into an editable field.
+/// Maps an application capability to the shared format-safety read-only state.
 #[must_use]
 pub fn capability_state(
     capability: Option<&ActionCapability>,
@@ -294,30 +291,23 @@ pub fn capability_state(
 ) -> ReadOnlyState {
     let subject = subject.into();
     let Some(capability) = capability else {
-        return ReadOnlyState::EvidenceRequired {
-            reason: EvidenceReason::Field { subject },
+        return ReadOnlyState::Unknown {
+            reason: UnknownReason::MissingMetadata { subject },
         };
     };
     if capability.access() == CapabilityAccess::Writable && capability.allows_write() {
         ReadOnlyState::Editable
     } else {
-        ReadOnlyState::EvidenceRequired {
-            reason: EvidenceReason::Field { subject },
+        ReadOnlyState::ReadOnly {
+            reason: ReadOnlyReason::Capability {
+                action: "edit".to_owned(),
+                subject,
+            },
         }
     }
 }
 
-/// Builds an evidence-gated field state with a localized subject.
-#[must_use]
-pub fn unit_evidence_state(state: &AppState, subject_key: &str) -> ReadOnlyState {
-    ReadOnlyState::EvidenceRequired {
-        reason: EvidenceReason::Field {
-            subject: state.t(subject_key),
-        },
-    }
-}
-
-/// Localized labels and localizer used by a units evidence row.
+/// Localized labels and localizer used by a units read-only row.
 pub struct UnitReadOnlyCopy {
     pub labels: ReadOnlyStateLabels,
     pub localizer: Rc<ReadOnlyStateLocalizer>,
@@ -335,13 +325,6 @@ fn read_only_subject(read_only: &ReadOnlyState) -> Option<&str> {
             UnknownReason::MissingMetadata { subject }
             | UnknownReason::UnknownValue { subject } => Some(subject),
             UnknownReason::UnrecognizedFormat | UnknownReason::MissingCatalog { .. } => None,
-        },
-        ReadOnlyState::EvidenceRequired { reason } => match reason {
-            EvidenceReason::FormatProfile { subject }
-            | EvidenceReason::Scope { subject }
-            | EvidenceReason::Field { subject }
-            | EvidenceReason::Catalog { subject }
-            | EvidenceReason::ReadBack { subject } => Some(subject),
         },
         ReadOnlyState::Editable => None,
     }
@@ -420,8 +403,17 @@ pub fn render_unit_advanced(state: Stored<AppState>, unit_idx: usize) -> impl In
                     .join(" / "),
             ));
             rows.push((
-                format!("{} {}", app.t("units.current"), app.t("stats.hp")),
-                format!("{} (evidence required)", unit.hp),
+                format!("{} (+64 u8)", app.t("units.current_hp")),
+                unit.hp.to_string(),
+            ));
+            rows.push((
+                app.t("units.advanced_pending_hp"),
+                unit.pending_hp.to_string(),
+            ));
+            rows.push((app.t("units.advanced_hp_stock"), unit.hp_stock.to_string()));
+            rows.push((
+                app.t("units.advanced_max_hp_stock"),
+                unit.max_hp_stock.to_string(),
             ));
             if !unit.skill_list_ranges.is_empty() {
                 rows.push((
@@ -531,26 +523,6 @@ pub fn render_unit_section_nav(
         }))
 }
 
-/// Fields that remain evidence-gated in the first units slice.
-#[must_use]
-pub const fn evidence_gated_field(field: NumericField) -> bool {
-    matches!(
-        field,
-        NumericField::UnitHpCurrent
-            | NumericField::UnitHpMax
-            | NumericField::UnitStat(UnitStat::HpGained)
-            | NumericField::UnitStat(UnitStat::Strength)
-            | NumericField::UnitStat(UnitStat::Magic)
-            | NumericField::UnitStat(UnitStat::Dexterity)
-            | NumericField::UnitStat(UnitStat::Speed)
-            | NumericField::UnitStat(UnitStat::Luck)
-            | NumericField::UnitStat(UnitStat::Defense)
-            | NumericField::UnitStat(UnitStat::Resistance)
-            | NumericField::UnitStat(UnitStat::Charm)
-            | NumericField::UnitMastery(_)
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -571,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn capability_without_profile_is_evidence_required() {
+    fn capability_without_profile_is_blocked() {
         assert!(capability_state(None, "HP").is_blocked());
     }
 

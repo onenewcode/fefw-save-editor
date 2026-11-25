@@ -16,8 +16,12 @@
 
 ## Conventions
 
-- Keep `fefw-core` free of GUI and CLI dependencies; `fefw-ui` and `fefw-cli` are
-  adapters that use domain aggregates and application commands only.
+- Keep `fefw-core` to the save format: domain aggregates, the workspace identity/coverage
+  vocabulary they use, plus format-level infrastructure
+  (`ast`, `container`, `endian`, `hash`, `id`, `pointer`, `splice`, `snapshot`). The workspace
+  application layer and its storage services (capture, save transaction, redb history, export)
+  live in `fefw-ui`; `fefw-cli` stays a thin adapter over one save file and never drives a
+  workspace transaction.
 - Route variable-length payload edits through `infra::splice::splice` (4-byte aligned,
   pointer-rewriting, read-back invariant).
 - FNV variants: header FNV-1a 32; payload / block names / embedded saves FNV-1 32;
@@ -38,17 +42,9 @@ Run on every change; fetch catalog data first with `tools/fetch_data.sh` if miss
 cargo test --workspace
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-uv run --project tools --frozen ruff format --check tools
-uv run --project tools --frozen ruff check --select I tools
 ```
 
-Format Rust with `cargo fmt`. For Python, use the pinned Ruff configuration in
-`tools/pyproject.toml` and `tools/uv.lock` (100-character lines, sorted imports):
-
-```bash
-uv run --project tools --frozen ruff format tools
-uv run --project tools --frozen ruff check --select I --fix tools
-```
+Format Rust with `cargo fmt`.
 
 UI automation is native and runs via headless Rust suites (`cargo test -p fefw-ui`).
 See [testing](docs/testing/README.md) for the testing strategy and

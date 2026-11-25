@@ -1,10 +1,10 @@
-//! Contract tests for the WP06 arts/traits and carried-item interaction slice.
+//! Contract tests for the arts/traits and carried-item interaction slice.
 //!
 //! The two source views are included directly so the assertions exercise the delivered
 //! implementation, not a copy.  These are model/plan contracts: they do not claim a native
-//! visual pass, a real game write, or game-format evidence.
+//! visual pass or a real game write.
 
-pub use fefw_ui::{app, state, theme, ui};
+pub use fefw_ui::{app, application, state, theme, ui};
 
 #[allow(dead_code)]
 #[path = "../src/views/units/unit_inventory.rs"]
@@ -15,7 +15,7 @@ mod unit_skills_contract;
 
 use std::collections::BTreeSet;
 
-use fefw_core::app::workspace::{
+use fefw_ui::application::workspace::{
     DocumentGeneration, DocumentRevision, FileId, FolderGeneration, OpaqueRecordId, SessionId,
     WorkspaceId,
 };
@@ -259,34 +259,28 @@ fn unknown_category_candidates_are_never_confirmable() {
         CandidateAvailability::Unknown(CandidateUnknownReason::MissingMetadata),
         "AddLearned must not accept a candidate without a verified category"
     );
-    assert!(!SkillWriteGate::w1().allows_write());
+    assert!(SkillWriteGate::editable().allows_write());
 }
 
 #[test]
-fn w1_views_have_no_legacy_writer_calls() {
+fn format_safe_views_publish_only_planned_writes() {
     let skills = include_str!("../src/views/units/unit_skills.rs");
     let inventory = include_str!("../src/views/units/unit_inventory.rs");
-    for forbidden in [
-        ".set_unit_skill(",
-        ".add_unit_skill(",
-        ".remove_unit_skill(",
-    ] {
+    // Every writer call in these views sits behind a validated plan and a format-safety gate.
+    for required in ["plan_skill_action(", "SkillWriteGate::for_state("] {
         assert!(
-            !skills.contains(forbidden),
-            "skill view still reaches legacy writer {forbidden}"
+            skills.contains(required),
+            "skill view must validate through {required}"
         );
     }
-    for forbidden in [
-        ".add_unit_item(",
-        ".replace_unit_item(",
-        ".remove_unit_item(",
-    ] {
+    for required in ["plan_inventory_action(", "InventoryWriteGate::for_state("] {
         assert!(
-            !inventory.contains(forbidden),
-            "inventory view still reaches legacy writer {forbidden}"
+            inventory.contains(required),
+            "inventory view must validate through {required}"
         );
     }
-    assert!(!InventoryWriteGate::w1().allows_write());
+    assert!(SkillWriteGate::editable().allows_write());
+    assert!(InventoryWriteGate { blocked: None }.allows_write());
     assert!(skills.contains("pub fn render_skill_destination"));
 }
 

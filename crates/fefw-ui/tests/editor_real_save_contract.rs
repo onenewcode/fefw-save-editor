@@ -9,22 +9,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fefw_assets::CatalogResolver;
-use fefw_catalog_bridge::{
-    ASSETS_RULE_SCHEMA_ID, ASSETS_RULE_SCHEMA_VERSION, CORE_RULE_SCHEMA_ID,
-    CORE_RULE_SCHEMA_VERSION, CatalogRuleInput,
-};
-use fefw_core::app::workspace::editor_actions::{EditorError, EditorIntent, WorkspaceActionError};
-use fefw_core::app::workspace::operations::{WorkspaceApplication, WorkspaceOperationState};
-use fefw_core::app::workspace::read_model::{ConvoyView, FileSnapshot};
-use fefw_core::app::workspace::{
-    CoveragePolicy, FileId, FolderGeneration, NumericField, SessionId, WorkspaceId,
-    WorkspaceSession,
-};
 use fefw_core::domain::convoy_topology::ConvoyLayoutState;
 use fefw_core::domain::{CONVOY_CAPACITY, SaveFile};
 use fefw_core::error::SaveError;
 use fefw_core::infra::hash::content_sha256;
-use fefw_core::infra::workspace_reader::{FileCapability, WorkspaceReader};
+use fefw_ui::application::storage::workspace_reader::{FileCapability, WorkspaceReader};
+use fefw_ui::application::workspace::editor_actions::{
+    EditorError, EditorIntent, WorkspaceActionError,
+};
+use fefw_ui::application::workspace::operations::WorkspaceApplication;
+use fefw_ui::application::workspace::read_model::{ConvoyView, FileSnapshot};
+use fefw_ui::application::workspace::{
+    CoveragePolicy, FileId, FolderGeneration, NumericField, SessionId, WorkspaceId,
+    WorkspaceSession,
+};
 
 const CATALOG_LANGUAGE: &str = "en";
 const EXPECTED_UNITS: usize = 21;
@@ -124,48 +122,14 @@ fn setup(root: &Path) -> TestResult<(WorkspaceApplication, FileId)> {
         .ok_or_else(|| "real save has no Transporter convoy".to_owned())?;
     assert_eq!(convoy.slots.len(), usize::from(EXPECTED_OBSERVED_SLOTS));
 
-    let mut item_hashes = std::collections::BTreeSet::new();
-    for slot in &convoy.slots {
-        if let Some(item) = &slot.item {
-            item_hashes.insert(item.id);
-        }
-    }
-    for index in 0..save.unit_count() {
-        let unit = save
-            .unit_at(index)
-            .map_err(|error| format!("parse real unit {index}: {error}"))?;
-        item_hashes.extend(unit.items.iter().map(|item| item.id));
-    }
-
-    let capabilities = catalog.catalog_capabilities();
-    let items = item_hashes
-        .into_iter()
-        .map(|item_hash| {
-            capabilities.item(item_hash).cloned().unwrap_or_else(|| {
-                fefw_assets::catalog::CatalogItemCapability::display_only(
-                    item_hash,
-                    fefw_assets::ItemKind::Other,
-                )
-            })
-        })
-        .collect();
-    let topology = fefw_catalog_bridge::convert(CatalogRuleInput {
-        schema_id: ASSETS_RULE_SCHEMA_ID.to_owned(),
-        schema_version: ASSETS_RULE_SCHEMA_VERSION,
-        core_schema_id: CORE_RULE_SCHEMA_ID.to_owned(),
-        core_schema_version: CORE_RULE_SCHEMA_VERSION,
-        build: "wp10-real-save".to_owned(),
-        save_version: None,
-        format_family: fefw_core::domain::FormatFamily::Transporter999Plus330,
-        codec_version: 1,
-        scope: fefw_core::domain::ScopeId::main_transporter(),
-        observed_slot_count: Some(EXPECTED_OBSERVED_SLOTS),
-        assets_fingerprint: capabilities.fingerprint(),
-        expected_core_fingerprint: None,
-        evidence: capabilities.evidence(),
-        items,
-    })
-    .map_err(|error| format!("convert real catalog topology: {error}"))?
+    // Use the one registered projection: a hand-built CatalogRuleInput here would classify
+    // the same save differently from both adapters and silently drift.
+    let topology = fefw_catalog_bridge::project_save_topology(
+        catalog.catalog_capabilities(),
+        catalog.known_item_ids().iter().copied(),
+        &save,
+    )
+    .map_err(|error| format!("project real catalog topology: {error}"))?
     .topology;
 
     let app = WorkspaceApplication::from_session(session).with_topology(topology);
@@ -183,11 +147,6 @@ fn assert_real_slots(app: &WorkspaceApplication, file_id: FileId) -> TestResult<
         snapshot.pending_changes.is_empty(),
         "read-only load must not create pending changes"
     );
-    assert!(matches!(
-        app.operation_state(),
-        WorkspaceOperationState::Idle
-    ));
-
     let file = app
         .file_snapshot(file_id)
         .map_err(|error| format!("real file snapshot: {error}"))?;
@@ -221,7 +180,7 @@ fn assert_real_slots(app: &WorkspaceApplication, file_id: FileId) -> TestResult<
 fn assert_writer_unreachable(
     app: &mut WorkspaceApplication,
     file: &FileSnapshot,
-    expected_binding: fefw_core::app::workspace::editing::DocumentBinding,
+    expected_binding: fefw_ui::application::workspace::editing::DocumentBinding,
 ) {
     let numeric = app
         .numeric_target(file.file_id, None, NumericField::Gold)
@@ -260,10 +219,6 @@ fn assert_writer_unreachable(
         before,
         "rejected intent must not mutate the session"
     );
-    assert!(matches!(
-        app.operation_state(),
-        WorkspaceOperationState::Idle
-    ));
 }
 
 #[test]

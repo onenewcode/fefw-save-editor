@@ -28,6 +28,9 @@ fn field_document_and_workspace_discard_are_operational() -> Result<(), String> 
     headless.wait_for("text:/Pending changes were discarded/")?;
     headless.wait_for("role:button[/Discard Changes in/] >> nth=0")?;
     headless.press("role:button[/Discard Changes in/] >> nth=0")?;
+    headless.wait_for("role:dialog[Discard Changes in This File?]")?;
+    headless
+        .press("role:dialog[Discard Changes in This File?] >> role:button[Discard File Changes]")?;
     headless.wait_for("No Pending Changes")?;
 
     headless.press("role:button[Units]")?;
@@ -37,6 +40,9 @@ fn field_document_and_workspace_discard_are_operational() -> Result<(), String> 
     headless.press("role:button[/Changes/]")?;
     headless.wait_for("Pending Changes")?;
     headless.press("role:button[Discard All]")?;
+    headless.wait_for("role:dialog[Discard Every Pending Change?]")?;
+    headless
+        .press("role:dialog[Discard Every Pending Change?] >> role:button[Discard All Changes]")?;
     headless.wait_for("text:/Pending changes were discarded/")?;
     headless.wait_for("No Pending Changes")?;
     Ok(())
@@ -55,10 +61,9 @@ fn skill_preview_does_not_enter_pending_changes() -> Result<(), String> {
     headless.press("id:skill-option-0")?;
     headless.wait_for("role:button[/^Apply/]")?;
     assert!(
-        !headless.screen().enabled("role:button[/^Apply/]")?,
-        "preview-only skill Apply must stay disabled"
+        headless.screen().enabled("role:button[/^Apply/]")?,
+        "a learned-list add is a format-safe write and must be applicable"
     );
-    headless.wait_for("text:/Read-back evidence is required for Combat arts & skills/")?;
     headless.press("role:button[Cancel] >> nth=0")?;
     headless.wait_for_gone("Search skill name or id", std::time::Duration::from_secs(3))?;
 

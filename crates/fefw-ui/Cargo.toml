@@ -8,6 +8,7 @@ rust-version.workspace = true
 fefw-core = { workspace = true }
 fefw-assets = { workspace = true }
 fefw-catalog-bridge = { workspace = true }
+nucleo-matcher = { workspace = true }
 # `svg` is the only NSH feature this editor needs: icons render from inline SVG markup.
 nsh-core = { workspace = true, features = ["svg"] }
 # Default features pull the code editor, syntax highlighter, terminal, rich-text, plot,
@@ -16,6 +17,8 @@ nsh-core = { workspace = true, features = ["svg"] }
 nsh-base = { workspace = true, default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
+redb = { workspace = true }
+sha2 = { workspace = true }
 serde_yaml = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

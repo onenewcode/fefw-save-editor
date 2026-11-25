@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use fefw_core::app::workspace::identity::{FileId, SessionId, WorkspaceId};
+use crate::application::workspace::identity::{FileId, SessionId, WorkspaceId};
 use nsh_core::prelude::*;
 
 use crate::app::EditorTextContext;
@@ -94,6 +94,33 @@ pub fn render_workspace_shell(
         history_sort_descending,
     } = props;
 
+    effect(move || {
+        let _ = file_revision.get();
+        let _ = drafts_revision.get();
+        if let Some((target, synced_unit_idx, synced_tab)) = state.with(|s| {
+            s.pending_locate
+                .take()
+                .map(|t| (t, s.selected_unit_idx, s.active_tab))
+        }) {
+            match target {
+                crate::state::DraftLocateTarget::Units { .. }
+                | crate::state::DraftLocateTarget::Skills { .. } => {
+                    selected_unit.set(synced_unit_idx);
+                    roster_search.set(String::new());
+                }
+                crate::state::DraftLocateTarget::Convoy {
+                    partition_index, ..
+                } => {
+                    convoy_category.set(partition_index);
+                    convoy_page.set(0);
+                }
+                _ => {}
+            }
+            active_tab.set(synced_tab);
+            active_view.set(ActiveView::Editor(synced_tab));
+        }
+    });
+
     dynamic(move || {
         let _ = lang_signal.get();
         let compact = window().width.0 < 1100.0;
@@ -150,6 +177,10 @@ pub fn render_workspace_shell(
                     status_text,
                     history_search,
                     history_sort_descending,
+                    active_view,
+                    is_dirty,
+                    file_revision,
+                    drafts_revision,
                 ))
                 .into_element(),
             ActiveView::Editor(_) => render_editor_workspace(

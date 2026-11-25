@@ -1,10 +1,13 @@
-//! FEFW Save Editor presentation library.
+//! FEFW Save Editor desktop crate: presentation plus the editor-owned
+//! application layer (`crate::application`).
 
 pub mod app;
+pub mod application;
 pub mod components;
 pub mod config;
 pub mod i18n;
 pub mod paths;
+pub mod search;
 pub mod state;
 pub mod theme;
 pub mod ui;

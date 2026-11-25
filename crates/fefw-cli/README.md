@@ -21,14 +21,10 @@ usage.
 
 | Command | Purpose |
 | :--- | :--- |
-| `detect` | List existing candidate emulator save roots and detected Fortune's Weave slot folders |
 | `inspect <FILE>` | Print checksum status, game settings, currencies, the block table, and up to 15 units |
 | `verify <FILE>` | Parse the slot, then check the header FNV-1a32 and payload FNV-1 32 checksums |
 | `repair-convoy <FILE>` | Salvage the convoy grid and replace the slot atomically using a one-time `.bak` guard |
 | `locales` | List discovered `data/<lang>/catalog.rkyv` game catalog candidates |
-
-`FEFW_SAVE_DIR` and `FEFW_SAVE_ROOT` add candidate roots to `detect`. The `[.bak guarded]`
-marker records the existence of an adjacent `.bak` path.
 
 `locales` lists game catalog archive paths by file presence under the `fefw-assets` data
 directory resolved by `AssetLocator`, including the `FEFW_DATA_DIR` override. The listing
@@ -37,12 +33,13 @@ is sorted by language and skips `common`. An empty listing exits `1`.
 Help and version requests exit with code `0`. Invalid arguments exit with code `2`,
 and runtime failures exit with code `1`.
 
-`<FILE>` is a save slot path such as `Auto` or `Chapter_Ism_0_2`.
+`<FILE>` is a save slot path such as `Auto` or `Chapter_Ism_0_2`. The CLI works on the given
+file only: workspace discovery, version history, and the save transaction are desktop-app
+features and are not part of this binary.
 
 ## Examples
 
 ```bash
-fefw-editor detect
 fefw-editor inspect /path/to/save/Auto
 fefw-editor verify /path/to/save/Auto
 fefw-editor locales
@@ -50,9 +47,11 @@ fefw-editor locales
 
 ## Safety & current behavior
 
-- `inspect`, `verify`, `detect`, and `locales` are read-only.
+- `inspect`, `verify`, and `locales` are read-only.
 - `inspect` loads the English game catalog before reporting units, including for an empty
-  roster. A catalog error can leave a partial report on standard output.
+  roster, and prints the topology produced by the shared catalog bridge (the same projection
+  the desktop application uses). A catalog error can leave a partial report on standard
+  output.
 - `verify` parses the block table and AST before checking the two outer container
   checksums. A load failure or a checksum mismatch exits `1`.
 - `repair-convoy <FILE>` calls `SaveFile::repair_convoy`, which locates the convoy node

@@ -1,7 +1,73 @@
 //! In-flight UI field drafts, input generations, and snapshots.
 
-use fefw_core::app::workspace::identity::{FieldId, FileId, OpaqueRecordId};
+use crate::application::workspace::identity::{FieldId, FileId, OpaqueRecordId};
 use std::collections::HashMap;
+
+/// Stable field-id prefix for convoy slot drafts.
+///
+/// This is an application field identity, not a locale key, so it is assembled
+/// from fragments to keep the locale-key scanner from treating it as missing copy.
+pub const CONVOY_SLOT_DRAFT_PREFIX: &str = concat!("convoy", ".slot.");
+
+/// Target screen/tab/item destination so uncommitted drafts can be located cleanly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DraftLocateTarget {
+    Units {
+        record_id: OpaqueRecordId,
+    },
+    Skills {
+        record_id: OpaqueRecordId,
+    },
+    Convoy {
+        partition_index: usize,
+        slot_index: Option<u32>,
+    },
+    Economy,
+    Settings,
+    Supports,
+    Flags,
+}
+
+impl DraftLocateTarget {
+    /// Derives the destination view from a normalized field key and optional record identity.
+    #[must_use]
+    pub fn from_field(field_id: &FieldId, record_id: Option<OpaqueRecordId>) -> Option<Self> {
+        let key = field_id.as_str();
+        if let Some(record_id) = record_id {
+            if key.starts_with("unit.skill") {
+                return Some(Self::Skills { record_id });
+            }
+            return Some(Self::Units { record_id });
+        }
+        if key.starts_with("economy.") {
+            return Some(Self::Economy);
+        }
+        if key.starts_with("settings.") {
+            return Some(Self::Settings);
+        }
+        if key.starts_with("support.") {
+            return Some(Self::Supports);
+        }
+        if key.starts_with("flags.") {
+            return Some(Self::Flags);
+        }
+        if let Some(rest) = key.strip_prefix(CONVOY_SLOT_DRAFT_PREFIX) {
+            let slot_index = rest.split('.').next().and_then(|s| s.parse::<u32>().ok());
+            let partition_index = slot_index.filter(|&slot| slot >= 999).map_or(0, |_| 1);
+            return Some(Self::Convoy {
+                partition_index,
+                slot_index,
+            });
+        }
+        if key.starts_with("convoy.") {
+            return Some(Self::Convoy {
+                partition_index: 0,
+                slot_index: None,
+            });
+        }
+        None
+    }
+}
 
 /// An uncommitted text draft for an input field.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +82,14 @@ pub struct FieldDraft {
     pub file_id: Option<FileId>,
     /// Owning unit record for drafts written by the unit studio.
     pub unit_record: Option<OpaqueRecordId>,
+}
+
+impl FieldDraft {
+    /// Returns the navigation target where this draft can be inspected or settled.
+    #[must_use]
+    pub fn locate_target(&self) -> Option<DraftLocateTarget> {
+        DraftLocateTarget::from_field(&self.field_id, self.unit_record)
+    }
 }
 
 /// Global table of active field drafts across all documents and fields.

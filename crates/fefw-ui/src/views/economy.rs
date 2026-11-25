@@ -6,14 +6,14 @@
 //! - Dynamic campaign settings: Difficulty (Normal/Hard/Maddening), Mode (Casual/Classic), Playthrough
 //! - Numeric commits validate and publish through the active workspace session
 
-use fefw_core::app::workspace::NumericField;
+use crate::application::workspace::NumericField;
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    ButtonSize, ButtonVariant, DraftCallback, NumberInputProps, card_panel, choice_chip, ui_button,
-    ui_number_input,
+    ButtonSize, ButtonVariant, ConfirmDialogProps, DialogVariant, DraftCallback, NumberInputProps,
+    card_panel, choice_chip, confirm_dialog, ui_button, ui_number_input,
 };
 use crate::views::number_input_labels;
 
@@ -27,6 +27,7 @@ pub fn economy_pane(
     status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
 ) -> impl IntoElement {
+    let confirm_max_open = signal(false);
     let snapshot = state.with(|s| {
         let treasury = s
             .save_file
@@ -166,39 +167,7 @@ pub fn economy_pane(
                                 state.with(|s| s.t("economy.max_all_currencies")),
                                 ButtonVariant::Primary,
                                 ButtonSize::Sm,
-                                move || {
-                                    let applied = publish_numeric_edits(
-                                        state,
-                                        status_text,
-                                        is_dirty,
-                                        &[
-                                            (NumericField::Gold, 9_999_999),
-                                            (NumericField::Renown, 999_999),
-                                            (NumericField::Karma, 999_999),
-                                        ],
-                                        &state.with(|s| s.t("status.command_succeeded")),
-                                    );
-                                    if applied {
-                                        clear_economy_drafts(
-                                            state,
-                                            &[
-                                                NumericField::Gold,
-                                                NumericField::Renown,
-                                                NumericField::Karma,
-                                            ],
-                                        );
-                                        is_dirty.set(state.with(|s| s.is_dirty()));
-                                        state.with(|s| s.refresh_toolbar_snapshot());
-                                        gold_sig.set(9_999_999);
-                                        renown_sig.set(999_999);
-                                        karma_sig.set(999_999);
-                                        for token in [gold_reset, renown_reset, karma_reset] {
-                                            token.update(|revision| {
-                                                *revision = revision.wrapping_add(1);
-                                            });
-                                        }
-                                    }
-                                },
+                                move || confirm_max_open.set(true),
                             )
                             .disabled(!editable),
                         ),
@@ -302,6 +271,60 @@ pub fn economy_pane(
             } else {
                 missing_section(state, "Campaign rules are unavailable for this save.")
             },
+        ))
+        .child(confirm_dialog(
+            confirm_max_open,
+            move || {
+                state.with(|s| {
+                    let message = s
+                        .t("economy.max_all_preview_desc")
+                        .replace("{gold}", &gold_sig.get_untracked().to_string())
+                        .replace("{renown}", &renown_sig.get_untracked().to_string())
+                        .replace("{karma}", &karma_sig.get_untracked().to_string());
+                    ConfirmDialogProps {
+                        title: s.t("economy.max_all_currencies"),
+                        message,
+                        variant: DialogVariant::Warning,
+                        badge_text: s.t("dialog.warning"),
+                        confirm_text: s.t("action.confirm"),
+                        cancel_text: s.t("action.cancel"),
+                    }
+                })
+            },
+            move || {
+                let applied = publish_numeric_edits(
+                    state,
+                    status_text,
+                    is_dirty,
+                    &[
+                        (NumericField::Gold, 9_999_999),
+                        (NumericField::Renown, 999_999),
+                        (NumericField::Karma, 999_999),
+                    ],
+                    &state.with(|s| s.t("status.command_succeeded")),
+                );
+                if applied {
+                    clear_economy_drafts(
+                        state,
+                        &[
+                            NumericField::Gold,
+                            NumericField::Renown,
+                            NumericField::Karma,
+                        ],
+                    );
+                    is_dirty.set(state.with(|s| s.is_dirty()));
+                    state.with(|s| s.refresh_toolbar_snapshot());
+                    gold_sig.set(9_999_999);
+                    renown_sig.set(999_999);
+                    karma_sig.set(999_999);
+                    for token in [gold_reset, renown_reset, karma_reset] {
+                        token.update(|revision| {
+                            *revision = revision.wrapping_add(1);
+                        });
+                    }
+                }
+            },
+            move || {},
         ))
 }
 

@@ -18,7 +18,7 @@ pub struct UnitPreset {
     pub active_class: Option<u32>,
     pub level: Option<u8>,
     pub exp: Option<u8>,
-    pub max_hp: Option<u32>,
+    pub hp: Option<u8>,
     pub stats: UnitStats,
     pub masteries: Vec<u16>,
 }
@@ -32,13 +32,13 @@ impl UnitPreset {
             active_class: Some(unit.active_class),
             level: Some(unit.level),
             exp: Some(unit.exp),
-            max_hp: Some(unit.max_hp),
+            hp: Some(unit.hp),
             stats: unit.stats,
             masteries: unit.masteries.iter().map(|m| m.exp).collect(),
         }
     }
 
-    /// God Mode preset: maximum gained stats (+50 to all stats) and 99 max HP bonus.
+    /// God Mode preset: maximum gained stats (+50 to all stats) and 99 HP.
     pub fn template_god_mode() -> Self {
         Self {
             name: "God Mode".to_string(),
@@ -48,7 +48,7 @@ impl UnitPreset {
             active_class: None,
             level: Some(20),
             exp: Some(0),
-            max_hp: Some(99),
+            hp: Some(99),
             stats: UnitStats::all(50),
             masteries: vec![1000; 13], // Rank S across all 13 weapon categories
         }
@@ -63,7 +63,7 @@ impl UnitPreset {
             active_class: None,
             level: None,
             exp: None,
-            max_hp: None,
+            hp: None,
             stats: UnitStats::default(),
             masteries: Vec::new(),
         }
@@ -110,9 +110,9 @@ impl UnitPreset {
             u.write_level_exp_in_place(&mut save.container.payload, l, e);
         }
 
-        // 4. Write max HP
-        if let Some(hp) = self.max_hp {
-            u.write_hp_in_place(&mut save.container.payload, hp, hp);
+        // 4. Write current HP (+64)
+        if let Some(hp) = self.hp {
+            u.write_current_hp_in_place(&mut save.container.payload, hp);
         }
 
         // 5. Write masteries
@@ -172,7 +172,9 @@ mod tests {
             level: 10,
             exp: 20,
             hp: 30,
-            max_hp: 40,
+            pending_hp: 0,
+            hp_stock: 40,
+            max_hp_stock: 40,
             masteries: vec![WeaponMastery {
                 discipline: 0,
                 exp: 500,

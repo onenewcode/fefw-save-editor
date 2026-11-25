@@ -77,14 +77,6 @@ fn cross_platform_shortcuts_and_semantic_actions() -> Result<(), String> {
         KeyAction::Save.for_os(nsh_core::platform::Os::Linux),
         "ctrl+s"
     );
-    assert_eq!(
-        KeyAction::Undo.for_os(nsh_core::platform::Os::MacOs),
-        "cmd+z"
-    );
-    assert_eq!(
-        KeyAction::Undo.for_os(nsh_core::platform::Os::Windows),
-        "ctrl+z"
-    );
 
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut headless = start_headless();

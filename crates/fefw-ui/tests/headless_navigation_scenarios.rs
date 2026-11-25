@@ -188,8 +188,11 @@ fn scenario_pending_changes_review_and_discard() -> Result<(), String> {
     headless.wait_for("Pending Changes")?;
     assert!(headless.screen().matches("role:button[Discard Field]")?);
 
-    // Discard all changes
+    // Discard all changes; the destructive scope is confirmed explicitly.
     headless.press("role:button[Discard All]")?;
+    headless.wait_for("role:dialog[Discard Every Pending Change?]")?;
+    headless
+        .press("role:dialog[Discard Every Pending Change?] >> role:button[Discard All Changes]")?;
     headless.wait_for("text:/Pending changes were discarded/")?;
     headless.wait_for("No Pending Changes")?;
 

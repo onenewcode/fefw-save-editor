@@ -191,8 +191,7 @@ fn unit_workspace_keeps_controls_inside_supported_window_sizes() -> Result<(), S
         // The overview states its own range next to the value.
         headless.wait_for("1–99")?;
         headless.press("role:tab[Overview & Growth]")?;
-        headless
-            .wait_for("text:/Read-back evidence is required for 9 Gained Combat Attributes/")?;
+        headless.wait_for("9 Gained Combat Attributes")?;
         headless.wait_for("text:/Range 0–50/")?;
         headless.press("role:tab[Masteries]")?;
         headless.wait_for("Skill & Weapon Proficiencies")?;
@@ -783,14 +782,12 @@ fn roster_lifecycle_actions_share_one_short_row() -> Result<(), String> {
 }
 
 #[test]
-fn mastery_rows_keep_name_rank_and_read_only_value_on_one_line() -> Result<(), String> {
+fn mastery_rows_keep_name_rank_and_editable_value_on_one_line() -> Result<(), String> {
     for (width, height) in [(1280.0, 840.0), (800.0, 600.0)] {
         let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
         let mut headless = start_headless_at(width, height);
         headless.press("role:tab[Masteries]")?;
         headless.wait_for("Skill & Weapon Proficiencies")?;
-        headless
-            .wait_for("text:/Read-back evidence is required for Skill & Weapon Proficiencies/")?;
         let nodes = headless.screen().layout_nodes();
         let label = text_node(&nodes, "Sword")
             .ok_or_else(|| format!("no mastery label at {width}x{height}"))?;
@@ -815,13 +812,13 @@ fn mastery_rows_keep_name_rank_and_read_only_value_on_one_line() -> Result<(), S
                 .is_some_and(|text| text.text.visible_text().trim() == "C")
         })
         .ok_or_else(|| format!("no mastery rank at {width}x{height}"))?;
-        let value = nearest(&|node| {
+        let suffix = nearest(&|node| {
             node.text
                 .as_ref()
-                .is_some_and(|text| text.text.visible_text().trim() == "400")
+                .is_some_and(|text| text.text.visible_text().trim() == "/2560")
         })
-        .ok_or_else(|| format!("no read-only mastery value at {width}x{height}"))?;
-        for (what, node) in [("rank", rank), ("value", value)] {
+        .ok_or_else(|| format!("no mastery range suffix at {width}x{height}"))?;
+        for (what, node) in [("rank", rank), ("range suffix", suffix)] {
             assert!(
                 (center(node) - label_center).abs() <= 8.0,
                 "the {what} must sit on the mastery name's line at {width}x{height}: \
@@ -829,18 +826,16 @@ fn mastery_rows_keep_name_rank_and_read_only_value_on_one_line() -> Result<(), S
                 center(node)
             );
         }
+        // Mastery EXP is a format-safe numeric field, so the row keeps a real writer.
+        let input = nearest(&|node| node.kind == nsh_core::ViewKind::Input)
+            .ok_or_else(|| format!("no mastery writer at {width}x{height}"))?;
         assert!(
-            !headless.screen().matches("role:button[Max All (S+)]")?,
-            "the read-only mastery view must not expose the old batch writer at {width}x{height}"
+            (center(input) - label_center).abs() <= 8.0,
+            "the mastery writer must stay on the name's line at {width}x{height}"
         );
         assert!(
-            nearest(&|node| node.kind == nsh_core::ViewKind::Input).is_none_or(|node| (center(
-                node
-            )
-                - label_center)
-                .abs()
-                > 8.0),
-            "the read-only mastery row must not expose an input writer at {width}x{height}"
+            headless.screen().matches("role:button[Max All to 2560…]")?,
+            "the mastery batch action must stay reachable at {width}x{height}"
         );
     }
     Ok(())
@@ -910,7 +905,7 @@ fn convoy_reason_copy_stays_localized_without_raw_keys_in_zh_and_ja() -> Result<
             "仓库",
             "槽位详情",
             "数量 5 ≠ 1 · 只读保留",
-            "此道具的堆叠规则尚未验证",
+            "此道具缺乏堆叠规则元数据；未推断任何分区。",
             [
                 "Qty 5 ≠ 1",
                 "This item's stackability rule is not verified",
@@ -922,7 +917,7 @@ fn convoy_reason_copy_stays_localized_without_raw_keys_in_zh_and_ja() -> Result<
             "倉庫",
             "スロット詳細",
             "数量 5 ≠ 1 · 読み取り専用",
-            "このアイテムのスタック規則は未検証です",
+            "このアイテムのスタック規則メタデータがありません。区画は推測していません。",
             [
                 "Qty 5 ≠ 1",
                 "This item's stackability rule is not verified",
@@ -1047,16 +1042,16 @@ fn unit_section_navigation_keeps_each_area_reachable_without_page_scrolling() ->
     let mut headless = start_headless_at(1280.0, 840.0);
     headless.wait_for("Character Roster")?;
 
-    for (tab, heading, evidence) in [
+    for (tab, heading, anchor) in [
         (
             "Overview & Growth",
             "9 Gained Combat Attributes",
-            Some("Read-back evidence is required for 9 Gained Combat Attributes"),
+            Some("Set All 9 to 50…"),
         ),
         (
             "Masteries",
             "Skill & Weapon Proficiencies",
-            Some("Read-back evidence is required for Skill & Weapon Proficiencies"),
+            Some("Max All to 2560…"),
         ),
         ("Combat Arts", "Combat arts & skills", None),
         ("Passive Skills", "Combat arts & skills", None),
@@ -1065,8 +1060,8 @@ fn unit_section_navigation_keeps_each_area_reachable_without_page_scrolling() ->
     ] {
         headless.press(&format!("role:tab[{tab}]"))?;
         headless.wait_for(heading)?;
-        if let Some(evidence) = evidence {
-            headless.wait_for(&format!("text:/{evidence}/"))?;
+        if let Some(anchor) = anchor {
+            headless.wait_for(&format!("text:/{anchor}/"))?;
         }
         let overflow = lowest_visible_text_bottom(&headless) - 840.0;
         assert!(
@@ -1077,32 +1072,27 @@ fn unit_section_navigation_keeps_each_area_reachable_without_page_scrolling() ->
     Ok(())
 }
 
-/// The Overview current-HP evidence row follows the active language.
+/// The Overview current-HP field is editable and follows the active language.
 #[test]
-fn unit_overview_localizes_current_hp_evidence() -> Result<(), String> {
-    for (locale, hp_label, evidence, english_fallback) in [
-        (
-            "zh-CN",
-            "生命值",
-            "生命值 需要读回证据",
-            "Read-back evidence is required for HP",
-        ),
-        (
-            "ja-JP",
-            "HP",
-            "HP には読み戻し証拠が必要です",
-            "Read-back evidence is required for HP",
-        ),
+fn unit_overview_localizes_current_hp_field() -> Result<(), String> {
+    for (locale, hp_label, english_fallback) in [
+        ("zh-CN", "当前生命", "Current HP"),
+        ("ja-JP", "現在 HP", "Current HP"),
     ] {
         let _app = IsolatedApp::new(locale, "dark", WorkspaceMode::AutoLoad);
         let mut headless = start_headless();
         headless.wait_for(&format!("text:/{hp_label}/"))?;
-        headless.wait_for(&format!("text:/{evidence}/"))?;
+        headless.wait_for(&format!("label:{hp_label}"))?;
+        headless.wait_for("text:/\\/255/")?;
         assert!(
             !headless
                 .screen()
                 .matches(&format!("text:/{english_fallback}/"))?,
-            "{locale} must not render the English HP evidence fallback"
+            "{locale} must not render the English HP label fallback"
+        );
+        assert!(
+            !headless.screen().matches("text:/evidence/")?,
+            "{locale} must not describe HP as gated"
         );
     }
     Ok(())

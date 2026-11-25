@@ -50,8 +50,11 @@ flowchart LR
   no verified stack/home table, material set, or skill semantic-kind table when the archive does
   not carry one. In the current archives every item reports
   `CatalogStackability::Unknown(RuleMetadataUnavailable)` and `CatalogWriteAccess::Unknown`;
-  item kind remains display metadata, not stackability evidence. A missing IID resolves to
-  `Unknown(UnknownItem)`, never `Stack` or `Regular`.
+  item kind remains display metadata, not stackability evidence for this snapshot. A missing
+  IID resolves to
+  `Unknown(UnknownItem)`, never `Stack` or `Regular`. Consumers that need write rules for a
+  concrete save call `fefw-catalog-bridge::project_save_topology`, which derives save-observed
+  layout rules from this snapshot without changing it.
 - `CatalogResolver` builds the capability snapshot before committing a new language load, so a
   failed load keeps the previous catalog and snapshot. It exposes
   `catalog_capabilities()`, `item_capability(iid)`, and `item_stackability(iid)`.
@@ -59,7 +62,7 @@ flowchart LR
   topology, not item rules.
 - `AssetsCatalogFingerprint` is an opaque FNV-1a 64 drift fingerprint over canonical bytes; zero means
   unavailable. Schema version 1 covers sorted item hashes, parsed item kinds, sorted skill
-  hashes, the no-complete-stack-rule marker, and unknown rule evidence. It excludes language
+  hashes and the all-unknown stack-rule marker. It excludes language
   codes, localized names, and display order, so switching language leaves the fingerprint
   unchanged when language-free identities are unchanged. It is not proof that a rule is correct.
 - `AssetLocator` uses an explicit `FEFW_DATA_DIR` when set and returns a path-specific I/O
@@ -74,7 +77,7 @@ flowchart LR
 | Path | Contents |
 | :--- | :--- |
 | `crates/fefw-assets/src/catalog/resolver.rs` | On-demand archive loading and validation, borrowed catalog lookups, and the `find_data_dir` convenience method |
-| `crates/fefw-assets/src/catalog/common.rs` | language-free domain enums (`Discipline`, `MasteryGrade`, `SkillListSlot`, `ItemKind`, `FlagCategory`), `CatalogRuleEvidence`, and EXP thresholds |
+| `crates/fefw-assets/src/catalog/common.rs` | language-free domain enums (`Discipline`, `MasteryGrade`, `SkillListSlot`, `ItemKind`, `FlagCategory`) and EXP thresholds |
 | `crates/fefw-assets/src/catalog/capabilities.rs` | `CatalogCapabilitySnapshot`, `CatalogItemCapability`, `CatalogStackability`, `CatalogWriteAccess`, `CatalogCapabilityReason`, `CatalogCapabilityError`, `AssetsCatalogFingerprint` |
 | `crates/fefw-assets/src/catalog/model.rs` | `rkyv`-archived display metadata models, `LanguageCatalogArchive`, and `CommonCatalogArchive` |
 | `crates/fefw-assets/src/locator.rs` | `AssetLocator` data directory resolution with explicit override and ordered discovery |
@@ -130,8 +133,3 @@ for a fresh local checkout. The flag allows building the extractor, which depend
 GitHub platforms verify the cached or downloaded archive before extraction, without bootstrapping
 the extractor. Releases reuse verified data on the same runner and attach the original catalog
 archive with a generated SHA-256 sidecar.
-
-CNB uses an identical bootstrap copy attached to the same repository's pinned commit in
-`cnb_catalog`. Its temporary build token downloads that attachment with code-read access;
-the same SHA-256 and extractor manifest checks apply. This adds no Git tag or persistent
-GitHub credential and does not alter the extractor's GitHub release commands.

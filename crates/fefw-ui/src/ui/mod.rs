@@ -62,8 +62,8 @@ pub use number_input::{
     cancel_focused_numeric_draft, end_numeric_cancel_generation, ui_number_input,
 };
 pub use readonly_state::{
-    EvidenceReason, ReadOnlyReason, ReadOnlyState, ReadOnlyStateLabels, ReadOnlyStateLocalizer,
-    StateTone, UnknownReason, readonly_state_detail, readonly_state_title, ui_readonly_state,
+    ReadOnlyReason, ReadOnlyState, ReadOnlyStateLabels, ReadOnlyStateLocalizer, StateTone,
+    UnknownReason, readonly_state_detail, readonly_state_title, ui_readonly_state,
     ui_readonly_state_signal, ui_readonly_state_signal_with_localizer,
     ui_readonly_state_with_localizer,
 };

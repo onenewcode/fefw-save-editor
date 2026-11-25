@@ -1,7 +1,6 @@
 # Rust / Cargo
 /target/
 /.cache/
-/main-sync-state/
 **/*.rs.bk
 Cargo.lock.backup
 *.pdb
@@ -57,13 +56,6 @@ _snapshots/
 test_saves/
 logs/
 *.log
-
-
-# Python & Virtual Environments
-.venv/
-__pycache__/
-*.pyc
-tools/target/
 
 # Added by cargo
 

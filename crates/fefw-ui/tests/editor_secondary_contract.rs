@@ -3,9 +3,9 @@ mod support;
 use std::fs;
 
 use fefw_assets::CatalogResolver;
-use fefw_core::app::workspace::NumericField;
-use fefw_core::app::workspace::identity::FileId;
 use fefw_core::domain::SaveFile;
+use fefw_ui::application::workspace::NumericField;
+use fefw_ui::application::workspace::identity::FileId;
 use fefw_ui::state::AppState;
 use fefw_ui::views::economy::projection::{
     CampaignRules, EconomyProjection, EconomyValues, RuleValue, Section,
@@ -159,7 +159,7 @@ fn support_fact(
 
 #[test]
 fn points_and_conversation_rank_are_independent_and_extra_is_retained() {
-    let capabilities = ConversationWriteCapabilities::UNAVAILABLE;
+    let capabilities = ConversationWriteCapabilities::READ_ONLY;
     let conversations = [
         project_conversation(
             SupportRank::C,
@@ -211,7 +211,12 @@ fn unverified_reverse_and_ambiguous_occurrence_disable_writes() {
         &[support_fact(0, 0, 0, 21, 1)],
         ConversationWriteCapabilities::set_true_only(0),
     );
-    assert_eq!(unverified_reverse.set_false, WriteEligibility::Unverified);
+    // A set-true-only capability leaves the reverse direction without a verified writer, so the
+    // UI reports the missing capability rather than an unverified reverse direction.
+    assert_eq!(
+        unverified_reverse.set_false,
+        WriteEligibility::CapabilityUnavailable
+    );
 
     let ambiguous = project_conversation(
         SupportRank::C,
@@ -227,16 +232,18 @@ fn unverified_reverse_and_ambiguous_occurrence_disable_writes() {
 
 #[test]
 fn missing_or_stale_support_capability_disables_set_true() {
+    // With no editable document open, the application reports read-only scope.
+    let read_only_state = AppState::new();
     assert_eq!(
-        application_support_conversation_capabilities(),
-        ConversationWriteCapabilities::UNAVAILABLE
+        application_support_conversation_capabilities(&read_only_state),
+        ConversationWriteCapabilities::READ_ONLY
     );
     let unavailable = project_conversation(
         SupportRank::C,
         Some("C"),
         Some(31),
         &[support_fact(0, 0, 0, 31, 0)],
-        ConversationWriteCapabilities::UNAVAILABLE,
+        ConversationWriteCapabilities::READ_ONLY,
     );
     assert_eq!(
         unavailable.set_true,
@@ -251,7 +258,7 @@ fn missing_or_stale_support_capability_disables_set_true() {
         ConversationWriteCapabilities {
             observed_revision: 9,
             set_true: ConversationCapability::Verified { revision: 8 },
-            set_false: ConversationCapability::EvidenceRequired,
+            set_false: ConversationCapability::Unavailable,
         },
     );
     assert_eq!(stale.set_true, WriteEligibility::StaleCapability);
@@ -321,14 +328,14 @@ fn support_points_write_preserves_extra_and_does_not_add_conversation_flags() {
 }
 
 #[test]
-fn flag_boolean_semantics_require_evidence_and_keep_delete_separate() {
+fn narrow_flag_boolean_semantics_keep_delete_separate() {
     let key = FlagOccurrenceKey {
         hash: 0xABCD_0101,
         map_index: 0,
         entry_index: 0,
         occurrence: 0,
     };
-    let unknown = project_flag(key, false, 1, FlagWriteCapabilities::UNAVAILABLE);
+    let unknown = project_flag(key, false, 1, FlagWriteCapabilities::READ_ONLY);
     assert_eq!(unknown.semantics, FlagSemantics::Unknown { raw: 1 });
     assert_eq!(unknown.gates, FlagWriteGates::NONE);
 
@@ -338,7 +345,7 @@ fn flag_boolean_semantics_require_evidence_and_keep_delete_separate() {
         1,
         FlagWriteCapabilities {
             observed_revision: 3,
-            set_true: FlagDirectionCapability::EvidenceRequired,
+            set_true: FlagDirectionCapability::Unavailable,
             set_false: FlagDirectionCapability::Verified { revision: 3 },
             delete: FlagDirectionCapability::Unavailable,
         },
@@ -354,7 +361,7 @@ fn flag_boolean_semantics_require_evidence_and_keep_delete_separate() {
         FlagWriteCapabilities {
             observed_revision: 3,
             set_true: FlagDirectionCapability::Verified { revision: 3 },
-            set_false: FlagDirectionCapability::EvidenceRequired,
+            set_false: FlagDirectionCapability::Unavailable,
             delete: FlagDirectionCapability::Unavailable,
         },
     );
@@ -366,9 +373,11 @@ fn flag_boolean_semantics_require_evidence_and_keep_delete_separate() {
 
 #[test]
 fn support_flag_membership_does_not_create_boolean_or_set_off_capability() {
+    // With no editable document open, the application reports read-only scope.
+    let read_only_state = AppState::new();
     assert_eq!(
-        application_flag_write_capabilities(),
-        FlagWriteCapabilities::UNAVAILABLE
+        application_flag_write_capabilities(&read_only_state),
+        FlagWriteCapabilities::READ_ONLY
     );
     let key = FlagOccurrenceKey {
         hash: 0x8244_B3EA,
@@ -376,7 +385,7 @@ fn support_flag_membership_does_not_create_boolean_or_set_off_capability() {
         entry_index: 0,
         occurrence: 0,
     };
-    let unavailable = project_flag(key, false, 1, FlagWriteCapabilities::UNAVAILABLE);
+    let unavailable = project_flag(key, false, 1, FlagWriteCapabilities::READ_ONLY);
     assert_eq!(unavailable.semantics, FlagSemantics::Unknown { raw: 1 });
     assert!(!unavailable.gates.set_false);
     assert!(!unavailable.gates.delete);
@@ -402,7 +411,7 @@ fn numeric_flags_keep_exact_values_and_have_no_toggle_or_delete() {
             },
             is_wide,
             value,
-            FlagWriteCapabilities::UNAVAILABLE,
+            FlagWriteCapabilities::READ_ONLY,
         );
         assert_eq!(flag.semantics, FlagSemantics::Numeric);
         assert_eq!(flag.value, value);
@@ -421,7 +430,7 @@ fn duplicate_flag_hash_order_uses_map_entry_and_occurrence_as_tie_breaks() {
         },
         false,
         0,
-        FlagWriteCapabilities::UNAVAILABLE,
+        FlagWriteCapabilities::READ_ONLY,
     );
     let second = project_flag(
         FlagOccurrenceKey {
@@ -432,7 +441,7 @@ fn duplicate_flag_hash_order_uses_map_entry_and_occurrence_as_tie_breaks() {
         },
         false,
         0,
-        FlagWriteCapabilities::UNAVAILABLE,
+        FlagWriteCapabilities::READ_ONLY,
     );
     let third = project_flag(
         FlagOccurrenceKey {
@@ -443,7 +452,7 @@ fn duplicate_flag_hash_order_uses_map_entry_and_occurrence_as_tie_breaks() {
         },
         false,
         1,
-        FlagWriteCapabilities::UNAVAILABLE,
+        FlagWriteCapabilities::READ_ONLY,
     );
     let mut flags = [third, second, first];
     flags.sort_by(|left, right| compare_flags(left, right, FlagSort::Hash));
@@ -486,7 +495,7 @@ fn unknown_flag_identity_remains_searchable_and_targets_are_stable() {
         },
         false,
         1,
-        FlagWriteCapabilities::UNAVAILABLE,
+        FlagWriteCapabilities::READ_ONLY,
     );
     let right = project_flag(
         FlagOccurrenceKey {
@@ -497,7 +506,7 @@ fn unknown_flag_identity_remains_searchable_and_targets_are_stable() {
         },
         false,
         1,
-        FlagWriteCapabilities::UNAVAILABLE,
+        FlagWriteCapabilities::READ_ONLY,
     );
     assert_ne!(left.key, right.key);
 }
@@ -509,7 +518,7 @@ fn support_rank_unknown_metadata_is_not_treated_as_supported() {
         Some("?"),
         Some(1),
         &[support_fact(0, 0, 0, 1, 0)],
-        ConversationWriteCapabilities::UNAVAILABLE,
+        ConversationWriteCapabilities::READ_ONLY,
     );
     assert_eq!(unknown.support, StageSupport::Unknown);
     assert_eq!(unknown.set_true, WriteEligibility::Unsupported);

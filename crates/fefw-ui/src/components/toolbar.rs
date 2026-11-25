@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use fefw_core::app::workspace::FileId;
+use crate::application::workspace::FileId;
 use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 
@@ -178,25 +178,7 @@ pub fn render_toolbar(
                                     .child(
                                         text(move || {
                                             let _ = file_revision.get();
-                                            state.with(|s| {
-                                                let total = s.available_slots.len();
-                                                let position = s
-                                                    .available_slots
-                                                    .iter()
-                                                    .position(|slot| {
-                                                        slot.file_id
-                                                            == s.current_file_id.map(|id| id.0)
-                                                    })
-                                                    .map_or(0, |index| index + 1);
-                                                if total > 0 && position > 0 {
-                                                    format!(
-                                                        "{} ({position}/{total})",
-                                                        s.active_slot_name()
-                                                    )
-                                                } else {
-                                                    s.active_slot_name()
-                                                }
-                                            })
+                                            state.with(|s| s.active_slot_name())
                                         })
                                         .text_sm()
                                         .font_weight(FontWeight::MEDIUM)
@@ -339,24 +321,45 @@ pub fn render_toolbar(
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .child(
-                            text(move || {
+                        // Separate nodes, not one joined sentence: each fact stays an exact,
+                        // independently readable status phrase for assistive tech and tests.
+                        .child(when(
+                            move || {
                                 let _ = lang_signal.get();
-                                if is_dirty.get() {
-                                    t("app.unsaved_changes")
-                                } else {
-                                    t("toolbar.clean")
-                                }
-                            })
-                            .text_xs()
-                            .text_color(move || {
-                                if is_dirty.get() {
-                                    colors::STATUS_WARNING
-                                } else {
-                                    colors::TEXT_MUTED
-                                }
-                            }),
-                        )
+                                is_dirty.get()
+                            },
+                            move || {
+                                text(t("app.unsaved_changes"))
+                                    .text_xs()
+                                    .text_color(colors::STATUS_WARNING)
+                            },
+                        ))
+                        .child(when(
+                            move || {
+                                let _ = lang_signal.get();
+                                toolbar_snapshot.get().draft_count > 0
+                            },
+                            move || {
+                                text(move || {
+                                    let _ = lang_signal.get();
+                                    let count = toolbar_snapshot.get().draft_count;
+                                    t("toolbar.drafts").replace("{count}", &count.to_string())
+                                })
+                                .text_xs()
+                                .text_color(colors::STATUS_WARNING)
+                            },
+                        ))
+                        .child(when(
+                            move || {
+                                let _ = lang_signal.get();
+                                !is_dirty.get() && toolbar_snapshot.get().draft_count == 0
+                            },
+                            move || {
+                                text(t("toolbar.clean"))
+                                    .text_xs()
+                                    .text_color(colors::TEXT_MUTED)
+                            },
+                        ))
                         .child(workspace_destination(
                             move || {
                                 let _ = lang_signal.get();
@@ -375,7 +378,25 @@ pub fn render_toolbar(
                             view()
                                 .tooltip(workspace_tooltip(move || {
                                     let _ = lang_signal.get();
-                                    format!("{} · {}", t("toolbar.save_scope"), key_label("mod+s"))
+                                    let snap = toolbar_snapshot.get();
+                                    if snap.draft_count > 0 {
+                                        let files = snap
+                                            .slots
+                                            .iter()
+                                            .filter(|slot| slot.has_drafts)
+                                            .map(|slot| slot.path.as_str())
+                                            .collect::<Vec<_>>()
+                                            .join(", ");
+                                        t("toolbar.save_blocked_drafts")
+                                            .replace("{count}", &snap.draft_count.to_string())
+                                            .replace("{files}", &files)
+                                    } else {
+                                        format!(
+                                            "{} · {}",
+                                            t("toolbar.save_scope"),
+                                            key_label("mod+s")
+                                        )
+                                    }
                                 }))
                                 .child(
                                     ui_button(

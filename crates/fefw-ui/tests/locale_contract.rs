@@ -90,6 +90,14 @@ fn rust_sources() -> Vec<PathBuf> {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
         &mut sources,
     );
+    // The application layer produces stable pending-field ids (`convoy.slots`,
+    // `economy.settings`, ...) that are not locale keys; only presentation code
+    // carries user-facing copy.
+    sources.retain(|path| {
+        !path
+            .components()
+            .any(|part| part.as_os_str() == "application")
+    });
     sources.sort();
     sources
 }
@@ -367,7 +375,6 @@ fn convoy_reason_keys_are_registered_and_localized_in_every_language() {
         "convoy.capability.uninitialized",
         "convoy.capability.anomalous",
         "convoy.capability.layout_unknown",
-        "convoy.capability.evidence_required",
         "convoy.capability.missing_block",
         "convoy.capability.missing_record",
         "convoy.capability.protected_file",
@@ -380,8 +387,6 @@ fn convoy_reason_keys_are_registered_and_localized_in_every_language() {
         "convoy.stackability.unknown.missing_catalog_rule",
         "convoy.stackability.unknown.unknown_profile",
         "convoy.stackability.unknown.incomplete_profile",
-        "convoy.stackability.unknown.unverified_profile",
-        "convoy.stackability.unknown.unverified_rule",
         "convoy.stackability.unknown.unknown_codec_version",
         "convoy.stackability.unknown.unknown_save_version",
         "convoy.stackability.unknown.unknown_catalog_fingerprint",
@@ -426,6 +431,16 @@ fn retired_application_actions_do_not_return_to_the_ui() {
         "action.save_as",
         "units.clone_unit",
         "units.units_cloned",
+        "convoy.quantity_updated",
+        "convoy.all_quantities_max",
+        "convoy.batch_actions",
+        "convoy.auto_repair",
+        "convoy.max_all_qty",
+        "convoy.repair_btn",
+        "convoy.clear_btn",
+        "convoy.repair",
+        "action.repair",
+        "action.max_all",
     ];
 
     for (code, entries) in load_locales() {

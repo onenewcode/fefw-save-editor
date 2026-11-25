@@ -1,4 +1,4 @@
-//! Shared read-only and evidence-gated state presentation.
+//! Shared read-only and format-safety state presentation.
 //!
 //! The state is deliberately independent from a save aggregate.  Readers can keep displaying
 //! the value they have while the owning application decides whether a write capability exists.
@@ -37,32 +37,15 @@ pub enum UnknownReason {
     MissingCatalog { language: Option<String> },
 }
 
-/// A typed reason for a field whose write eligibility needs more evidence.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EvidenceReason {
-    /// The format profile has not been verified for this build.
-    FormatProfile { subject: String },
-    /// The storage scope has not been verified.
-    Scope { subject: String },
-    /// The field encoding has not passed a read-back check.
-    Field { subject: String },
-    /// Catalog metadata needs a source or version fingerprint.
-    Catalog { subject: String },
-    /// A previous candidate needs an independent read-back result.
-    ReadBack { subject: String },
-}
-
 /// A capability state shared by fields, targets, catalog candidates and actions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadOnlyState {
-    /// The owner has verified the capability and may offer an action.
+    /// The owner verified format safety and admits an edit action.
     Editable,
     /// A value remains visible, but the requested write is blocked.
     ReadOnly { reason: ReadOnlyReason },
     /// The value is retained for inspection without assigning semantics to it.
     Unknown { reason: UnknownReason },
-    /// The value is known enough to display, but evidence is required before writing.
-    EvidenceRequired { reason: EvidenceReason },
 }
 
 /// Visual emphasis for a capability state.  The label and reason always accompany the color.
@@ -91,7 +74,6 @@ impl ReadOnlyState {
             Self::Editable => StateTone::Neutral,
             Self::ReadOnly { .. } => StateTone::Warning,
             Self::Unknown { .. } => StateTone::Info,
-            Self::EvidenceRequired { .. } => StateTone::Warning,
         }
     }
 
@@ -101,7 +83,6 @@ impl ReadOnlyState {
             Self::Editable => "Editable",
             Self::ReadOnly { .. } => "Read-only",
             Self::Unknown { .. } => "Unknown",
-            Self::EvidenceRequired { .. } => "Evidence required",
         }
     }
 
@@ -142,23 +123,6 @@ impl ReadOnlyState {
                     |value| format!("The {value} catalog is unavailable"),
                 ),
             },
-            Self::EvidenceRequired { reason } => match reason {
-                EvidenceReason::FormatProfile { subject } => {
-                    format!("Evidence is required for {subject}'s format profile")
-                }
-                EvidenceReason::Scope { subject } => {
-                    format!("Evidence is required for the {subject} scope")
-                }
-                EvidenceReason::Field { subject } => {
-                    format!("Read-back evidence is required for {subject}")
-                }
-                EvidenceReason::Catalog { subject } => {
-                    format!("Catalog evidence is required for {subject}")
-                }
-                EvidenceReason::ReadBack { subject } => {
-                    format!("A read-back check is required for {subject}")
-                }
-            },
         }
     }
 }
@@ -187,7 +151,6 @@ fn readonly_title_key(state: &ReadOnlyState) -> &'static str {
         ReadOnlyState::Editable => "editor.readonly.editable",
         ReadOnlyState::ReadOnly { .. } => "editor.readonly.read_only",
         ReadOnlyState::Unknown { .. } => "editor.readonly.unknown",
-        ReadOnlyState::EvidenceRequired { .. } => "editor.readonly.evidence_required",
     }
 }
 
@@ -223,13 +186,6 @@ fn readonly_detail_key(state: &ReadOnlyState) -> &'static str {
                 }
             }
         },
-        ReadOnlyState::EvidenceRequired { reason } => match reason {
-            EvidenceReason::FormatProfile { .. } => "editor.readonly.evidence.format_profile",
-            EvidenceReason::Scope { .. } => "editor.readonly.evidence.scope",
-            EvidenceReason::Field { .. } => "editor.readonly.evidence.field",
-            EvidenceReason::Catalog { .. } => "editor.readonly.evidence.catalog",
-            EvidenceReason::ReadBack { .. } => "editor.readonly.evidence.read_back",
-        },
     }
 }
 
@@ -261,16 +217,6 @@ pub(crate) fn readonly_placeholders(state: &ReadOnlyState) -> Vec<(&'static str,
                 .map(|value| vec![("language", value.clone())])
                 .unwrap_or_default(),
         },
-        ReadOnlyState::EvidenceRequired { reason } => {
-            let subject = match reason {
-                EvidenceReason::FormatProfile { subject }
-                | EvidenceReason::Scope { subject }
-                | EvidenceReason::Field { subject }
-                | EvidenceReason::Catalog { subject }
-                | EvidenceReason::ReadBack { subject } => subject,
-            };
-            vec![("subject", subject.clone())]
-        }
     }
 }
 
@@ -310,7 +256,6 @@ pub struct ReadOnlyStateLabels {
     pub editable: String,
     pub read_only: String,
     pub unknown: String,
-    pub evidence_required: String,
 }
 
 impl Default for ReadOnlyStateLabels {
@@ -319,7 +264,6 @@ impl Default for ReadOnlyStateLabels {
             editable: "Editable".to_owned(),
             read_only: "Read-only".to_owned(),
             unknown: "Unknown".to_owned(),
-            evidence_required: "Evidence required".to_owned(),
         }
     }
 }
@@ -329,7 +273,6 @@ fn state_label(state: &ReadOnlyState, labels: &ReadOnlyStateLabels) -> String {
         ReadOnlyState::Editable => labels.editable.clone(),
         ReadOnlyState::ReadOnly { .. } => labels.read_only.clone(),
         ReadOnlyState::Unknown { .. } => labels.unknown.clone(),
-        ReadOnlyState::EvidenceRequired { .. } => labels.evidence_required.clone(),
     }
 }
 

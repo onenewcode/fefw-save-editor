@@ -50,14 +50,16 @@ hard-coded English role words.
 
 ## Read-only and unknown states
 
-`ReadOnlyState` is a shared capability presentation:
+`ReadOnlyState` is a shared format-safety presentation with three variants:
 
-- `Editable`;
+- `Editable` — the owner established format safety and admits the edit action;
 - `ReadOnly { reason }` with protected, unsupported-format, capability, busy and external-change
   reasons;
 - `Unknown { reason }` with unrecognized-format, missing-metadata, unknown-value and missing-catalog
-  reasons;
-- `EvidenceRequired { reason }` for format-profile, scope, field, catalog and read-back evidence.
+  reasons.
+
+There is no evidence-required variant: a state is either editable or it names a concrete
+format-safety reason.
 
 `ReadOnlyState::is_editable`, `is_blocked`, `tone`, `title` and `detail` expose typed behavior.
 `ui_readonly_state` renders a compact summary row; editable state renders no row.
@@ -65,11 +67,10 @@ hard-coded English role words.
 and use the typed English detail as the default fallback. `ui_readonly_state_with_localizer` and
 `ui_readonly_state_signal_with_localizer` accept a caller-owned `ReadOnlyStateLocalizer`: the
 calling composition root maps registered reason keys to translated templates. The component fills
-the typed placeholders (`{subject}`, `{format}`, `{action}`, `{request_id}`, `{language}` and
-evidence subjects) from `ReadOnlyState`, so translations never render raw placeholder names. Titles
-use the localized `editor.readonly.{editable,read_only,unknown,evidence_required}` keys; a missing
-translation falls back to the typed text. Semantic colors use `StateTone` and `AdaptiveColor`
-tokens.
+the typed placeholders (`{subject}`, `{format}`, `{action}`, `{request_id}` and `{language}`) from
+`ReadOnlyState`, so translations never render raw placeholder names. Titles use the localized
+`editor.readonly.{editable,read_only,unknown}` keys; a missing translation falls back to the typed
+text. Semantic colors use `StateTone` and `AdaptiveColor` tokens.
 
 ## Action errors
 
@@ -104,8 +105,8 @@ detail.
 - the caller owns raw text and error lifetime; the control does not clear or rewrite the draft.
 
 `text_input_with_error` uses the native invalid accessibility state and a validation border;
-the translated error message is supplied by the caller (WP03 handoff: `editor.action_error.*`
-or feature-specific keys).
+the translated error message is supplied by the caller (`editor.action_error.*` or a
+feature-specific key).
 
 ## Theme tokens
 
@@ -139,35 +140,35 @@ The tests are model/contract tests. Native visual appearance, platform keyboard 
 readers, long translations, layout at every width and real save/game semantics remain separately
 unverified.
 
-## Locale registration and WP03 handoff
+## Locale registration and adapter handoff
 
-WP00 registers `editor.*` locale keys in `en-US`, `zh-CN`, and `ja-JP`. The key surface lives in
+The `editor.*` locale keys ship in `en-US`, `zh-CN`, and `ja-JP`. The key surface lives in
 `crates/fefw-ui/src/i18n/editor_keys.rs` and maps the existing `CatalogPickerLabels`,
 `ReadOnlyStateLabels`, and `ActionErrorLabels` fields to stable keys:
 
 - picker title/search/loading/empty/failed/unknown/choose/cancel;
 - empty-directory vs no-matches;
 - the disabled candidate label, unknown candidate reasons and query failures;
-- editable/read-only/unknown/evidence labels with typed reasons;
+- editable/read-only/unknown labels with typed reasons;
 - action-error class, recovery, stale, and validation reasons, including
   `drafts_unsettled`/`drafts_unsettled_one`.
 
 The key surface is exposed from `fefw_ui::i18n` via the label-key structs and reason accessors
-(`catalog_picker_label_keys`, `readonly_state_label_keys`, `action_error_label_keys`), so WP03 can
-accept translated values through its adapters without importing locale files directly.
+(`catalog_picker_label_keys`, `readonly_state_label_keys`, `action_error_label_keys`), so callers
+can accept translated values through their adapters without importing locale files directly.
 
-WP03 components accept caller-owned adapters instead of a UI-localization dependency:
+The shared components accept caller-owned adapters instead of a UI-localization dependency:
 `CatalogPickerProps::localizer`, `ui_readonly_state_with_localizer`, and
-`ui_action_error_with_localizer` (plus their signal variants). These are injection points only:
-WP00/WP04 own the composition root and real call-site wiring, including forwarding registered keys
-to `UiI18n::t`. When no adapter or translation is available, the typed English fallback remains.
-Existing constructors and label structs stay compatible.
+`ui_action_error_with_localizer` (plus their signal variants). These are injection points only: the
+composition root owns real call-site wiring, including forwarding registered keys to `UiI18n::t`.
+When no adapter or translation is available, the typed English fallback remains. Existing
+constructors and label structs stay compatible.
 
 The picker's empty-directory/no-matches distinction is rendered through
 `editor.picker.empty_directory` and `editor.picker.empty_no_matches`; the caller may override either
 string via `empty_directory_label` / `empty_no_matches_label`. Precedence is explicit override,
 then the localized key, then the corresponding `CatalogPickerLabels.empty_directory` /
 `empty_no_matches` value; the generic `empty` label is only the non-typed fallback. Contract tests
-prove the two paths and this precedence. WP00/WP04 must pass the translation adapter and any label
-overrides at the real composition root and call sites. WP03 does not import locale files, register
-keys, or change root modules; locale and i18n registration remain WP00-owned.
+prove the two paths and this precedence. The composition root must pass the translation adapter and
+any label overrides at the real call sites. These components do not import locale files, register
+keys, or change root modules; locale and i18n registration stay with the app root.

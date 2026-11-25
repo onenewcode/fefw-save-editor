@@ -59,8 +59,8 @@ fn synthesize_unit_record(at: usize, pid: u32, class_jid: u32, skill_list_count:
     write_u32_le(&mut record[10..14], pid);
     write_u32_le(&mut record[14..18], class_jid);
     record[59] = 1;
-    write_u16_le(&mut record[64..66], 20);
-    write_u16_le(&mut record[66..68], 20);
+    record[64] = 20;
+    record[66] = 20;
     write_u32_le(
         &mut record[72..76],
         crate::infra::pointer::encode_ptr(at + UNIT_SECTION_PREFIX_REL, 0),
@@ -651,7 +651,9 @@ impl SaveFile {
     }
 
     /// Replace one parsed flag map through aligned splice and structural read-back.
-    pub(crate) fn rewrite_flag_map(&mut self, map: &super::flag_registry::FlagMap) -> Result<()> {
+    ///
+    /// Used by the application layer to restore a discarded flag-map change.
+    pub fn rewrite_flag_map(&mut self, map: &super::flag_registry::FlagMap) -> Result<()> {
         self.splice_flag_map(map)
     }
 
@@ -712,7 +714,7 @@ impl SaveFile {
     ///
     /// If `replace_idx` is `Some(i)`, overwrites the unit at that index.
     /// Otherwise, appends the new unit to the end of the pool and increments the count.
-    pub(crate) fn copy_unit_from(
+    pub fn copy_unit_from(
         &mut self,
         src_file: &SaveFile,
         src_unit: &UnitAggregate,
@@ -748,7 +750,9 @@ impl SaveFile {
     }
 
     /// Insert a source record at a logical position without replacing surviving records.
-    pub(crate) fn insert_unit_from(
+    ///
+    /// Used by the application layer to restore a discarded unit deletion.
+    pub fn insert_unit_from(
         &mut self,
         source: &SaveFile,
         source_index: usize,
@@ -1096,8 +1100,8 @@ mod tests {
         write_u32_le(&mut payload[unit_start + 10..unit_start + 14], 0x1111_2222);
         write_u32_le(&mut payload[unit_start + 14..unit_start + 18], 0x3333_4444);
         payload[unit_start + 59] = 1;
-        write_u16_le(&mut payload[unit_start + 64..unit_start + 66], 20);
-        write_u16_le(&mut payload[unit_start + 66..unit_start + 68], 20);
+        payload[unit_start + 64] = 20;
+        payload[unit_start + 66] = 20;
 
         let section = unit_start + 80;
         write_u32_le(
@@ -1439,7 +1443,7 @@ mod tests {
         assert_eq!(new_unit.exp, 0);
         assert_eq!(new_unit.stats, crate::domain::unit::UnitStats::default());
         assert_eq!(new_unit.hp, 20);
-        assert_eq!(new_unit.max_hp, 20);
+        assert_eq!(new_unit.hp_stock, 20);
         // Nothing from the template record may leak into the new character. The section count is
         // preserved so the record keeps the file's structural shape, but every list is empty.
         assert!(new_unit.masteries.is_empty());
@@ -1451,7 +1455,7 @@ mod tests {
         assert_eq!(template_after.level, template_before.level);
         assert_eq!(template_after.exp, template_before.exp);
         assert_eq!(template_after.hp, template_before.hp);
-        assert_eq!(template_after.max_hp, template_before.max_hp);
+        assert_eq!(template_after.hp_stock, template_before.hp_stock);
         assert_eq!(template_after.stats, template_before.stats);
         assert_eq!(template_after.masteries, template_before.masteries);
         assert_eq!(template_after.classes, template_before.classes);

@@ -44,7 +44,11 @@ pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn atomic_copy(source: &Path, target: &Path) -> Result<()> {
+/// Copies `source` into `target` through a unique sibling temporary file and rename.
+///
+/// Used by the application storage layer for rollback pre-images; no directory sync
+/// is performed.
+pub fn atomic_copy(source: &Path, target: &Path) -> Result<()> {
     let (tmp_path, mut file) = unique_temp_file(target)?;
     let copy_result = fs::File::open(source).and_then(|mut source_file| {
         io::copy(&mut source_file, &mut file)?;

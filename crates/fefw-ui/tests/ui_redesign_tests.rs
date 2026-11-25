@@ -3,8 +3,10 @@
 use std::fs;
 use tempfile::tempdir;
 
-use fefw_core::app::workspace::changes::DiscardScope;
-use fefw_core::infra::history::version::VersionSourceKind;
+use fefw_ui::application::history::VersionSourceKind;
+use fefw_ui::application::workspace::NumericField;
+use fefw_ui::application::workspace::changes::DiscardScope;
+use fefw_ui::application::workspace::editing::EditIntent;
 use fefw_ui::state::operations::WorkspaceCoordinator;
 use fefw_ui::state::{AppState, WorkspaceOperation};
 
@@ -143,10 +145,7 @@ fn no_change_save_preserves_history_and_unsettled_input_is_never_erased() {
     assert!(state.load_folder(ws_root.clone()));
     let original = fs::read(ws_root.join("Auto")).unwrap();
     let outcome = WorkspaceCoordinator::save_all(&mut state).unwrap();
-    assert!(matches!(
-        outcome,
-        fefw_ui::state::operations::SaveOutcome::NoChange
-    ));
+    assert!(outcome.is_none(), "a clean workspace prepares no save job");
     assert_eq!(
         state
             .history_repo
@@ -160,7 +159,7 @@ fn no_change_save_preserves_history_and_unsettled_input_is_never_erased() {
 
     state.drafts.set_text(
         "Auto/gold",
-        fefw_core::app::workspace::FieldId::new("economy.gold"),
+        fefw_ui::application::workspace::FieldId::new("economy.gold"),
         "-".to_string(),
         true,
     );
@@ -247,8 +246,15 @@ fn test_ui_managed_export_package() {
     let v1_id = versions[0].version_id;
 
     let export_dest = temp.path().join("exports");
-    let pkg_root =
-        WorkspaceCoordinator::export_version(&state, v1_id, export_dest, "Test Package").unwrap();
+    let pkg_root = WorkspaceCoordinator::prepare_export(
+        &state,
+        v1_id,
+        export_dest,
+        "Test Package".to_string(),
+    )
+    .expect("prepare export")
+    .execute()
+    .expect("export the package");
 
     assert!(pkg_root.exists());
     for metadata in ["manifest.json", "coverage.json", "export.json", "files"] {
@@ -306,7 +312,7 @@ fn test_ui_restore_removes_absent_files_and_rejects_dirty_restore() {
     // 2. Reject restore when workspace is dirty
     state.drafts.set_text(
         "draft_test_key",
-        fefw_core::app::workspace::FieldId("economy.gold".to_string()),
+        fefw_ui::application::workspace::FieldId("economy.gold".to_string()),
         "9999".to_string(),
         false,
     );
@@ -353,7 +359,7 @@ fn test_ui_draft_lifecycle_and_unsettled_save_rejection() {
     let draft_key = "economy:gold";
     state.drafts.set_text(
         draft_key,
-        fefw_core::app::workspace::FieldId("gold".to_string()),
+        fefw_ui::application::workspace::FieldId("gold".to_string()),
         "50000".to_string(),
         false,
     );
@@ -398,19 +404,15 @@ fn test_ui_draft_lifecycle_and_unsettled_save_rejection() {
     assert!(state.is_dirty());
 
     let save_res = WorkspaceCoordinator::save_all(&mut state).unwrap();
-    match save_res {
-        fefw_ui::state::operations::SaveOutcome::Saved { display_number, .. } => {
-            assert_eq!(display_number, 2);
-        }
-        _ => panic!("Expected Saved outcome"),
-    }
+    let finished = save_res.expect("a pending change prepares a save job");
+    assert_eq!(finished.display_number, 2);
     assert!(!state.is_dirty());
 }
 
 #[test]
 fn test_ui_recovery_runs_before_baseline_capture() {
-    use fefw_core::app::workspace::WorkspaceId;
     use fefw_core::infra::hash::content_sha256;
+    use fefw_ui::application::workspace::WorkspaceId;
 
     let (_temp, app_dir, ws_root) = setup_test_workspace();
     let state_app_dir = app_dir.clone();
@@ -476,7 +478,7 @@ fn test_toolbar_identity_follows_the_selected_file_id() {
     let mut state = AppState::new_in(app_dir.clone());
     assert!(state.load_folder(ws_root.clone()), "load workspace");
 
-    let documents: Vec<(fefw_core::app::workspace::FileId, String)> = state
+    let documents: Vec<(fefw_ui::application::workspace::FileId, String)> = state
         .session
         .as_ref()
         .expect("session")
@@ -573,6 +575,92 @@ fn an_open_is_refused_while_another_workspace_operation_holds_the_disk() {
 }
 
 #[test]
+fn history_jobs_own_the_workspace_until_their_completion() {
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
+    let mut state = AppState::new_in(app_dir);
+    assert!(state.load_folder(ws_root.clone()));
+
+    // A delete collects unreferenced history objects; nothing else may run while it does.
+    state
+        .begin_operation(WorkspaceOperation::Delete)
+        .expect("the workspace is free");
+    assert!(
+        state.begin_open(ws_root.clone()).is_err(),
+        "an open must be refused while a delete owns the workspace"
+    );
+    assert_eq!(
+        state.busy_operation,
+        Some(WorkspaceOperation::Delete),
+        "the refused open must not take the guard"
+    );
+
+    // A save must also be refused: it stages objects the collection could remove.
+    state.save_all();
+    assert_eq!(
+        state.busy_operation,
+        Some(WorkspaceOperation::Delete),
+        "a refused save must not take the guard"
+    );
+
+    state.end_operation();
+    assert!(
+        state.busy_operation.is_none(),
+        "the guard clears when the operation completes"
+    );
+    state
+        .begin_operation(WorkspaceOperation::Export)
+        .expect("an export may start once the delete completed");
+    assert!(
+        state.begin_operation(WorkspaceOperation::Delete).is_err(),
+        "export and delete never overlap"
+    );
+    state.end_operation();
+}
+
+#[test]
+fn edits_and_discards_are_refused_while_an_operation_holds_the_workspace() {
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
+    let mut state = AppState::new_in(app_dir.clone());
+    assert!(state.load_folder(ws_root.clone()));
+    let revision = state.session.as_ref().expect("session").session_revision;
+    state.busy_operation = Some(WorkspaceOperation::Save);
+
+    let numeric = state
+        .apply_numeric_edits(&[(NumericField::Gold, 1)])
+        .expect_err("a numeric edit must be refused during a save");
+    assert!(
+        numeric.contains("save"),
+        "the refusal must name the running operation: {numeric}"
+    );
+
+    let file_id = state.session.as_ref().expect("session").documents[0]
+        .entry
+        .file_id;
+    let typed =
+        WorkspaceCoordinator::apply_intent(&mut state, EditIntent::SetGold { file_id, gold: 2 });
+    let typed_error = typed.expect_err("a typed edit must be refused during a save");
+    assert!(
+        typed_error.to_string().contains("save"),
+        "the refusal must name the running operation: {typed_error}"
+    );
+
+    state.discard_scope(DiscardScope::Workspace);
+    let (message, is_error) = state.status_message.clone().expect("status");
+    assert!(is_error, "a refused discard is an error status");
+    assert!(
+        message.contains("save"),
+        "the busy status must name the running operation: {message}"
+    );
+
+    assert_eq!(
+        state.session.as_ref().expect("session").session_revision,
+        revision,
+        "refused edits and discards must not move the session"
+    );
+    state.busy_operation = None;
+}
+
+#[test]
 fn a_save_result_from_an_older_generation_is_rejected() {
     let (_temp, app_dir, ws_root) = setup_test_workspace();
     let mut state = AppState::new_in(app_dir.clone());
@@ -589,14 +677,31 @@ fn a_save_result_from_an_older_generation_is_rejected() {
             .expect("Auto document");
         auto_doc.working_bytes = b"AUTO_MODIFIED_FOR_GENERATION".to_vec();
     }
+    // A completion frozen at the current revision applies.
     let job = WorkspaceCoordinator::prepare_save(&mut state)
         .expect("prepare")
         .expect("a job for pending changes");
-    let payload = job.payload_clone();
-    let stale_generation = job.generation();
-    let (_, record) = job.execute().expect("inline save succeeds");
+    let completion = job.execute();
+    assert!(
+        WorkspaceCoordinator::apply_save(&mut state, completion).is_ok(),
+        "a matching generation applies"
+    );
+    assert!(!state.is_dirty, "an applied save clears the dirty flag");
 
-    // Another operation moved the workspace on before the result arrived.
+    // A second pending change whose completion arrives after the workspace moved on.
+    {
+        let sess = state.session.as_mut().expect("session");
+        let auto_doc = sess
+            .documents
+            .iter_mut()
+            .find(|d| d.entry.path_key.as_str() == "Auto")
+            .expect("Auto document");
+        auto_doc.working_bytes = b"AUTO_MODIFIED_AGAIN_FOR_GENERATION".to_vec();
+    }
+    let job = WorkspaceCoordinator::prepare_save(&mut state)
+        .expect("prepare")
+        .expect("a job for the second pending change");
+    let completion = job.execute();
     let advanced = state
         .session
         .as_mut()
@@ -605,8 +710,7 @@ fn a_save_result_from_an_older_generation_is_rejected() {
         .wrapping_add(5);
     state.session.as_mut().expect("session").session_revision = advanced;
 
-    let rejected =
-        WorkspaceCoordinator::apply_save(&mut state, stale_generation, &record, &payload);
+    let rejected = WorkspaceCoordinator::apply_save(&mut state, completion);
     assert!(
         rejected.is_err(),
         "a result built before the workspace advanced must be rejected"
@@ -616,14 +720,54 @@ fn a_save_result_from_an_older_generation_is_rejected() {
         advanced,
         "a rejected result must not advance the session or touch its baselines"
     );
+}
 
-    // The same record applies when its generation still matches.
-    state.session.as_mut().expect("session").session_revision = stale_generation;
-    assert!(
-        WorkspaceCoordinator::apply_save(&mut state, stale_generation, &record, &payload).is_ok(),
-        "a matching generation applies"
+#[test]
+fn a_save_result_from_another_session_with_the_same_revision_is_rejected() {
+    let (_temp, app_dir, ws_root) = setup_test_workspace();
+    let mut first = AppState::new_in(app_dir.clone());
+    assert!(first.load_folder(ws_root.clone()));
+
+    // Freeze a completion from the first session. A session whose only change is its
+    // revision number is caught by the revision check; this completion is not.
+    {
+        let session = first.session.as_mut().expect("session");
+        let auto = session
+            .documents
+            .iter_mut()
+            .find(|document| document.entry.path_key.as_str() == "Auto")
+            .expect("Auto document");
+        auto.working_bytes = b"AUTO_MODIFIED_IN_FIRST_SESSION".to_vec();
+    }
+    let completion = WorkspaceCoordinator::prepare_save(&mut first)
+        .expect("prepare")
+        .expect("a job for pending changes")
+        .execute();
+
+    // Open the same folder in a second application instance: the workspace path is the
+    // same, but the session identity is new and the revision counter restarts.
+    let mut second = AppState::new_in(app_dir);
+    assert!(second.load_folder(ws_root));
+    assert_eq!(
+        second.session.as_ref().expect("session").session_revision,
+        completion.generation(),
+        "the fixture must make the revision numbers coincide"
     );
-    assert!(!state.is_dirty, "an applied save clears the dirty flag");
+
+    let rejected = WorkspaceCoordinator::apply_save(&mut second, completion);
+    assert!(
+        rejected.is_err(),
+        "a completion from another session must be rejected even at the same revision"
+    );
+    assert_eq!(
+        second.session.as_ref().expect("session").session_revision,
+        1,
+        "a rejected completion must not advance the second session"
+    );
+    assert!(
+        !second.is_dirty,
+        "a rejected completion must not install the first session's dirty state"
+    );
 }
 
 #[test]
@@ -637,7 +781,7 @@ fn the_open_job_runs_on_another_thread_and_installs_a_usable_session() {
     let (_temp, app_dir, ws_root) = setup_test_workspace();
 
     let job =
-        fefw_ui::state::operations::OpenJob::new(ws_root.clone(), &app_dir).expect("open job");
+        fefw_ui::application::workspace::OpenJob::new(ws_root.clone(), &app_dir).expect("open job");
     let folder = job.folder_path().clone();
     // Run the recovery/capture/baseline work off the test thread and hand the result back.
     let opened = std::thread::spawn(move || job.execute())
@@ -665,8 +809,8 @@ fn the_open_job_runs_on_another_thread_and_installs_a_usable_session() {
 #[test]
 fn the_open_job_is_send_so_it_can_run_on_a_blocking_worker() {
     fn assert_send<T: Send>() {}
-    assert_send::<fefw_ui::state::operations::OpenJob>();
-    assert_send::<fefw_ui::state::operations::OpenedWorkspace>();
+    assert_send::<fefw_ui::application::workspace::OpenJob>();
+    assert_send::<fefw_ui::application::workspace::OpenedWorkspace>();
 }
 
 /// Real save folder supplied for verification; skipped when it is not present.
@@ -700,8 +844,8 @@ fn real_save_folder_opens_on_a_worker_and_saves_a_new_version() {
     copy_real_folder(&source, &workspace);
 
     // 1. Open through the same job the blocking worker runs.
-    let job =
-        fefw_ui::state::operations::OpenJob::new(workspace.clone(), &app_dir).expect("open job");
+    let job = fefw_ui::application::workspace::OpenJob::new(workspace.clone(), &app_dir)
+        .expect("open job");
     let started = std::time::Instant::now();
     let opened = std::thread::spawn(move || job.execute())
         .join()
@@ -723,7 +867,7 @@ fn real_save_folder_opens_on_a_worker_and_saves_a_new_version() {
             .iter()
             .find(|slot| slot.name == "Auto")
             .and_then(|slot| slot.file_id)
-            .map(fefw_core::app::workspace::FileId)
+            .map(fefw_ui::application::workspace::FileId)
             .expect("Auto slot"),
     );
     let unit_count = state.save_file.as_ref().expect("Auto parsed").unit_count();
@@ -744,32 +888,27 @@ fn real_save_folder_opens_on_a_worker_and_saves_a_new_version() {
 
     // A real domain edit that definitely changes the bytes: bump the treasury.
     let gold = state.current_gold();
-    state.set_gold(gold.wrapping_add(1));
+    state
+        .apply_numeric_edits(&[(NumericField::Gold, i64::from(gold.wrapping_add(1)))])
+        .expect("a numeric edit publishes through the workspace session");
     assert!(state.is_dirty, "the edit marks the workspace dirty");
 
     let job = WorkspaceCoordinator::prepare_save(&mut state)
         .expect("prepare")
         .expect("a job for the pending change");
-    let payload = job.payload_clone();
-    started_time(&mut state, job, &payload, open_millis);
+    started_time(&mut state, job, open_millis);
 }
 
-fn started_time(
-    state: &mut AppState,
-    job: fefw_ui::state::operations::SaveJob,
-    payload: &[fefw_core::infra::workspace_reader::CapturedFile],
-    open_millis: f64,
-) {
+fn started_time(state: &mut AppState, job: fefw_ui::state::operations::SaveJob, open_millis: f64) {
     let generation = job.generation();
     let started = std::time::Instant::now();
-    let (run_generation, record) = std::thread::spawn(move || job.execute())
+    let completion = std::thread::spawn(move || job.execute())
         .join()
-        .expect("save worker did not panic")
-        .expect("real save succeeds");
+        .expect("save worker did not panic");
     let save_millis = started.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!(run_generation, generation);
+    assert_eq!(completion.generation(), generation);
 
-    WorkspaceCoordinator::apply_save(state, generation, &record, payload).expect("apply real save");
+    WorkspaceCoordinator::apply_save(state, completion).expect("apply real save");
 
     let after = state
         .history_repo
@@ -785,7 +924,10 @@ fn started_time(
     eprintln!(
         "real-open {open_millis:.1} ms, real-save {save_millis:.1} ms, \
          versions=2, files={}",
-        payload.len()
+        state
+            .session
+            .as_ref()
+            .map_or(0, |session| session.documents.len())
     );
 }
 
@@ -840,7 +982,7 @@ fn a_history_delete_runs_on_a_worker_thread_and_keeps_the_newest_version() {
 #[test]
 fn the_history_delete_job_is_send() {
     fn assert_send<T: Send>() {}
-    assert_send::<fefw_ui::state::operations::HistoryDeleteJob>();
+    assert_send::<fefw_ui::application::workspace::HistoryDeleteJob>();
 }
 
 #[test]
@@ -883,5 +1025,5 @@ fn a_version_export_runs_on_a_worker_thread() {
 #[test]
 fn the_export_job_is_send() {
     fn assert_send<T: Send>() {}
-    assert_send::<fefw_ui::state::operations::ExportJob>();
+    assert_send::<fefw_ui::application::workspace::ExportJob>();
 }

@@ -17,17 +17,20 @@ pub fn category_filter_bar<S: AsRef<str>>(
         let is_selected = move || active_cat.get() == idx;
         bar = bar.child(segmented_item(
             is_selected,
-            text(label)
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .number_of_lines(1u32)
-                .text_color(move || {
-                    if is_selected() {
-                        colors::TEXT_ON_PRIMARY
-                    } else {
-                        colors::TEXT_SECONDARY
-                    }
-                }),
+            view().min_w(px(0.0)).child(
+                text(label)
+                    .truncate()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .number_of_lines(1u32)
+                    .text_color(move || {
+                        if is_selected() {
+                            colors::TEXT_ON_PRIMARY
+                        } else {
+                            colors::TEXT_SECONDARY
+                        }
+                    }),
+            ),
             move || {
                 active_cat.set(idx);
                 if let Some(page) = page_sig {

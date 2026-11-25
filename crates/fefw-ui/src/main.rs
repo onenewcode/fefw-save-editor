@@ -102,7 +102,7 @@ fn main() -> impl std::process::Termination {
         let path = PathBuf::from(arg);
         if path.is_dir() {
             let mut cfg = AppConfig::load();
-            cfg.set_last_game_folder(&path);
+            let _ = cfg.set_last_game_folder(&path);
             tracing::info!(path = %path.display(), "configured workspace folder from CLI argument");
         }
     }

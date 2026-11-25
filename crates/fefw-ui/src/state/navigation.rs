@@ -1,6 +1,6 @@
 //! Navigation tabs, document view state, and per-file scroll anchors.
 
-use fefw_core::app::workspace::FileId;
+use crate::application::workspace::FileId;
 use std::collections::HashMap;
 
 /// Domain tabs available when editing an active domain file.

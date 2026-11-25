@@ -11,11 +11,10 @@ pub struct FlagOccurrenceKey {
     pub occurrence: u32,
 }
 
-/// A typed, revision-bound flag write capability supplied by an application port.
+/// A typed, revision-bound flag write capability supplied by the active document scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectionCapability {
     Verified { revision: u64 },
-    EvidenceRequired,
     Unavailable,
 }
 
@@ -29,15 +28,30 @@ pub struct FlagWriteCapabilities {
 }
 
 impl FlagWriteCapabilities {
-    /// No typed application capability is available.
-    pub const UNAVAILABLE: Self = Self {
+    /// Read-only document scope: no write direction is admitted.
+    pub const READ_ONLY: Self = Self {
         observed_revision: 0,
         set_true: DirectionCapability::Unavailable,
         set_false: DirectionCapability::Unavailable,
         delete: DirectionCapability::Unavailable,
     };
 
-    /// Offers set-on for one observed revision while keeping the other directions disabled.
+    /// Editable scope: narrow 0..=1 flags can toggle between off (0) and on (1).
+    #[must_use]
+    pub const fn for_narrow_booleans(observed_revision: u64) -> Self {
+        Self {
+            observed_revision,
+            set_true: DirectionCapability::Verified {
+                revision: observed_revision,
+            },
+            set_false: DirectionCapability::Verified {
+                revision: observed_revision,
+            },
+            delete: DirectionCapability::Unavailable,
+        }
+    }
+
+    /// Offers set-on for one observed revision while keeping set-off and deletion disabled.
     #[must_use]
     pub const fn set_true_only(observed_revision: u64) -> Self {
         Self {
@@ -45,7 +59,7 @@ impl FlagWriteCapabilities {
             set_true: DirectionCapability::Verified {
                 revision: observed_revision,
             },
-            set_false: DirectionCapability::EvidenceRequired,
+            set_false: DirectionCapability::Unavailable,
             delete: DirectionCapability::Unavailable,
         }
     }
@@ -208,12 +222,12 @@ mod tests {
     }
 
     #[test]
-    fn zero_or_one_is_not_boolean_without_evidence() {
+    fn zero_or_one_is_not_editable_when_read_only() {
         let flag = project_flag(
             key(0xABCD, 0, 0, 0),
             false,
             1,
-            FlagWriteCapabilities::UNAVAILABLE,
+            FlagWriteCapabilities::READ_ONLY,
         );
         assert_eq!(flag.semantics, FlagSemantics::Unknown { raw: 1 });
         assert_eq!(flag.gates, FlagWriteGates::NONE);
@@ -225,19 +239,20 @@ mod tests {
             key(1, 0, 0, 0),
             false,
             -2,
-            FlagWriteCapabilities::UNAVAILABLE,
+            FlagWriteCapabilities::for_narrow_booleans(1),
         );
         let wide = project_flag(
             key(2, 0, 1, 0),
             true,
             255,
-            FlagWriteCapabilities::UNAVAILABLE,
+            FlagWriteCapabilities::for_narrow_booleans(1),
         );
         assert_eq!(negative.semantics, FlagSemantics::Numeric);
         assert_eq!(negative.value, -2);
         assert_eq!(wide.semantics, FlagSemantics::Numeric);
         assert_eq!(wide.value, 255);
         assert_eq!(negative.gates, FlagWriteGates::NONE);
+        assert_eq!(wide.gates, FlagWriteGates::NONE);
     }
 
     #[test]
@@ -246,19 +261,19 @@ mod tests {
             key(7, 0, 1, 0),
             false,
             0,
-            FlagWriteCapabilities::UNAVAILABLE,
+            FlagWriteCapabilities::for_narrow_booleans(1),
         );
         let b = project_flag(
             key(7, 0, 2, 0),
             false,
             0,
-            FlagWriteCapabilities::UNAVAILABLE,
+            FlagWriteCapabilities::for_narrow_booleans(1),
         );
         let c = project_flag(
             key(7, 1, 0, 0),
             false,
             1,
-            FlagWriteCapabilities::UNAVAILABLE,
+            FlagWriteCapabilities::for_narrow_booleans(1),
         );
         let mut flags = [c, b, a];
         flags.sort_by(|left, right| compare_flags(left, right, FlagSort::Hash));

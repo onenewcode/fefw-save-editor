@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use fefw_core::infra::history::version::{VersionComparison, VersionId, VersionRecord};
+use crate::application::history::{VersionComparison, VersionId, VersionRecord};
 
 /// History view sub-mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

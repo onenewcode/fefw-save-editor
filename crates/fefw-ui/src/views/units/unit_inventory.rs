@@ -7,10 +7,9 @@
 //!
 //! Capability boundaries for this batch:
 //! - the six-slot capacity and the ordinary `0x41` entry contract are enforced;
-//! - an entry carrying `0x61` extra state is never silently rewritten as an ordinary item;
-//! - a catalog identity that cannot be named by the active catalog is displayed but not edited;
-//! - the actual game-write evidence remains unverified.  The existing stable-record intents are
-//!   reused, but a successful in-editor read-back is not evidence of a valid game write.
+//! - an entry carrying `0x61` extra state is never silently rewritten as an ordinary item:
+//!   it can only be removed through the explicit extra-loss confirmation;
+//! - a catalog identity that cannot be named by the active catalog is displayed but not edited.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -19,7 +18,7 @@ use std::time::Duration;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
-use fefw_core::app::workspace::{
+use crate::application::workspace::{
     DocumentGeneration, DocumentRevision, FileId, FolderGeneration, OpaqueRecordId, SessionId,
     WorkspaceId,
 };
@@ -28,7 +27,8 @@ use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
     BadgeVariant, ButtonSize, ButtonVariant, CandidateAvailability, CandidateUnknownReason,
-    card_panel, form_dialog, search_input_box_auto_focus_fluid, ui_badge, ui_button,
+    ConfirmDialogProps, DialogVariant, card_panel, confirm_dialog, form_dialog,
+    search_input_box_auto_focus_fluid, ui_badge, ui_button,
 };
 
 /// Number of carried item positions the game record supports.
@@ -207,23 +207,26 @@ impl InventoryPlanError {
     }
 }
 
-/// Why a carried-item target cannot publish a write in this batch.
+/// Why a carried-item target cannot publish a write in this scope.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum InventoryWriteBlock {
-    EvidenceRequired,
+    ReadOnlyFile,
 }
 
-/// W1 has no verified carried-item writer.  Presentation keeps search, selection and focus, but
-/// the explicit apply action stays disabled until WP02 provides a typed command and plan.
+/// Format-safety write capability for carried-item mutations.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct InventoryWriteGate {
     pub blocked: Option<InventoryWriteBlock>,
 }
 
 impl InventoryWriteGate {
-    pub const fn w1() -> Self {
-        Self {
-            blocked: Some(InventoryWriteBlock::EvidenceRequired),
+    pub fn for_state(state: &AppState) -> Self {
+        if state.save_file.is_some() {
+            Self { blocked: None }
+        } else {
+            Self {
+                blocked: Some(InventoryWriteBlock::ReadOnlyFile),
+            }
         }
     }
 
@@ -484,13 +487,10 @@ fn is_unresolved_item_name(name: &str) -> bool {
 }
 
 fn write_block_message(state: &AppState) -> String {
-    let gate = InventoryWriteGate::w1();
-    if gate.allows_write() {
+    if InventoryWriteGate::for_state(state).allows_write() {
         return String::new();
     }
-    state
-        .t("editor.readonly.evidence.field")
-        .replace("{subject}", &state.t("units.inventory_title"))
+    state.t("editor.readonly.read_only")
 }
 
 /// Renders the six-slot carried items panel for `unit_idx`.
@@ -503,9 +503,14 @@ pub fn render_unit_inventory(
     target: Signal<Option<ItemTarget>>,
     query: Signal<String>,
     units_rev: Signal<usize>,
-    _is_dirty: Signal<bool>,
+    is_dirty: Signal<bool>,
     restore_focus: Signal<Option<ItemFocusTarget>>,
 ) -> impl IntoElement {
+    let pending_extra_remove = signal(None::<(InventoryBinding, usize, u32)>);
+    let extra_remove_open = signal(false);
+    effect(move || {
+        extra_remove_open.set(pending_extra_remove.get().is_some());
+    });
     let empty_slot_lbl = state.with(|s| s.t("units.empty_slot"));
     let empty_lbl_clone = empty_slot_lbl.clone();
     let snapshot = state.with(|s| InventorySnapshot::capture(s, unit_idx));
@@ -540,23 +545,20 @@ pub fn render_unit_inventory(
         (
             s.t("units.inventory_title"),
             s.t("units.slot_number"),
-            s.t("editor.readonly.evidence_required"),
+            s.t("units.inventory_extra_state"),
             s.t("catalog.item_id"),
             s.t("units.inventory_add"),
             s.t("units.inventory_delete"),
             s.t("units.inventory_replace"),
             s.t("units.inventory_search"),
-            s.t("editor.readonly.evidence_required"),
+            s.t("units.inventory_capacity"),
         )
     });
     let columns = 3;
     let capacity_note = snapshot.as_ref().map_or_else(String::new, |snapshot| {
-        format!(
-            "{}/{} · {}",
-            snapshot.entries.len(),
-            snapshot.capacity,
-            capacity_text
-        )
+        capacity_text
+            .replace("{occupied}", &snapshot.entries.len().to_string())
+            .replace("{total}", &snapshot.capacity.to_string())
     });
 
     let cells: Vec<_> = (0..CARRIED_ITEM_CAPACITY)
@@ -668,21 +670,64 @@ pub fn render_unit_inventory(
                                     .element_ref(&slot_ref),
                                 );
                                 let remove_label = delete_label.clone();
-                                let remove_reason =
-                                    cell_state.with(|state| write_block_message(state));
-                                actions =
-                                    actions.child(
-                                        ui_button(
-                                            delete_label.clone(),
-                                            ButtonVariant::Ghost,
-                                            ButtonSize::Sm,
-                                            || {},
-                                        )
-                                        .disabled(true)
-                                        .accessibility_label(move || {
-                                            Some(format!("{remove_label} — {remove_reason}").into())
-                                        }),
-                                    );
+                                let remove_state = cell_state;
+                                let remove_status = cell_status;
+                                let has_extra = entry.has_extra_state();
+                                let remove_entry_idx = entry.entry_index;
+                                let remove_item_id = entry.item_id;
+                                actions = actions.child(
+                                    ui_button(
+                                        delete_label.clone(),
+                                        ButtonVariant::DangerGhost,
+                                        ButtonSize::Sm,
+                                        move || {
+                                            if has_extra {
+                                                pending_extra_remove.set(Some((
+                                                    binding,
+                                                    remove_entry_idx,
+                                                    remove_item_id,
+                                                )));
+                                                return;
+                                            }
+                                            let result = remove_state.with(|s| {
+                                                let Some(current) =
+                                                    InventorySnapshot::capture(s, unit_idx)
+                                                else {
+                                                    return Err(s.t("units.inventory_edit_failed"));
+                                                };
+                                                if current.binding != binding {
+                                                    return Err(s.t(
+                                                        "editor.action_error.stale.binding_changed",
+                                                    ));
+                                                }
+                                                s.remove_unit_item(
+                                                    binding.record_id,
+                                                    remove_entry_idx,
+                                                )
+                                            });
+                                            is_dirty.set(remove_state.with(|s| s.is_dirty()));
+                                            match result {
+                                                Ok(()) => {
+                                                    restore_focus.set(Some(ItemFocusTarget {
+                                                        binding,
+                                                        slot: remove_entry_idx,
+                                                    }));
+                                                    remove_status.set(Some((
+                                                        remove_state.with(|s| {
+                                                            s.t("units.inventory_updated")
+                                                        }),
+                                                        false,
+                                                    )));
+                                                    units_rev.update(|r| *r = r.wrapping_add(1));
+                                                }
+                                                Err(msg) => {
+                                                    remove_status.set(Some((msg, true)));
+                                                }
+                                            }
+                                        },
+                                    )
+                                    .accessibility_label(move || Some(remove_label.clone().into())),
+                                );
                             }
                             return view()
                                 .flex_col()
@@ -790,6 +835,9 @@ pub fn render_unit_inventory(
         .child(card)
         .child(render_item_picker_dialog(
             state,
+            status_text,
+            is_dirty,
+            units_rev,
             unit_idx,
             target,
             query,
@@ -799,12 +847,78 @@ pub fn render_unit_inventory(
             search_label,
             restore_focus,
         ))
+        .child(confirm_dialog(
+            extra_remove_open,
+            move || {
+                let (title, desc_tmpl, warn_lbl, confirm_lbl, cancel_lbl, item_name) =
+                    state.with(|s| {
+                        let name = pending_extra_remove
+                            .get()
+                            .map(|(_, _, id)| display_item_name(&s.item_name(id)))
+                            .unwrap_or_default();
+                        (
+                            s.t("units.inventory_remove_extra_title"),
+                            s.t("units.inventory_remove_extra_desc"),
+                            s.t("dialog.warning"),
+                            s.t("units.inventory_delete"),
+                            s.t("action.cancel"),
+                            name,
+                        )
+                    });
+                ConfirmDialogProps {
+                    title,
+                    message: desc_tmpl.replace("{item}", &item_name),
+                    variant: DialogVariant::Warning,
+                    badge_text: warn_lbl,
+                    confirm_text: confirm_lbl,
+                    cancel_text: cancel_lbl,
+                }
+            },
+            move || {
+                let Some((binding, entry_idx, _)) = pending_extra_remove.get() else {
+                    return;
+                };
+                pending_extra_remove.set(None);
+                let result = state.with(|s| {
+                    let Some(current) = InventorySnapshot::capture(s, unit_idx) else {
+                        return Err(s.t("units.inventory_edit_failed"));
+                    };
+                    if current.binding != binding {
+                        return Err(s.t("editor.action_error.stale.binding_changed"));
+                    }
+                    s.remove_unit_item(binding.record_id, entry_idx)
+                });
+                is_dirty.set(state.with(|s| s.is_dirty()));
+                match result {
+                    Ok(()) => {
+                        restore_focus.set(Some(ItemFocusTarget {
+                            binding,
+                            slot: entry_idx,
+                        }));
+                        status_text.set(Some((
+                            state.with(|s| s.t("units.inventory_updated")),
+                            false,
+                        )));
+                        units_rev.update(|r| *r = r.wrapping_add(1));
+                    }
+                    Err(msg) => {
+                        status_text.set(Some((msg, true)));
+                    }
+                }
+            },
+            move || {
+                pending_extra_remove.set(None);
+            },
+        ))
 }
 
 /// Centered item search dialog used by both `Add` and `Swap`.
 #[allow(clippy::too_many_arguments)]
 fn render_item_picker_dialog(
     state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    units_rev: Signal<usize>,
     unit_idx: usize,
     target: Signal<Option<ItemTarget>>,
     query: Signal<String>,
@@ -876,6 +990,9 @@ fn render_item_picker_dialog(
                     )
                     .child(render_item_picker(
                         state,
+                        status_text,
+                        is_dirty,
+                        units_rev,
                         unit_idx,
                         target,
                         query,
@@ -894,6 +1011,9 @@ fn render_item_picker_dialog(
 #[allow(clippy::too_many_arguments)]
 fn render_item_picker(
     state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    units_rev: Signal<usize>,
     unit_idx: usize,
     target: Signal<Option<ItemTarget>>,
     query: Signal<String>,
@@ -1162,22 +1282,26 @@ fn render_item_picker(
         }
     });
 
+    let preview_known_ids = Rc::clone(&known_ids);
     let preview = dynamic(move || {
         let Some(candidate) = selected_item.get() else {
             return view().into_element();
         };
-        let (choose_label, add_label, replace_label, reason) = state.with(|s| {
+        let (choose_label, add_label, replace_label, gate_reason, gate_ok) = state.with(|s| {
+            let ok = InventoryWriteGate::for_state(s).allows_write();
             (
                 s.t("editor.picker.choose"),
                 s.t("units.inventory_add"),
                 s.t("units.inventory_replace"),
                 write_block_message(s),
+                ok,
             )
         });
         let action_label = match target.get().map(|picked| picked.action) {
             Some(ItemAction::Replace { .. }) => replace_label,
             Some(ItemAction::Add) | None => add_label,
         };
+        let preview_ids = Rc::clone(&preview_known_ids);
         view()
             .flex_col()
             .w_full()
@@ -1194,19 +1318,94 @@ fn render_item_picker(
                     .text_color(colors::TEXT_PRIMARY),
             )
             .child(
-                text(format!("{action_label} · {reason}"))
-                    .text_xs()
-                    .text_color(colors::STATUS_WARNING),
+                text(if gate_ok {
+                    action_label
+                } else {
+                    format!("{action_label} · {gate_reason}")
+                })
+                .text_xs()
+                .text_color(if gate_ok {
+                    colors::TEXT_SECONDARY
+                } else {
+                    colors::STATUS_WARNING
+                }),
             )
             .child(
                 ui_button(
                     choose_label.clone(),
                     ButtonVariant::Primary,
                     ButtonSize::Md,
-                    || {},
+                    move || {
+                        let Some(picked) = target.get() else {
+                            return;
+                        };
+                        let intent = match picked.action {
+                            ItemAction::Add => InventoryIntent::Add {
+                                item_id: candidate.item_id,
+                            },
+                            ItemAction::Replace { entry_index } => InventoryIntent::Replace {
+                                entry_index,
+                                item_id: candidate.item_id,
+                            },
+                        };
+                        let result = state.with(|s| {
+                            let Some(snap) = InventorySnapshot::capture(s, unit_idx) else {
+                                return Err(s.t("units.inventory_edit_failed"));
+                            };
+                            if snap.binding != picked.binding {
+                                return Err(s.t("editor.action_error.stale.binding_changed"));
+                            }
+                            if let Err(err) =
+                                plan_inventory_action(&snap, intent, |id| preview_ids.contains(&id))
+                            {
+                                return Err(err.label().to_owned());
+                            }
+                            match intent {
+                                InventoryIntent::Add { item_id } => {
+                                    s.add_unit_item(picked.binding.record_id, item_id)
+                                }
+                                InventoryIntent::Replace {
+                                    entry_index,
+                                    item_id,
+                                } => s.replace_unit_item(
+                                    picked.binding.record_id,
+                                    entry_index,
+                                    item_id,
+                                ),
+                                InventoryIntent::Remove { entry_index } => {
+                                    s.remove_unit_item(picked.binding.record_id, entry_index)
+                                }
+                            }
+                        });
+                        is_dirty.set(state.with(|s| s.is_dirty()));
+                        match result {
+                            Ok(()) => {
+                                restore_focus.set(Some(ItemFocusTarget {
+                                    binding: picked.binding,
+                                    slot: picked.slot,
+                                }));
+                                target.set(None);
+                                query.set(String::new());
+                                status_text.set(Some((
+                                    state.with(|s| s.t("units.inventory_updated")),
+                                    false,
+                                )));
+                                units_rev.update(|r| *r = r.wrapping_add(1));
+                            }
+                            Err(msg) => {
+                                status_text.set(Some((msg, true)));
+                            }
+                        }
+                    },
                 )
-                .disabled(true)
-                .accessibility_label(move || Some(format!("{choose_label} — {reason}").into())),
+                .disabled(!gate_ok)
+                .accessibility_label(move || {
+                    if gate_ok {
+                        Some(choose_label.clone().into())
+                    } else {
+                        Some(format!("{choose_label} — {gate_reason}").into())
+                    }
+                }),
             )
             .into_element()
     });
@@ -1321,7 +1520,6 @@ mod tests {
             ),
             Err(InventoryPlanError::ExtraLossNotPreviewed { entry_index: 0 })
         );
-        assert!(!InventoryWriteGate::w1().allows_write());
     }
 
     #[test]

@@ -5,14 +5,12 @@ edition = "2024"
 rust-version.workspace = true
 
 [dependencies]
-nucleo-matcher = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 zstd = { workspace = true }
 sha2 = { workspace = true }
-redb = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -2,17 +2,20 @@
 
 use nsh_core::prelude::*;
 
-use fefw_core::app::workspace::WorkspaceSession;
-use fefw_core::app::workspace::changes::{
+use crate::application::workspace::WorkspaceSession;
+use crate::application::workspace::changes::{
     DiscardPreview, DiscardScope, PendingChangeSet, PendingDiff,
 };
-use fefw_core::app::workspace::identity::{FieldId, OpaqueRecordId};
-use fefw_core::app::workspace::read_model::WorkspaceBinding;
-use fefw_core::app::workspace::{FileId, FolderGeneration, SessionId, WorkspaceId};
+use crate::application::workspace::identity::{FieldId, OpaqueRecordId};
+use crate::application::workspace::read_model::WorkspaceBinding;
+use crate::application::workspace::{FileId, FolderGeneration, SessionId};
 
 use crate::state::{ActiveView, AppState};
 use crate::theme::colors;
-use crate::ui::{BadgeVariant, ButtonSize, ButtonVariant, card_panel, ui_badge, ui_button};
+use crate::ui::{
+    BadgeVariant, ButtonSize, ButtonVariant, ConfirmDialogProps, DialogVariant, card_panel,
+    confirm_dialog, ui_badge, ui_button,
+};
 
 const WHOLE_FILE_FIELD: &str = "document.content";
 
@@ -64,6 +67,12 @@ pub struct PendingDraftRow {
     pub raw_text: String,
     pub invalid: bool,
     pub owner: String,
+    /// Owning document recorded by the draft, so the row can navigate to its field.
+    pub file_id: Option<FileId>,
+    /// Normalized field identity, kept so the row can locate the owning control.
+    pub field_id: FieldId,
+    /// Owning stable record identity for unit-scoped drafts.
+    pub record_id: Option<OpaqueRecordId>,
 }
 
 /// Captures one directory-wide review from the app state without mutating it.
@@ -153,24 +162,18 @@ pub fn discard_scope_unavailable(scope: &PendingDiscardScope) -> bool {
 /// Checks every identity component needed to accept a discard confirmation.
 #[must_use]
 pub fn preview_matches_binding(binding: &WorkspaceBinding, preview: &DiscardPreview) -> bool {
-    binding.session_id == preview.session_id
-        && binding.folder_generation == preview.folder_generation
-        && binding.session_revision == preview.session_revision
+    binding.session_id() == preview.session_id
+        && binding.folder_generation() == preview.folder_generation
+        && binding.session_revision() == preview.session_revision
 }
 
-/// Captures the identities exposed by the current session fields.
+/// Captures the identities exposed by the current session.
 ///
-/// Temporary W1 adapter: WP02 should expose this through
-/// `WorkspaceApplication::binding()` and the view should consume that port.
+/// The binding is constructed by the session itself so an adapter cannot forge or
+/// partially copy the identity a guarded discard is checked against.
 #[must_use]
 pub fn preview_binding(session: &WorkspaceSession) -> WorkspaceBinding {
-    WorkspaceBinding {
-        workspace_id: WorkspaceId(session.workspace_id.0),
-        session_id: session.session_id,
-        folder_generation: session.folder_generation,
-        session_revision: session.session_revision,
-        baseline_manifest_hash: session.baseline_manifest_hash,
-    }
+    session.binding()
 }
 
 /// Captures a confirmation only when the preview matches the current binding.
@@ -192,18 +195,16 @@ pub fn bind_discard_confirmation(
 
 /// Revalidates and applies a bound discard; stale previews are refused without mutation.
 ///
-/// This is the exact facade port requested from WP02: capture `binding()` and
-/// `preview_discard(scope)`, then submit only a still-current preview through
-/// `apply_discard(preview)`. The helper keeps the revalidation rule testable
-/// while WP00 wires the facade into `AppState`.
+/// The confirmation is only accepted when the session identity, folder generation,
+/// session revision and the fresh preview all still match the captured values.
 pub fn confirm_bound_discard(
     current_binding: &WorkspaceBinding,
     confirmation: &PendingDiscardConfirmation,
     fresh_preview: &DiscardPreview,
 ) -> bool {
-    current_binding.session_id == confirmation.session_id
-        && current_binding.folder_generation == confirmation.folder_generation
-        && current_binding.session_revision == confirmation.session_revision
+    current_binding.session_id() == confirmation.session_id
+        && current_binding.folder_generation() == confirmation.folder_generation
+        && current_binding.session_revision() == confirmation.session_revision
         && confirmation.scope == confirmation.preview.scope
         && *fresh_preview == confirmation.preview
 }
@@ -223,43 +224,53 @@ pub fn field_scope(row: &PendingRow) -> Option<DiscardScope> {
 
 /// Localized field name for a draft row, falling back to the stable field id.
 fn draft_field_label(state: &AppState, field_id: &str) -> String {
-    const STAT_KEYS: [&str; 9] = [
-        "stats.hp",
-        "stats.str",
-        "stats.mag",
-        "stats.dex",
-        "stats.spd",
-        "stats.lck",
-        "stats.def",
-        "stats.res",
-        "stats.cha",
+    /// Gained-stat suffixes as they appear in drafts and in domain diffs.
+    const STAT_LABELS: [(&str, &str); 9] = [
+        ("hp_gained", "stats.hp"),
+        ("str", "stats.str"),
+        ("mag", "stats.mag"),
+        ("dex", "stats.dex"),
+        ("spd", "stats.spd"),
+        ("lck", "stats.lck"),
+        ("def", "stats.def"),
+        ("res", "stats.res"),
+        ("cha", "stats.cha"),
     ];
-    const MASTERY_KEYS: [&str; 13] = [
-        "masteries.swords",
-        "masteries.lances",
-        "masteries.axes",
-        "masteries.bows",
-        "masteries.brawling",
-        "masteries.reason",
-        "masteries.faith",
-        "masteries.authority",
-        "masteries.armor",
-        "masteries.riding",
-        "masteries.flying",
-        "masteries.infantry",
-        "masteries.tactics",
+    /// Mastery disciplines in their stable binary order.
+    const DISCIPLINES: [(&str, &str); 13] = [
+        ("swords", "masteries.swords"),
+        ("lances", "masteries.lances"),
+        ("axes", "masteries.axes"),
+        ("bows", "masteries.bows"),
+        ("brawling", "masteries.brawling"),
+        ("reason", "masteries.reason"),
+        ("faith", "masteries.faith"),
+        ("authority", "masteries.authority"),
+        ("armor", "masteries.armor"),
+        ("riding", "masteries.riding"),
+        ("flying", "masteries.flying"),
+        ("infantry", "masteries.infantry"),
+        ("tactics", "masteries.tactics"),
     ];
-    if let Some(index) = field_id.strip_prefix("unit.stat.")
-        && let Ok(index) = index.parse::<usize>()
-        && let Some(key) = STAT_KEYS.get(index)
-    {
-        return state.t(key);
+    for prefix in ["unit.stat.", "unit.stats."] {
+        if let Some(rest) = field_id.strip_prefix(prefix)
+            && let Some((_, key)) = STAT_LABELS.iter().find(|(suffix, _)| *suffix == rest)
+        {
+            return state.t(key);
+        }
     }
-    if let Some(index) = field_id.strip_prefix("unit.mastery.")
-        && let Ok(index) = index.parse::<usize>()
-        && let Some(key) = MASTERY_KEYS.get(index)
-    {
-        return state.t(key);
+    if let Some(rest) = field_id.strip_prefix("unit.mastery.") {
+        let found = if let Ok(index) = rest.parse::<usize>() {
+            DISCIPLINES.get(index).map(|(_, key)| *key)
+        } else {
+            DISCIPLINES
+                .iter()
+                .find(|(discipline, _)| *discipline == rest)
+                .map(|(_, key)| *key)
+        };
+        if let Some(key) = found {
+            return state.t(key);
+        }
     }
     if field_id.starts_with("support.points.") {
         return state.t("supports.col_points");
@@ -283,8 +294,9 @@ fn draft_field_label(state: &AppState, field_id: &str) -> String {
         "economy.karma" => state.t("economy.karma"),
         "unit.level" => state.t("units.level"),
         "unit.exp" => state.t("units.mastery_exp"),
-        "unit.hp" => state.t("stats.hp"),
-        "unit.max_hp" => state.t("units.label_max"),
+        "unit.hp" | "unit.hp.current" => state.t("units.current_hp"),
+        "unit.person" => state.t("units.pid"),
+        "unit.class" => state.t("units.active_class"),
         _ => field_id.to_string(),
     }
 }
@@ -339,6 +351,16 @@ pub fn pending_changes_pane(
     file_revision: Signal<u64>,
 ) -> impl IntoElement {
     let changes_revision = signal(0usize);
+    let locate_label = state.with(|s| s.t("pending.locate"));
+    let confirm_discard_all = signal(false);
+    let confirm_discard_file = signal(false);
+    let discard_file_target = signal(None::<FileId>);
+    let discard_all_dialog_title = state.with(|s| s.t("pending.discard_all_dialog_title"));
+    let discard_all_dialog_desc = state.with(|s| s.t("pending.discard_all_dialog_desc"));
+    let discard_file_dialog_title = state.with(|s| s.t("pending.discard_file_dialog_title"));
+    let discard_file_dialog_desc = state.with(|s| s.t("pending.discard_file_dialog_desc"));
+    let cancel_label = state.with(|s| s.t("action.cancel"));
+    let warning_label = state.with(|s| s.t("dialog.warning"));
     let (
         title,
         no_workspace,
@@ -456,23 +478,118 @@ pub fn pending_changes_pane(
                             discard_all.clone(),
                             ButtonVariant::DangerGhost,
                             ButtonSize::Sm,
-                            move || {
-                                let (message, dirty) = state.with(|s| {
-                                    s.discard_scope(DiscardScope::Workspace);
-                                    (s.status_message.clone().unwrap_or_default(), s.is_dirty())
-                                });
-                                status_text.set(Some(message));
-                                is_dirty.set(dirty);
-                                changes_revision.update(|value| {
-                                    *value = value.wrapping_add(1);
-                                });
-                                drafts_revision.update(|value| {
-                                    *value = value.wrapping_add(1);
-                                });
-                            },
+                            move || confirm_discard_all.set(true),
                         ))
                 })),
         )
+        .child(confirm_dialog(
+            confirm_discard_all,
+            {
+                let title = discard_all_dialog_title.clone();
+                let desc = discard_all_dialog_desc.clone();
+                let confirm_text = state.with(|s| s.t("pending.discard_all_confirm"));
+                let cancel_text = cancel_label.clone();
+                let badge_text = warning_label.clone();
+                move || {
+                    let (fields, files, drafts) = state.with(|s| {
+                        let review = project_pending_review(s);
+                        let fields: usize = review.files.iter().map(|file| file.rows.len()).sum();
+                        (fields, review.files.len(), review.draft_count)
+                    });
+                    ConfirmDialogProps {
+                        title: title.clone(),
+                        message: desc
+                            .replace("{fields}", &fields.to_string())
+                            .replace("{files}", &files.to_string())
+                            .replace("{drafts}", &drafts.to_string()),
+                        variant: DialogVariant::Danger,
+                        badge_text: badge_text.clone(),
+                        confirm_text: confirm_text.clone(),
+                        cancel_text: cancel_text.clone(),
+                    }
+                }
+            },
+            move || {
+                let (message, dirty) = state.with(|s| {
+                    s.discard_scope(DiscardScope::Workspace);
+                    (s.status_message.clone().unwrap_or_default(), s.is_dirty())
+                });
+                status_text.set(Some(message));
+                is_dirty.set(dirty);
+                changes_revision.update(|value| {
+                    *value = value.wrapping_add(1);
+                });
+                drafts_revision.update(|value| {
+                    *value = value.wrapping_add(1);
+                });
+            },
+            move || confirm_discard_all.set(false),
+        ))
+        .child(confirm_dialog(
+            confirm_discard_file,
+            {
+                let title = discard_file_dialog_title.clone();
+                let desc = discard_file_dialog_desc.clone();
+                let confirm_text = state.with(|s| s.t("pending.discard_file_confirm"));
+                let cancel_text = cancel_label.clone();
+                let badge_text = warning_label.clone();
+                move || {
+                    let target = discard_file_target.get();
+                    let (fields, drafts, path) = state.with(|s| {
+                        let review = project_pending_review(s);
+                        let group = target.and_then(|file_id| {
+                            review.files.iter().find(|file| file.file_id == file_id.0)
+                        });
+                        let drafts = s
+                            .drafts
+                            .drafts
+                            .values()
+                            .filter(|draft| draft.file_id == target)
+                            .count();
+                        (
+                            group.map_or(0, |group| group.rows.len()),
+                            drafts,
+                            group
+                                .map(|group| group.display_path.clone())
+                                .unwrap_or_default(),
+                        )
+                    });
+                    ConfirmDialogProps {
+                        title: title.clone(),
+                        message: desc
+                            .replace("{fields}", &fields.to_string())
+                            .replace("{drafts}", &drafts.to_string())
+                            .replace("{path}", &path),
+                        variant: DialogVariant::Danger,
+                        badge_text: badge_text.clone(),
+                        confirm_text: confirm_text.clone(),
+                        cancel_text: cancel_text.clone(),
+                    }
+                }
+            },
+            move || {
+                let Some(file_id) = discard_file_target.get_untracked() else {
+                    return;
+                };
+                let (message, dirty) = state.with(|s| {
+                    s.discard_scope(DiscardScope::Document { file_id });
+                    let message = s
+                        .status_message
+                        .clone()
+                        .unwrap_or_else(|| (String::new(), false));
+                    (message, s.is_dirty())
+                });
+                status_text.set(Some(message));
+                is_dirty.set(dirty);
+                changes_revision.update(|value| {
+                    *value = value.wrapping_add(1);
+                });
+                drafts_revision.update(|value| {
+                    *value = value.wrapping_add(1);
+                });
+            },
+            move || confirm_discard_file.set(false),
+        ))
         // Grouped Pending Diffs
         .child(dynamic(move || {
             let _ = changes_revision.get();
@@ -511,6 +628,9 @@ pub fn pending_changes_pane(
                             raw_text: draft.raw_text.clone(),
                             invalid: draft.validation_error.is_some(),
                             owner,
+                            file_id: draft.file_id,
+                            field_id: draft.field_id.clone(),
+                            record_id: draft.unit_record,
                         }
                     })
                     .collect();
@@ -539,6 +659,9 @@ pub fn pending_changes_pane(
                         raw_text,
                         invalid,
                         owner,
+                        file_id: draft_file_id,
+                        field_id: draft_field_id,
+                        record_id: draft_record_id,
                     } = draft_row;
                     let key_for_discard = key.clone();
                     let badge_text = if invalid {
@@ -585,25 +708,48 @@ pub fn pending_changes_pane(
                                             }),
                                     ),
                             )
-                            .child(ui_button(
-                                discard_draft.clone(),
-                                ButtonVariant::Ghost,
-                                ButtonSize::Sm,
-                                move || {
-                                    let (message, dirty) = state.with(|s| {
-                                        s.drafts.remove(&key_for_discard);
-                                        (discard_message.clone(), s.is_dirty())
-                                    });
-                                    status_text.set(Some((message, false)));
-                                    is_dirty.set(dirty);
-                                    changes_revision.update(|value| {
-                                        *value = value.wrapping_add(1);
-                                    });
-                                    drafts_revision.update(|value| {
-                                        *value = value.wrapping_add(1);
-                                    });
-                                },
-                            )),
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(ui_button(
+                                        locate_label.clone(),
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Sm,
+                                        move || {
+                                            state.with(|s| {
+                                                s.locate_field(
+                                                    draft_file_id,
+                                                    Some(&draft_field_id),
+                                                    draft_record_id,
+                                                );
+                                            });
+                                            file_revision.update(|value| {
+                                                *value = value.wrapping_add(1);
+                                            });
+                                        },
+                                    ))
+                                    .child(ui_button(
+                                        discard_draft.clone(),
+                                        ButtonVariant::Ghost,
+                                        ButtonSize::Sm,
+                                        move || {
+                                            let (message, dirty) = state.with(|s| {
+                                                s.drafts.remove(&key_for_discard);
+                                                (discard_message.clone(), s.is_dirty())
+                                            });
+                                            status_text.set(Some((message, false)));
+                                            is_dirty.set(dirty);
+                                            changes_revision.update(|value| {
+                                                *value = value.wrapping_add(1);
+                                            });
+                                            drafts_revision.update(|value| {
+                                                *value = value.wrapping_add(1);
+                                            });
+                                        },
+                                    )),
+                            ),
                     );
                 }
                 col = col.child(card_panel(
@@ -686,68 +832,103 @@ pub fn pending_changes_pane(
                                             .text_color(colors::STATUS_SUCCESS),
                                     ),
                             )
-                            .child(if discard_scope_unavailable(&row_scope) {
-                                text(state.with(|s| s.t("pending.discard_unavailable")))
-                                    .text_xs()
-                                    .text_color(colors::TEXT_MUTED)
-                                    .into_element()
-                            } else {
-                                let scope = match &row_scope {
-                                    PendingDiscardScope::Field(_) => DiscardScope::Field {
-                                        file_id: FileId(row_key.file_id),
-                                        field_id: FieldId::new(row_key.field_id.clone()),
-                                        record_id: row_key.record_id.map(OpaqueRecordId),
-                                    },
-                                    PendingDiscardScope::File(file_id) => DiscardScope::Document {
-                                        file_id: FileId(*file_id),
-                                    },
-                                    PendingDiscardScope::Unsupported => unreachable!(),
-                                };
-                                ui_button(
-                                    discard_field.clone(),
-                                    ButtonVariant::Ghost,
-                                    ButtonSize::Sm,
-                                    move || {
-                                        let (message, dirty) = state.with(|s| {
-                                            let Some(session) = s.session.as_ref() else {
-                                                return (s.t("pending.no_workspace"), s.is_dirty());
-                                            };
-                                            let binding = preview_binding(session);
-                                            let preview = session.preview_discard(scope.clone());
-                                            let Ok(confirmation) =
-                                                bind_discard_confirmation(&binding, preview)
-                                            else {
-                                                let message = s.t("pending.discard_stale");
-                                                s.status_message = Some((message.clone(), true));
-                                                return (message, s.is_dirty());
-                                            };
-                                            let current_preview =
-                                                session.preview_discard(scope.clone());
-                                            if !confirm_bound_discard(
-                                                &binding,
-                                                &confirmation,
-                                                &current_preview,
-                                            ) {
-                                                let message = s.t("pending.discard_stale");
-                                                s.status_message = Some((message.clone(), true));
-                                                return (message, s.is_dirty());
+                            .child({
+                                let locate_file = row_key.file_id;
+                                let locate_field_id = FieldId::new(row_key.field_id.clone());
+                                let locate_record = row_key.record_id.map(OpaqueRecordId);
+                                let discard_slot = if discard_scope_unavailable(&row_scope) {
+                                    text(state.with(|s| s.t("pending.discard_unavailable")))
+                                        .text_xs()
+                                        .text_color(colors::TEXT_MUTED)
+                                        .into_element()
+                                } else {
+                                    let scope = match &row_scope {
+                                        PendingDiscardScope::Field(_) => DiscardScope::Field {
+                                            file_id: FileId(row_key.file_id),
+                                            field_id: FieldId::new(row_key.field_id.clone()),
+                                            record_id: row_key.record_id.map(OpaqueRecordId),
+                                        },
+                                        PendingDiscardScope::File(file_id) => {
+                                            DiscardScope::Document {
+                                                file_id: FileId(*file_id),
                                             }
-                                            s.discard_scope(scope.clone());
-                                            s.sync_active_save_file();
-                                            s.refresh_toolbar_snapshot();
-                                            s.status_message.clone().unwrap_or_default()
-                                        });
-                                        status_text.set(Some((message, dirty)));
-                                        is_dirty.set(dirty);
-                                        changes_revision.update(|value| {
-                                            *value = value.wrapping_add(1);
-                                        });
-                                        drafts_revision.update(|value| {
-                                            *value = value.wrapping_add(1);
-                                        });
-                                    },
-                                )
-                                .into_element()
+                                        }
+                                        PendingDiscardScope::Unsupported => unreachable!(),
+                                    };
+                                    ui_button(
+                                        discard_field.clone(),
+                                        ButtonVariant::Ghost,
+                                        ButtonSize::Sm,
+                                        move || {
+                                            let (message, dirty) = state.with(|s| {
+                                                let Some(session) = s.session.as_ref() else {
+                                                    return (
+                                                        s.t("pending.no_workspace"),
+                                                        s.is_dirty(),
+                                                    );
+                                                };
+                                                let binding = preview_binding(session);
+                                                let preview =
+                                                    session.preview_discard(scope.clone());
+                                                let Ok(confirmation) =
+                                                    bind_discard_confirmation(&binding, preview)
+                                                else {
+                                                    let message = s.t("pending.discard_stale");
+                                                    s.status_message =
+                                                        Some((message.clone(), true));
+                                                    return (message, s.is_dirty());
+                                                };
+                                                let current_preview =
+                                                    session.preview_discard(scope.clone());
+                                                if !confirm_bound_discard(
+                                                    &binding,
+                                                    &confirmation,
+                                                    &current_preview,
+                                                ) {
+                                                    let message = s.t("pending.discard_stale");
+                                                    s.status_message =
+                                                        Some((message.clone(), true));
+                                                    return (message, s.is_dirty());
+                                                }
+                                                s.discard_scope(scope.clone());
+                                                s.sync_active_save_file();
+                                                s.refresh_toolbar_snapshot();
+                                                s.status_message.clone().unwrap_or_default()
+                                            });
+                                            status_text.set(Some((message, dirty)));
+                                            is_dirty.set(dirty);
+                                            changes_revision.update(|value| {
+                                                *value = value.wrapping_add(1);
+                                            });
+                                            drafts_revision.update(|value| {
+                                                *value = value.wrapping_add(1);
+                                            });
+                                        },
+                                    )
+                                    .into_element()
+                                };
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(ui_button(
+                                        locate_label.clone(),
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Sm,
+                                        move || {
+                                            state.with(|s| {
+                                                s.locate_field(
+                                                    Some(FileId(locate_file)),
+                                                    Some(&locate_field_id),
+                                                    locate_record,
+                                                );
+                                            });
+                                            file_revision.update(|value| {
+                                                *value = value.wrapping_add(1);
+                                            });
+                                        },
+                                    ))
+                                    .child(discard_slot)
                             }),
                     );
                 }
@@ -763,18 +944,8 @@ pub fn pending_changes_pane(
                             ButtonVariant::Secondary,
                             ButtonSize::Sm,
                             move || {
-                                let (message, dirty) = state.with(|s| {
-                                    s.discard_scope(DiscardScope::Document { file_id: fid });
-                                    (s.status_message.clone(), s.is_dirty())
-                                });
-                                status_text.set(message);
-                                is_dirty.set(dirty);
-                                changes_revision.update(|value| {
-                                    *value = value.wrapping_add(1);
-                                });
-                                drafts_revision.update(|value| {
-                                    *value = value.wrapping_add(1);
-                                });
+                                discard_file_target.set(Some(fid));
+                                confirm_discard_file.set(true);
                             },
                         )))
                         .child(rows),

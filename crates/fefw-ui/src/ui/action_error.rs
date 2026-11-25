@@ -10,7 +10,7 @@ use nsh_core::prelude::*;
 
 use super::readonly_state::{apply_placeholders, localized_readonly_detail, readonly_placeholders};
 use crate::theme::{colors, spacing};
-use crate::ui::{EvidenceReason, ReadOnlyReason, ReadOnlyState, StateTone, UnknownReason};
+use crate::ui::{ReadOnlyReason, ReadOnlyState, StateTone, UnknownReason};
 
 /// A request or worker token carried by an action error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -366,13 +366,6 @@ fn action_error_detail_key(error: &ActionError) -> &'static str {
                         "editor.readonly.unknown_reason.missing_catalog_unknown"
                     }
                 }
-            },
-            ReadOnlyState::EvidenceRequired { reason } => match reason {
-                EvidenceReason::FormatProfile { .. } => "editor.readonly.evidence.format_profile",
-                EvidenceReason::Scope { .. } => "editor.readonly.evidence.scope",
-                EvidenceReason::Field { .. } => "editor.readonly.evidence.field",
-                EvidenceReason::Catalog { .. } => "editor.readonly.evidence.catalog",
-                EvidenceReason::ReadBack { .. } => "editor.readonly.evidence.read_back",
             },
         },
         ActionError::Validation(validation) => match &validation.reason {

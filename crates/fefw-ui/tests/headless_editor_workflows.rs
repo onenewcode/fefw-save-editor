@@ -142,29 +142,35 @@ fn unit_lifecycle_numeric_stats_and_mastery_actions_publish() -> Result<(), Stri
     headless.wait_for("text:/The change was applied/")?;
     headless.wait_for("Unsaved Changes")?;
 
-    // Growth and masteries no longer expose unverified writer batches. Their evidence reason
-    // remains readable while the unit record is selected.
+    // Growth and masteries expose format-safe writers for this unit record.
     headless.press("role:tab[Overview & Growth]")?;
-    headless.wait_for("text:/Read-back evidence is required for 9 Gained Combat Attributes/")?;
-    headless.press("role:tab[Masteries]")?;
-    headless.wait_for("text:/Read-back evidence is required for Skill & Weapon Proficiencies/")?;
+    headless.wait_for("9 Gained Combat Attributes")?;
     assert!(
-        !headless
-            .screen()
-            .matches("role:button[All Gained +50 (God Mode)]")?,
-        "unverified gained-stat writers must not be reachable"
+        headless.screen().enabled("role:button[Set All 9 to 50…]")?,
+        "format-safe gained-stat presets must stay reachable"
     );
+    headless.press("role:tab[Masteries]")?;
+    headless.wait_for("Skill & Weapon Proficiencies")?;
+    // A record with no mastery entries must not offer a preset that has nothing to raise.
     assert!(
-        !headless.screen().matches("role:button[Max All (S+)]")?,
-        "unverified mastery batch writers must not be reachable"
+        !headless.screen().enabled("role:button[Max All to 2560…]")?,
+        "a mastery preset must stay disabled for a record without masteries"
+    );
+
+    // The original record does have masteries, so its format-safe preset stays reachable.
+    headless.press("role:button >> text:/^#01$/")?;
+    headless.wait_for("Skill & Weapon Proficiencies")?;
+    assert!(
+        headless.screen().enabled("role:button[Max All to 2560…]")?,
+        "format-safe mastery presets must stay reachable"
     );
 
     // Returning to an existing record keeps the selection stable across section switches.
     headless.press("role:button >> text:/^#01$/")?;
     headless.press("role:tab[Masteries]")?;
-    headless.wait_for("text:/Read-back evidence is required for Skill & Weapon Proficiencies/")?;
+    headless.wait_for("Skill & Weapon Proficiencies")?;
     headless.press("role:tab[Overview & Growth]")?;
-    headless.wait_for("text:/Read-back evidence is required for 9 Gained Combat Attributes/")?;
+    headless.wait_for("9 Gained Combat Attributes")?;
     headless.wait_for("label:Level")?;
 
     headless.press("id:roster-delete >> role:button")?;
@@ -215,13 +221,24 @@ fn convoy_partitions_held_rows_search_and_read_only_plan_are_operational() -> Re
     headless.wait_for("No convoy slots match the current filter or search.")?;
     headless.press("role:radio[All] >> nth=0")?;
     headless.wait_for("Page 1 of 1")?;
-    headless.wait_for("text:/Metadata for main\\/Transporter\\/TransporterData is unavailable/")?;
-    headless.wait_for("text:/Plan preview only/")?;
+    // The synthetic fixture has no stack rule for its held item and its quantity is 5, so the
+    // row states the quantity anomaly first; the detail panel then states the unknown rule
+    // instead of guessing a partition.
+    headless.wait_for("text:/Qty 5 ≠ 1 · preserved read-only/")?;
+    assert!(
+        !headless
+            .screen()
+            .matches("text:/Rule unknown|规则未知|規則不明/")?,
+        "the row must not claim a stack rule the catalog cannot supply"
+    );
+    headless.press("role:button[/^#1 /]")?;
+    headless.wait_for("Slot details")?;
+    headless.wait_for("text:/no stackability rule metadata/")?;
+    headless.wait_for("text:/Plan preview/")?;
     for selector in [
         "role:button[Max All Quantities (99x)]",
         "role:button[Auto-Repair & Defragment]",
         "role:button[Repair]",
-        "role:button[Clear]",
     ] {
         assert!(
             !headless.screen().matches(selector)?,
@@ -229,17 +246,18 @@ fn convoy_partitions_held_rows_search_and_read_only_plan_are_operational() -> Re
         );
     }
 
-    headless.press("role:button[/^#1 /]")?;
-    headless.wait_for("Slot details")?;
-    headless.wait_for("Plan preview")?;
     headless.wait_for("Copies to add")?;
     assert!(
-        !headless.screen().enabled("role:button[Apply]")?,
-        "Apply must stay disabled without a verified writer"
+        headless.screen().enabled("role:button[Preview]")?,
+        "the preview action stays reachable so the rejection is observable"
     );
     headless.press("role:button[Preview]")?;
     headless.wait_for("text:/unknown stackability rule/")?;
     headless.wait_for("text:/no slot was changed/")?;
+    assert!(
+        !headless.screen().enabled("role:button[Apply]")?,
+        "a rejected preview must not enable Apply"
+    );
     assert!(
         !headless.screen().matches("text:/Unsaved Changes/")?,
         "a preview must not publish a pending change"
@@ -523,8 +541,12 @@ fn convoy_quantity_anomaly_is_read_only_and_has_no_clear_writer() -> Result<(), 
     headless.wait_for("text:/Qty 5 ≠ 1 · preserved read-only/")?;
     headless.wait_for("text:/preserved read-only/")?;
     assert!(
-        !headless.screen().matches("role:button[Clear]")?,
-        "the anomaly must not expose a legacy clear writer"
+        !headless.screen().enabled("role:button[Clear] >> nth=0")?,
+        "an anomalous quantity must not expose a clear writer"
+    );
+    assert!(
+        !headless.screen().enabled("role:button[Replace] >> nth=0")?,
+        "an anomalous quantity must not expose a replace writer"
     );
     assert!(
         !headless.screen().matches("label:Quantity (1–99) 1")?,
@@ -593,6 +615,8 @@ fn economy_campaign_controls_are_operational() -> Result<(), String> {
     headless.wait_for("Treasury & Game Currencies")?;
 
     headless.press("role:button[Max All Currencies]")?;
+    headless.wait_for("role:dialog[Max All Currencies]")?;
+    headless.press("role:dialog[Max All Currencies] >> role:button[Confirm]")?;
     headless.wait_for("text:/The change was applied/")?;
 
     headless.press("role:radio[Hard]")?;
@@ -634,6 +658,8 @@ fn economy_max_all_resets_mounted_currency_drafts() -> Result<(), String> {
     headless.clear("label:Karma Shards")?;
     headless.type_text("label:Karma Shards", "12")?;
     headless.press("role:button[Max All Currencies]")?;
+    headless.wait_for("role:dialog[Max All Currencies]")?;
+    headless.press("role:dialog[Max All Currencies] >> role:button[Confirm]")?;
     headless.wait_for("text:/The change was applied/")?;
     assert_eq!(
         headless.screen().input_text("label:Gold Treasury")?,
@@ -666,6 +692,8 @@ fn economy_max_all_resets_mounted_currency_drafts() -> Result<(), String> {
     headless.type_text("label:Gold Treasury", "123")?;
     headless.wait_for("Unsaved Changes")?;
     headless.press("role:button[Max All Currencies]")?;
+    headless.wait_for("role:dialog[Max All Currencies]")?;
+    headless.press("role:dialog[Max All Currencies] >> role:button[Confirm]")?;
     headless.wait_for("text:/The change was applied/")?;
     headless.wait_for_gone("Unsaved Changes", Duration::from_secs(3))?;
     assert_eq!(
@@ -698,13 +726,15 @@ fn supports_and_flags_expose_working_search_filters_and_actions() -> Result<(), 
         "the S filter must keep the query and return no achieved conversations"
     );
     headless.press("role:button[Max All Affinity Points (3200)]")?;
+    headless.wait_for("role:dialog[Max All Affinity Points (3200)]")?;
+    headless.press("role:dialog[Max All Affinity Points (3200)] >> role:button[Confirm]")?;
+    headless.wait_for("text:/Support points applied to pending changes/")?;
     assert!(
-        !headless
+        headless
             .screen()
             .enabled("role:button[Unlock All C/B/A/S Conversations]")?,
-        "conversation batch unlock must stay disabled without a typed capability"
+        "a verified support fixture exposes both conversation directions"
     );
-    headless.wait_for("text:/Conversation batch unlock is unavailable/")?;
 
     headless.press("role:button[Flags]")?;
     headless.wait_for("Flag Registry Explorer")?;
@@ -725,14 +755,14 @@ fn supports_and_flags_expose_working_search_filters_and_actions() -> Result<(), 
 }
 
 #[test]
-fn unknown_numeric_and_boolean_flags_are_read_only_with_no_toggle() -> Result<(), String> {
+fn numeric_flags_stay_read_only_while_narrow_booleans_toggle() -> Result<(), String> {
     let app = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let path = app.workspace().expect("synthetic workspace").join("Auto");
     let mut save = fefw_core::domain::SaveFile::from_file(&path).map_err(|e| e.to_string())?;
     save.set_flag(0x0000_0010, 1)
         .map_err(|error| error.to_string())?;
-    // The synthetic 0xABCD0101 flag carries an exact numeric value; this added 0/1 flag
-    // would be boolean-shaped but has no typed write capability.
+    // The synthetic 0xABCD0101 flag carries an exact numeric value; this added flag is a
+    // narrow 0/1 entry, which is the only shape that admits a boolean write.
     save.save_atomic(&path, 3)
         .map_err(|error| error.to_string())?;
     let _guard = app;
@@ -741,18 +771,29 @@ fn unknown_numeric_and_boolean_flags_are_read_only_with_no_toggle() -> Result<()
     headless.press("role:button[Flags]")?;
     headless.wait_for("Flag Registry Explorer")?;
     headless.wait_for("text:/Numeric flag — read only/")?;
+    // The fixture also carries the narrow 0x00000010 flag, so the numeric check is scoped to
+    // that flag's own row instead of the whole screen.
+    headless.type_text("Search flag name or 0xHash…", "ABCD")?;
+    headless.wait_for("text:/0xABCD0101/")?;
     assert!(
-        !headless.screen().texts().contains(&"Toggle"),
-        "an unverified flag must not expose an executable Toggle"
+        !headless.screen().texts().contains(&"Set on")
+            && !headless.screen().texts().contains(&"Set off"),
+        "a numeric flag must not expose a directional boolean writer"
     );
 
+    headless.clear("Search flag name or 0xHash…")?;
     headless.type_text("Search flag name or 0xHash…", "0x00000010")?;
-    headless.wait_for("text:/Unverified value · 1/")?;
-    headless.wait_for("text:/Semantics unverified — read only/")?;
+    headless.wait_for("text:/Flag 0x00000010/")?;
+    headless.wait_for("role:button[Set off]")?;
     assert!(
-        !headless.screen().texts().contains(&"Toggle"),
-        "an unverified boolean must not expose an executable Toggle"
+        headless.screen().enabled("role:button[Set off]")?,
+        "a narrow 0/1 flag must expose its verified set-off direction"
     );
+
+    headless.press("role:button[Set off]")?;
+    headless.wait_for("text:/Flag state updated./")?;
+    headless.wait_for("role:button[Set on]")?;
+    headless.wait_for("text:/Inactive/")?;
     Ok(())
 }
 
@@ -1045,7 +1086,7 @@ fn support_point_drafts_survive_navigation_and_presets() -> Result<(), String> {
     support::select_next_file(&mut headless)?;
     headless.wait_for("text:/Chapter_One/")?;
     support::select_auto_file(&mut headless)?;
-    headless.wait_for(r"text:/Auto \(1/4\)/")?;
+    headless.wait_for(r"text:/File: Auto/")?;
     headless.press("role:button[Supports]")?;
     headless.wait_for(input)?;
     assert_eq!(
@@ -1085,6 +1126,8 @@ fn support_point_drafts_survive_navigation_and_presets() -> Result<(), String> {
 
     // Max All must replace stale drafts and the mounted widgets must show 3200.
     headless.press("role:button[Max All Affinity Points (3200)]")?;
+    headless.wait_for("role:dialog[Max All Affinity Points (3200)]")?;
+    headless.press("role:dialog[Max All Affinity Points (3200)] >> role:button[Confirm]")?;
     headless.wait_for("text:/Support points applied to pending changes/")?;
     headless.press("role:button >> text:/^Changes/")?;
     let after_preset = headless.screen().texts().join("\n");
@@ -1212,13 +1255,12 @@ fn carried_items_preview_only_and_forged_entries_are_blocked() -> Result<(), Str
         "an extended 0x61 entry must not expose Swap"
     );
     assert!(
-        !headless
+        headless
             .screen()
             .enabled("role:button[/^Remove/] >> nth=0")?,
-        "an extended 0x61 entry must not expose Remove"
+        "an extended entry can still be removed with its explicit loss preview"
     );
-    headless
-        .wait_for("role:button[/Read-back evidence is required for Carried Equipment & Items/]")?;
+    headless.wait_for("text:/Extra state/")?;
 
     headless.press("role:button[Add] >> nth=0")?;
     headless.wait_for("Search item name or id")?;
@@ -1229,10 +1271,9 @@ fn carried_items_preview_only_and_forged_entries_are_blocked() -> Result<(), Str
     headless.press("id:item-option-0")?;
     headless.wait_for("role:button[/^Apply/]")?;
     assert!(
-        !headless.screen().enabled("role:button[/^Apply/]")?,
-        "preview-only carried-item Apply must stay disabled"
+        headless.screen().enabled("role:button[/^Apply/]")?,
+        "a carried-item add is a format-safe write and must be applicable"
     );
-    headless.wait_for("text:/Read-back evidence is required for Carried Equipment & Items/")?;
     headless.press("role:button[Cancel] >> nth=0")?;
     headless.wait_for_gone("Search item name or id", Duration::from_secs(3))?;
 
@@ -1283,13 +1324,13 @@ fn learned_skill_add_is_preview_only_and_unknown_categories_cannot_confirm() -> 
     headless.press("id:skill-option-0")?;
     headless.wait_for("role:button[/^Apply/]")?;
     assert!(
-        !headless.screen().enabled("role:button[/^Apply/]")?,
-        "preview-only learned-skill Apply must stay disabled"
+        headless.screen().enabled("role:button[/^Apply/]")?,
+        "a learned-list add is a format-safe write and must be applicable"
     );
-    headless.wait_for("text:/Read-back evidence is required for Combat arts & skills/")?;
     headless.press("role:button[Cancel] >> nth=0")?;
     headless.wait_for_gone("Search skill name or id", Duration::from_secs(3))?;
 
+    // Cancelling the picker must not publish the selection.
     headless.press("role:button >> text:/^Changes/")?;
     headless.wait_for("No Pending Changes")?;
     let saved = fefw_core::domain::SaveFile::from_file(
@@ -1382,10 +1423,9 @@ fn skill_entry_edit_previews_without_persisting() -> Result<(), String> {
     headless.press("id:skill-option-0")?;
     headless.wait_for("role:button[/^Apply/]")?;
     assert!(
-        !headless.screen().enabled("role:button[/^Apply/]")?,
-        "preview-only equipped-skill Apply must stay disabled"
+        headless.screen().enabled("role:button[/^Apply/]")?,
+        "an equipped-skill replacement is a format-safe write and must be applicable"
     );
-    headless.wait_for("text:/Read-back evidence is required for Combat arts & skills/")?;
     headless.press("role:button[Cancel] >> nth=0")?;
     headless.wait_for_gone("Search skill name or id", Duration::from_secs(3))?;
 
@@ -1513,13 +1553,12 @@ fn skill_picker_supports_keyboard_selection_and_escape() -> Result<(), String> {
     headless.press_key("return")?;
     headless.wait_for("role:button[/^Apply/]")?;
     assert!(
-        !headless.screen().enabled("role:button[/^Apply/]")?,
-        "keyboard preview must not enable the evidence-gated Apply action"
+        headless.screen().enabled("role:button[/^Apply/]")?,
+        "keyboard selection must reach the same format-safe Apply action"
     );
-    headless.wait_for("text:/Read-back evidence is required for Combat arts & skills/")?;
     assert!(
         !headless.screen().matches("text:/Unsaved Changes/")?,
-        "keyboard preview must not publish a skill change"
+        "selecting a candidate must not publish a skill change before Apply"
     );
 
     // Escape closes the picker while focus is inside it.
@@ -1576,7 +1615,7 @@ fn skill_picker_cancel_keeps_its_trigger_reachable() -> Result<(), String> {
     headless.press_key("down")?;
     headless.press_key("return")?;
     headless.wait_for("role:button[/^Apply/]")?;
-    assert!(!headless.screen().enabled("role:button[/^Apply/]")?);
+    assert!(headless.screen().enabled("role:button[/^Apply/]")?);
 
     // The in-row Cancel button closes the picker and keeps focus for Return to reopen it.
     headless.press("role:button[Cancel] >> nth=0")?;
@@ -1619,10 +1658,9 @@ fn skill_picker_autofocuses_its_search_field() -> Result<(), String> {
     headless.press_key("return")?;
     headless.wait_for("role:button[/^Apply/]")?;
     assert!(
-        !headless.screen().enabled("role:button[/^Apply/]")?,
-        "the autofocused keyboard path must remain preview-only"
+        headless.screen().enabled("role:button[/^Apply/]")?,
+        "the autofocused keyboard path must reach the format-safe Apply action"
     );
-    headless.wait_for("text:/Read-back evidence is required for Combat arts & skills/")?;
     headless.press_key("escape")?;
     headless.wait_for_gone("Search skill name or id", Duration::from_secs(3))?;
     assert!(!headless.screen().matches("text:/Unsaved Changes/")?);
@@ -1765,12 +1803,12 @@ fn unit_numeric_drafts_survive_record_switches() -> Result<(), String> {
     headless.type_text("label:EXP", "9999")?;
     headless.wait_for(r"text:/Changes \(2\)/")?;
 
-    // Evidence-gated fields are read-only; the legal numeric drafts remain the only writers.
+    // Gained stats are format-safe writers, so their fields stay editable next to the drafts.
     headless.press("role:tab[Overview & Growth]")?;
-    headless.wait_for("text:/Read-back evidence is required for 9 Gained Combat Attributes/")?;
+    headless.wait_for("9 Gained Combat Attributes")?;
     assert!(
-        !headless.screen().matches("label:Strength")?,
-        "an evidence-gated stat must not expose a raw writer"
+        headless.screen().matches("label:Strength")?,
+        "a format-safe gained stat must expose its own numeric writer"
     );
     headless.press("role:tab[Overview & Growth]")?;
 
@@ -1803,7 +1841,7 @@ fn unit_numeric_drafts_survive_record_switches() -> Result<(), String> {
         "a draft must not leak into another file"
     );
     support::select_auto_file(&mut headless)?;
-    headless.wait_for(r"text:/Auto \(1/4\)/")?;
+    headless.wait_for(r"text:/File: Auto/")?;
     headless.press("role:button[Units]")?;
     headless.wait_for("label:Level")?;
     assert_eq!(
@@ -1912,6 +1950,9 @@ fn pending_changes_shows_and_discards_unit_drafts() -> Result<(), String> {
     headless.press("role:button >> text:/^Changes/")?;
     headless.wait_for("Unsettled inputs")?;
     headless.press("role:button[Discard All]")?;
+    headless.wait_for("role:dialog[Discard Every Pending Change?]")?;
+    headless
+        .press("role:dialog[Discard Every Pending Change?] >> role:button[Discard All Changes]")?;
     headless.wait_for("No Pending Changes")?;
     assert!(
         !headless.screen().matches("role:button[Discard Draft]")?,
@@ -1926,12 +1967,10 @@ fn stat_presets_clear_stale_restored_drafts() -> Result<(), String> {
     let mut headless = start_headless();
 
     headless.press("role:tab[Overview & Growth]")?;
-    headless.wait_for("text:/Read-back evidence is required for 9 Gained Combat Attributes/")?;
+    headless.wait_for("9 Gained Combat Attributes")?;
     assert!(
-        !headless
-            .screen()
-            .matches("role:button[All Gained +50 (God Mode)]")?,
-        "an unverified stat preset must not be reachable"
+        headless.screen().enabled("role:button[Set All 9 to 50…]")?,
+        "the format-safe stat preset must be reachable"
     );
     headless.press("role:tab[Overview & Growth]")?;
 
@@ -2026,6 +2065,9 @@ fn discard_all_clears_drafts_across_the_directory() -> Result<(), String> {
     headless.wait_for("text:/Auto.*Level/")?;
     headless.wait_for("text:/150/")?;
     headless.press("role:button[Discard All]")?;
+    headless.wait_for("role:dialog[Discard Every Pending Change?]")?;
+    headless
+        .press("role:dialog[Discard Every Pending Change?] >> role:button[Discard All Changes]")?;
     headless.wait_for("No Pending Changes")?;
     support::select_auto_file(&mut headless)?;
     headless.press("role:button[Units]")?;
@@ -2055,7 +2097,7 @@ fn leaving_the_folder_protects_inactive_file_drafts() -> Result<(), String> {
     headless.wait_for_gone("Change Save Folder?", Duration::from_secs(5))?;
 
     support::select_auto_file(&mut headless)?;
-    headless.wait_for(r"text:/Auto \(1/4\)/")?;
+    headless.wait_for(r"text:/File: Auto/")?;
     headless.press("role:button[Units]")?;
     headless.wait_for("label:Level")?;
     assert_eq!(
@@ -2190,23 +2232,23 @@ fn mastery_drafts_survive_record_switches_and_presets() -> Result<(), String> {
     let mut headless = start_headless();
 
     headless.press("role:tab[Masteries]")?;
-    headless.wait_for("text:/Read-back evidence is required for Skill & Weapon Proficiencies/")?;
+    headless.wait_for("Skill & Weapon Proficiencies")?;
     assert!(
-        !headless.screen().matches("label:Swords")?,
-        "existing mastery must not expose an unverified writer"
+        headless.screen().matches("label:Sword")?,
+        "existing mastery rows must expose their own numeric writer"
     );
     assert!(
-        !headless.screen().matches("role:button[Max All (S+)]")?,
-        "existing mastery must not expose an unverified batch writer"
+        headless.screen().enabled("role:button[Max All to 2560…]")?,
+        "existing mastery rows must expose the format-safe batch preset"
     );
 
     headless.press("role:button >> text:/^#02$/")?;
     headless.press("role:button >> text:/^#01$/")?;
-    headless.wait_for("text:/Read-back evidence is required for Skill & Weapon Proficiencies/")?;
+    headless.wait_for("Skill & Weapon Proficiencies")?;
     headless.press("role:tab[Overview & Growth]")?;
-    headless.wait_for("text:/Read-back evidence is required for 9 Gained Combat Attributes/")?;
+    headless.wait_for("9 Gained Combat Attributes")?;
     headless.press("role:tab[Masteries]")?;
-    headless.wait_for("text:/Read-back evidence is required for Skill & Weapon Proficiencies/")?;
+    headless.wait_for("Skill & Weapon Proficiencies")?;
     headless.press("role:tab[Overview & Growth]")?;
     headless.wait_for("label:Level")?;
     Ok(())
@@ -2218,12 +2260,10 @@ fn noop_stat_preset_clears_draft_and_dirty_state() -> Result<(), String> {
     let mut headless = start_headless();
 
     headless.press("role:tab[Overview & Growth]")?;
-    headless.wait_for("text:/Read-back evidence is required for 9 Gained Combat Attributes/")?;
+    headless.wait_for("9 Gained Combat Attributes")?;
     assert!(
-        !headless
-            .screen()
-            .matches("role:button[All Gained +50 (God Mode)]")?,
-        "an unverified stat preset must not be reachable"
+        headless.screen().enabled("role:button[Set All 9 to 50…]")?,
+        "the format-safe stat preset must be reachable"
     );
     headless.press("role:tab[Overview & Growth]")?;
     headless.wait_for("label:Level")?;
@@ -2260,6 +2300,9 @@ fn discard_all_clears_legacy_economy_drafts() -> Result<(), String> {
     headless.wait_for("text:/Campaign Playthrough/")?;
     headless.wait_for("text:/150/")?;
     headless.press("role:button[Discard All]")?;
+    headless.wait_for("role:dialog[Discard Every Pending Change?]")?;
+    headless
+        .press("role:dialog[Discard Every Pending Change?] >> role:button[Discard All Changes]")?;
     headless.wait_for("No Pending Changes")?;
     assert!(
         !headless.screen().matches("text:/Unsaved Changes/")?,
@@ -2293,7 +2336,7 @@ fn discarding_one_file_keeps_visible_legacy_drafts() -> Result<(), String> {
     headless.wait_for("text:/The change was applied/")?;
     // Return to Auto so the document being discarded is inactive.
     support::select_auto_file(&mut headless)?;
-    headless.wait_for(r"text:/Auto \(1/4\)/")?;
+    headless.wait_for(r"text:/File: Auto/")?;
 
     headless.press("role:button >> text:/^Changes/")?;
     headless.wait_for("role:button[/Discard Changes in Chapter_One/]")?;
@@ -2302,6 +2345,9 @@ fn discarding_one_file_keeps_visible_legacy_drafts() -> Result<(), String> {
         "the legacy draft must use its localized label, not a raw key"
     );
     headless.press("role:button[/Discard Changes in Chapter_One/]")?;
+    headless.wait_for("role:dialog[Discard Changes in This File?]")?;
+    headless
+        .press("role:dialog[Discard Changes in This File?] >> role:button[Discard File Changes]")?;
     headless.wait_for("Unsettled inputs")?;
     assert!(
         headless.screen().matches("text:/150/")?,
@@ -2330,7 +2376,7 @@ fn inactive_drafts_block_directory_save_until_resolved() -> Result<(), String> {
     headless.clear("label:Level")?;
     headless.type_text("label:Level", "150")?;
     support::select_auto_file(&mut headless)?;
-    headless.wait_for(r"text:/Auto \(1/4\)/")?;
+    headless.wait_for(r"text:/File: Auto/")?;
     headless.press("role:button >> text:/^Changes/")?;
     headless.wait_for(r"text:/Changes \(2\)/")?;
     assert!(!headless.screen().enabled("role:button[Save All]")?);
@@ -2431,15 +2477,11 @@ fn numeric_fields_state_their_range_and_keep_invalid_drafts() -> Result<(), Stri
     headless.wait_for("Character Roster")?;
     // The writable field itself states what it accepts instead of hiding the range in its label.
     headless.wait_for("1–99")?;
-    assert!(
-        !headless.screen().matches("label:Strength")?,
-        "an evidence-gated gained stat must not advertise a numeric writer range"
-    );
     headless.press("role:tab[Overview & Growth]")?;
-    headless.wait_for("text:/Read-back evidence is required for 9 Gained Combat Attributes/")?;
+    headless.wait_for("9 Gained Combat Attributes")?;
     assert!(
-        !headless.screen().matches("0–999")?,
-        "a read-only growth section must not advertise a numeric writer range"
+        headless.screen().matches("text:/0–50 · Enter to apply/")?,
+        "a format-safe gained stat must advertise its numeric writer range"
     );
     headless.press("role:tab[Overview & Growth]")?;
 
@@ -4233,7 +4275,7 @@ fn toolbar_names_the_edited_file_even_when_slot_zero_is_read_only() -> Result<()
 
     // `00-notes.txt` sorts first and is not editable; the editor opens `Auto` instead, so the
     // toolbar must name `Auto` rather than the first slot.
-    headless.wait_for("text:/Auto \\(2/5\\)/")?;
+    headless.wait_for("text:/File: Auto/")?;
     assert!(
         !headless.screen().matches("text:/saves \\/ 00-notes/")?,
         "the toolbar must not display the first slot instead of the edited file"
@@ -4295,13 +4337,12 @@ fn item_picker_supports_keyboard_selection_and_escape() -> Result<(), String> {
     headless.press_key("return")?;
     headless.wait_for("role:button[/^Apply/]")?;
     assert!(
-        !headless.screen().enabled("role:button[/^Apply/]")?,
-        "preview-only item Apply must stay disabled"
+        headless.screen().enabled("role:button[/^Apply/]")?,
+        "a carried-item add is a format-safe write and must be applicable"
     );
-    headless.wait_for("text:/Read-back evidence is required for Carried Equipment & Items/")?;
     assert!(
         !headless.screen().matches("text:/Unsaved Changes/")?,
-        "choosing an item must not publish a carried-item change"
+        "choosing an item must not publish a carried-item change before Apply"
     );
     headless.press_key("escape")?;
     headless.wait_for_gone("Search item name or id", Duration::from_secs(2))?;

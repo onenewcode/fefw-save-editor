@@ -21,9 +21,10 @@ use crate::components::{
     render_welcome_screen, render_workspace_shell,
 };
 use crate::i18n::{EditorLabels, UiI18n};
-use crate::state::{ActiveView, AppState, Tab};
+use crate::state::{ActiveView, AppState, JobOutcome, Tab, dispatch};
 use crate::theme::colors;
 use crate::views::convoy::{ConvoyPartition, ConvoyViewStateKey, ConvoyViewStatePort};
+
 /// Search/category/page position for a paginated domain table, retained per file.
 #[derive(Clone)]
 struct TableViewState {
@@ -528,44 +529,112 @@ pub fn FefwSaveEditorApp(
         state.with(|s| s.refresh_toolbar_snapshot());
     });
     // Every folder entry point uses one load path so a successful open resets view state exactly once.
+    // The recovery/capture/first-baseline work runs on a blocking worker: a large workspace
+    // must not hold the engine turn, and the adapter installs the owned result back on it.
+    // The completion is spawned under the app root, so cancelling the path dialog while the
+    // worker runs can never drop the install and strand the busy flag.
+    let root_owner = Owner::current();
     let convoy_view_state_for_load = Rc::clone(&convoy_view_state);
     let load_supports_view_states = Rc::clone(&supports_view_states);
-    let load_folder: Rc<dyn Fn(PathBuf) -> Result<(), String>> = Rc::new(move |folder: PathBuf| {
-        let (loaded, status, dirty) = state.with(|s| {
-            let loaded = s.load_folder(folder);
-            (loaded, s.status_message.clone(), s.is_dirty())
+    let load_folder: Rc<dyn Fn(PathBuf)> = Rc::new(move |folder: PathBuf| {
+        folder_dialog_path.set(folder.display().to_string());
+        let job = match state.with(|s| s.begin_open(folder.clone())) {
+            Ok(job) => job,
+            Err(message) => {
+                // Keep the refusal reason: a busy workspace names the operation that owns it.
+                tracing::warn!(%message, "opening the save folder was refused");
+                status_text.set(Some((message.clone(), true)));
+                folder_dialog_error.set(Some(message));
+                folder_dialog_open.set(true);
+                return;
+            }
+        };
+        let announced = state.with(|s| {
+            s.status_message = Some((s.t("status.open_in_progress"), false));
+            s.status_message.clone()
         });
-        status_text.set(status.clone());
-        if !loaded {
-            return Err(status
-                .map(|(message, _)| message)
-                .unwrap_or_else(|| state.with(|s| s.t("status.open_failed"))));
-        }
-        roster_queries.borrow_mut().clear();
-        roster_query_file.set(None);
-        roster_search.set(String::new());
-        roster_sorts.borrow_mut().clear();
-        roster_sort_file.set(None);
-        roster_scrolls.get_untracked().borrow_mut().clear();
-        convoy_states.borrow_mut().clear();
-        convoy_tracked.set(None);
-        convoy_view_state_for_load.clear();
-        flags_states.borrow_mut().clear();
-        flags_tracked.set(None);
-        supports_states.borrow_mut().clear();
-        supports_tracked.set(None);
-        load_supports_view_states.borrow_mut().clear();
-        supports_view_tracked.set(None);
-        supports_selected_char.set(None);
-        supports_scroll_offset.set(0.0);
-        history_search.set(String::new());
-        history_sort_descending.set(true);
-        has_save.set(true);
-        is_dirty.set(dirty);
-        active_tab.set(Tab::Units);
-        active_view.set(ActiveView::Editor(Tab::Units));
-        file_revision.update(|value| *value = value.wrapping_add(1));
-        Ok(())
+        status_text.set(announced);
+
+        // `Signal` handles are copyable; the per-file state maps are shared with the root
+        // and are cloned for this task so the completion can reset them exactly once.
+        let roster_queries = Rc::clone(&roster_queries);
+        let roster_sorts = Rc::clone(&roster_sorts);
+        let convoy_states = Rc::clone(&convoy_states);
+        let convoy_view_state = Rc::clone(&convoy_view_state_for_load);
+        let flags_states = Rc::clone(&flags_states);
+        let supports_states = Rc::clone(&supports_states);
+        let load_supports_view_states = Rc::clone(&load_supports_view_states);
+
+        root_owner.run(|| {
+            dispatch(
+                move || job.execute(),
+                move |outcome| {
+                    let installed = state.with(|s| match outcome {
+                        JobOutcome::Done(Ok(opened)) => match s.finish_open(folder.clone(), opened)
+                        {
+                            Ok(()) => {
+                                s.status_message = None;
+                                Ok(())
+                            }
+                            Err(message) => {
+                                s.status_message = Some((message.clone(), true));
+                                Err(message)
+                            }
+                        },
+                        JobOutcome::Done(Err(error)) => {
+                            s.abort_open();
+                            tracing::warn!(%error, "opening the save folder failed");
+                            let message = s.t("status.open_failed");
+                            s.status_message = Some((message.clone(), true));
+                            Err(message)
+                        }
+                        JobOutcome::WorkerFailed => {
+                            s.abort_open();
+                            tracing::warn!("the open worker stopped without a result");
+                            let message = s.t("status.open_failed");
+                            s.status_message = Some((message.clone(), true));
+                            Err(message)
+                        }
+                    });
+
+                    match installed {
+                        Ok(()) => {
+                            roster_queries.borrow_mut().clear();
+                            roster_query_file.set(None);
+                            roster_search.set(String::new());
+                            roster_sorts.borrow_mut().clear();
+                            roster_sort_file.set(None);
+                            roster_scrolls.get_untracked().borrow_mut().clear();
+                            convoy_states.borrow_mut().clear();
+                            convoy_tracked.set(None);
+                            convoy_view_state.clear();
+                            flags_states.borrow_mut().clear();
+                            flags_tracked.set(None);
+                            supports_states.borrow_mut().clear();
+                            supports_tracked.set(None);
+                            load_supports_view_states.borrow_mut().clear();
+                            supports_view_tracked.set(None);
+                            supports_selected_char.set(None);
+                            supports_scroll_offset.set(0.0);
+                            history_search.set(String::new());
+                            history_sort_descending.set(true);
+                            has_save.set(true);
+                            is_dirty.set(state.with(|s| s.is_dirty()));
+                            active_tab.set(Tab::Units);
+                            active_view.set(ActiveView::Editor(Tab::Units));
+                            file_revision.update(|value| *value = value.wrapping_add(1));
+                            folder_dialog_error.set(None);
+                            folder_dialog_open.set(false);
+                        }
+                        Err(message) => {
+                            folder_dialog_error.set(Some(message));
+                            folder_dialog_open.set(true);
+                        }
+                    }
+                    status_text.set(state.with(|s| s.status_message.clone()));
+                },
+            );
+        });
     });
 
     let confirm_load_folder = Rc::clone(&load_folder);
@@ -576,32 +645,10 @@ pub fn FefwSaveEditorApp(
             folder_dialog_error.set(Some(state.with(|s| s.t("directory_dialog.invalid_path"))));
             return;
         }
-        match (*confirm_load_folder)(folder) {
-            Ok(()) => {
-                folder_dialog_error.set(None);
-                folder_dialog_open.set(false);
-            }
-            Err(message) => folder_dialog_error.set(Some(message)),
-        }
+        (*confirm_load_folder)(folder);
     };
 
-    let pick_folder: Rc<dyn Fn(PathBuf)> = {
-        let load_folder = Rc::clone(&load_folder);
-        Rc::new(move |folder: PathBuf| {
-            folder_dialog_path.set(folder.display().to_string());
-            match (*load_folder)(folder) {
-                Ok(()) => {
-                    folder_dialog_error.set(None);
-                    folder_dialog_open.set(false);
-                }
-                Err(message) => {
-                    folder_dialog_error.set(Some(message));
-                    folder_dialog_open.set(true);
-                }
-            }
-        })
-    };
-    let root_owner = Owner::current();
+    let pick_folder: Rc<dyn Fn(PathBuf)> = Rc::clone(&load_folder);
     let open_folder_picker: Rc<dyn Fn()> = {
         let pick_folder = Rc::clone(&pick_folder);
         Rc::new(move || {
@@ -619,6 +666,7 @@ pub fn FefwSaveEditorApp(
         })
     };
     let welcome_picker = Rc::clone(&open_folder_picker);
+    let welcome_recent = Rc::clone(&pick_folder);
     let close_confirm_picker = Rc::clone(&open_folder_picker);
     let convoy_view_state_for_close = Rc::clone(&convoy_view_state);
     let close_supports_view_states = Rc::clone(&supports_view_states);
@@ -658,6 +706,7 @@ pub fn FefwSaveEditorApp(
                     lang_signal,
                     folder_dialog_open,
                     Rc::clone(&welcome_picker),
+                    Rc::clone(&welcome_recent),
                 )
             },
         ))
@@ -723,14 +772,35 @@ pub fn FefwSaveEditorApp(
             close_confirm_open,
             move || {
                 let _ = lang_signal.get();
-                ConfirmDialogProps {
-                    title: state.with(|s| s.t("toolbar.change_folder_title")),
-                    message: state.with(|s| s.t("toolbar.change_folder_desc")),
-                    variant: DialogVariant::Warning,
-                    badge_text: state.with(|s| s.t("dialog.warning")),
-                    confirm_text: state.with(|s| s.t("toolbar.change_folder_confirm")),
-                    cancel_text: state.with(|s| s.t("action.cancel")),
-                }
+                state.with(|s| {
+                    let base = s.t("toolbar.change_folder_desc");
+                    let drafts = s.drafts.drafts.len();
+                    let committed = s.pending_change_count().saturating_sub(drafts);
+                    let folder_name = s
+                        .game_folder
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let message = if committed > 0 || drafts > 0 {
+                        let summary = s
+                            .t("toolbar.change_folder_scope")
+                            .replace("{folder}", &folder_name)
+                            .replace("{committed}", &committed.to_string())
+                            .replace("{drafts}", &drafts.to_string());
+                        format!("{base} {summary}")
+                    } else {
+                        base
+                    };
+                    ConfirmDialogProps {
+                        title: s.t("toolbar.change_folder_title"),
+                        message,
+                        variant: DialogVariant::Warning,
+                        badge_text: s.t("dialog.warning"),
+                        confirm_text: s.t("toolbar.change_folder_confirm"),
+                        cancel_text: s.t("action.cancel"),
+                    }
+                })
             },
             move || {
                 if open_folder_after_close.get() {

@@ -1,9 +1,10 @@
 # Architecture — CLI Adapter
 
 `crates/fefw-cli` is the headless presentation adapter for `fefw-core`. It produces the
-`fefw-editor` binary and depends on `fefw-core`, `fefw-assets`, `clap`, `tracing`, and
-`tracing-subscriber`. The adapter owns argument parsing and reporting. Save handling and
-domain operations live in `fefw-core`.
+`fefw-editor` binary and depends on `fefw-core`, `fefw-assets`, `fefw-catalog-bridge`, `clap`,
+`serde_json`, `tracing`, and `tracing-subscriber`. The adapter owns argument parsing and
+reporting. Save-format handling and domain operations live in `fefw-core`; workspace discovery,
+history, and transaction features belong to the desktop app and are not linked here.
 
 ## Source files
 
@@ -20,14 +21,14 @@ domain operations live in `fefw-core`.
 
 | Command | APIs used | Effect |
 | :--- | :--- | :--- |
-| `detect` | `infra::sniffer::{candidate_save_roots, find_save_directories, scan_save_slots}` | read-only report of existing candidate roots and discovered slots. `FEFW_SAVE_DIR` and `FEFW_SAVE_ROOT` add candidate roots. `[.bak guarded]` indicates an adjacent `.bak` path exists |
-| `inspect <FILE>` | `SaveFile::from_file`, `SaveContainer::header_ok/payload_ok`, `settings`, `economy`, `block_table`, `units`, `CatalogResolver::load_language/unit_name/job_name` | read-only slot report with up to 15 units. Loads the English game catalog before writing the unit section, including for an empty roster |
+| `inspect <FILE>` | `SaveFile::from_file`, `SaveContainer::header_ok/payload_ok`, `settings`, `economy`, `block_table`, `units`, `CatalogResolver::load_language/unit_name/job_name`, `catalog_topology` (bridge `project_save_topology`) | read-only slot report with up to 15 units and the projected catalog topology. Loads the English game catalog before writing the unit section, including for an empty roster |
 | `verify <FILE>` | `SaveFile::from_file`, `SaveContainer::verify` | read-only. Parses the block table and AST before checking the container header and payload checksums. A load failure or mismatch exits `1` |
 | `repair-convoy <FILE>` | `SaveFile::repair_convoy`, `SaveFile::save_atomic` | splices the rebuilt 1,329-slot convoy body, re-parses the AST and block table, then replaces the slot via a unique sibling temporary file and rename |
-| `history --history-dir <DIR> --workspace-id <ID>` | `infra::history::HistoryRepository::open/list_versions` | read-only JSON listing of the committed versions in a workspace's `history.redb`, each with `version_id`, `display_number`, `source_kind`, `created_at`, `tx_id` and `file_count`. Verification tooling uses it so history evidence comes from the production redb reader rather than a synthetic database |
 | `locales` | `fefw_assets::AssetLocator::resolve_data_dir` and filesystem enumeration | read-only sorted listing of `data/<lang>/catalog.rkyv` game catalog candidates by file presence, excluding `common`. Archive validation occurs during loading. An empty listing returns an error |
 
-`<FILE>` is a save slot path (for example `Auto` or `Chapter_Ism_0_2`).
+`<FILE>` is a save slot path (for example `Auto` or `Chapter_Ism_0_2`). The topology
+section of `inspect` uses the same bridge projection as the desktop application, so equipment
+kinds and observed fixed-home stacks are classified identically in both adapters.
 
 `repair-convoy` searches only for a unique recognized leaf or damaged candidate inside the
 `Transporter` scope; missing or ambiguous candidates return an error and are never selected from
@@ -42,8 +43,9 @@ when run separately.
 
 ```text
 fefw-editor (clap) → fefw-core::domain (SaveFile)
-                   → fefw-core::infra::sniffer (save discovery)
+                   → fefw-core::infra (container, AST, hash)
                    → fefw-assets (game catalog discovery and resolution)
+                   → fefw-catalog-bridge (save-observed topology projection)
 ```
 
 `src/main.rs` initializes tracing, parses arguments, builds the production `asset_data_dir`

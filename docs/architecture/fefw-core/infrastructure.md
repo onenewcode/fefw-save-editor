@@ -1,6 +1,6 @@
 # Architecture — Infrastructure Layer (`crates/fefw-core/src/infra/`)
 
-The infrastructure layer implements binary serialization and deserialization, checksum computation, the decompressed payload AST, biased pointer relocation, structural splicing, safe persistence (atomic writes, backups, snapshots), and emulator directory sniffing.
+The infrastructure layer implements binary serialization and deserialization, checksum computation, the decompressed payload AST, biased pointer relocation, structural splicing, and safe single-file persistence (atomic writes, backups, snapshots).
 
 It is a pure library module inside `fefw-core` and has no dependencies on GUI, CLI, or filesystem-specific user interfaces.
 
@@ -174,98 +174,20 @@ Single-file persistence uses temporary files, rename, and one-time backups.
   error. They do not call `File::sync_all` or sync the containing directory, so the
   implementation does not establish power-loss durability. Rename atomicity also follows
   the target platform and filesystem.
-- **Virgin backup (`.bak`)**: Before writing an existing target, `backup_once` copies it
-  only when the resolved backup path does not already exist. `FEFW_BACKUP_DIR` selects an
-  external directory when it can be created; otherwise the target's parent is used. The
-  GUI sets this environment variable to its app backup directory at startup. Adjacent
-  backups append `.bak` to the full target path; external backups use only
-  `<slot_file_name>.bak`. Different save folders with equal slot filenames therefore
-  share that external backup key, and an existing backup prevents another from being
-  created for the same key.
-- **Shared single-file helpers.** `atomic_write` and `atomic_copy` use the same temporary
-  file reservation and rename pattern. Workspace transactions use their own temporary
-  writes, sibling backups, and direct-copy rollback in `persist.rs`.
+- **Virgin backup (`.bak`)**: Before writing an existing target, `backup_once` copies it only
+  when the resolved backup path does not already exist. `FEFW_BACKUP_DIR` selects an external
+  directory when it can be created; otherwise the target's parent is used. Adjacent backups
+  append `.bak` to the full target path. External backups live under a per-source-directory
+  subdirectory keyed by the hashed canonical parent path, so `A/Auto` and `B/Auto` keep
+  distinct backups instead of sharing one key.
+- **Shared single-file helpers.** `atomic_write` and `atomic_copy` use the same temporary file
+  reservation and rename pattern. Workspace transactions live in the application layer
+  (`fefw-ui/src/application/storage/persist.rs`) and use their own temporary writes, sibling
+  backups, and direct-copy rollback.
 
 ---
 
-## 7. Emulator Save Discovery (`sniffer.rs`)
-
-The sniffer scans standard filesystem paths across Linux, macOS, and Windows to locate Fortune's Weave save slots (Title ID `04007EF01F8AE000`):
-
-- **Supported Emulators**: Eden, Ryujinx, and Yuzu.
-- **Discovery Flow**:
-  1. `candidate_save_roots`: Resolves platform-specific emulator base directories (`~/.local/share`, `~/Library/Application Support`, `%APPDATA%`).
-  2. `find_save_directories`: Scans Title ID paths and records directories containing
-     files accepted by the slot-name filter.
-  3. `scan_save_slots`: Examines direct child files and matches names case-insensitively:
-     `Auto`, `Chapter_*`, `Route_*`, and names beginning with `Save`. It excludes dotfiles
-     and names ending in `.bak` or `.tmp`, so `Global` and backup files are absent from
-     this list. It records modification times and adjacent-backup presence, then sorts
-     Auto first and the remaining entries newest first. The scanner does not read or
-     validate container headers; format errors are detected when a caller loads a file.
-
----
-
-## 8. Dynamic Workspace Reader (`workspace_reader/`)
-
-The workspace reader recursively enumerates save directories and captures file baselines:
-- **Coverage and exclusion.** `managed-files-v2` excludes exact root `Global` and any entry
-  whose final component ends in `.bak` under ASCII case-insensitive comparison. It records
-  metadata only for excluded entries and skips their subtrees. A `subdir/Global` outside an
-  excluded subtree remains eligible for capture.
-- **Stability verification.** Enumerations `E0`, `E1`, and `E2` are compared by path and byte
-  length. Reads `R1` and `R2` are compared by SHA-256 and length. The reader retries detected
-  differences within its retry limit. These checks detect differences between observations.
-- **Deterministic manifest.** The reader hashes the captured managed files' manifest entries
-  in `PathKey` order.
-
----
-
-## 9. History Storage (`history/`)
-
-The history layer keeps a plain version catalog and a content-addressed object store:
-
-- **Version catalog (`mod.rs`).** The `redb` database at `<history_dir>/history.redb` uses
-  `meta` for the schema marker and next display number, and `versions` for JSON `VersionRecord`
-  values keyed by version ID. A publication commits the version record and next display number
-  together. Each record contains its file entries (`path_key`, `display_path`, `content_sha256`,
-  `byte_len`). A missing schema marker initializes missing metadata in place. A different stored
-  marker triggers a rebuild that attempts to remove `history.redb`. Opening also attempts to
-  remove the legacy `catalog.redb`.
-- **Content-addressed object store (`objects.rs`)**: Storage organized by `objects/sha256/xx/xxxx...`. New bytes are hashed with `hash::content_sha256`, staged and file-synced before rename. Reads verify SHA-256. Reusing an object checks its length.
-- **Collection (`mod.rs`)**: `delete_versions` removes records and then collects every object that no remaining version references. Deletion is permanent; there is no trash state.
-
----
-
-## 10. Save Persistence, Recovery & Clean Export (`persist.rs`, `export.rs`)
-
-Saves apply managed-file actions individually, with a marker for recovery.
-
-- **Plan and validation (`persist.rs`).** `SavePlan::new` carries the workspace identity
-  and sorts `Replace`, `Create`, `Remove`, and `Preserve` actions by path. Preflight compares
-  on-disk hashes for `Replace`, `Remove`, and `Preserve` and checks target absence for `Create`.
-  `Replace` and `Create` also compare the declared post-image hash to the matching payload entry.
-- **Marker and file writes (`persist.rs`).** The executor stores history objects and writes and
-  file-syncs `pending.json` before applying workspace actions. Each `Replace` or `Remove` copies
-  its pre-image to `pending/<tx_id>/<index>.bak` before changing the target and creates a sibling
-  `.bak` if absent, flushing each copy through a write handle: Windows rejects `FlushFileBuffers`
-  on a read-only handle, unlike a POSIX `fsync`. `Replace` and `Create` file-sync a same-directory
-  temporary file, rename it, and compare the disk read-back hash to the bytes passed to the
-  writer. Directory sync is best-effort on Unix and a no-op on other platforms. On success the
-  executor publishes the version, then removes the marker and pending copies.
-- **Failure and recovery (`persist.rs`).** Apply or publication errors trigger best-effort
-  rollback and cleanup, then return the original error. `recover_pending` uses the presence of
-  `pending.json` to decide whether to roll back. A marker left after the version commit still
-  triggers rollback. In reverse action order, rollback removes existing regular files at
-  `Create` targets and restores available pre-images for `Replace` or `Remove` by removing any
-  existing target and copying the pre-image directly. It attempts temporary file cleanup.
-  `recover_pending` clears the marker and pending copies after successful rollback.
-- **Clean export (`export.rs`).** The exporter reads and verifies the objects listed by the
-  selected version, writes those files to a staging directory, and publishes it with a rename.
-
----
-
-## 11. Source Files
+## 7. Source Files
 
 | File (`crates/fefw-core/src/infra/`) | Responsibility |
 | :--- | :--- |
@@ -277,14 +199,7 @@ Saves apply managed-file actions individually, with a marker for recovery.
 | `id.rs` | Process-unique 64-bit identifier generation |
 | `endian.rs` | Little-endian read and write helpers (`read_u16_le`, `read_u32_le`, etc.) |
 | `snapshot.rs` | Single-file temporary writes and copies, and one-time backups |
-| `sniffer.rs` | Cross-platform emulator save discovery (Eden, Ryujinx, Yuzu) |
-| `workspace_reader/mod.rs` | Workspace reader entry point and re-exports |
-| `workspace_reader/entry.rs` | Registered entry models and `FileCapability` classification |
-| `workspace_reader/capture.rs` | `CapturedFile`, `CapturedWorkspace`, and the deterministic manifest hash |
-| `workspace_reader/reader.rs` | Recursive enumeration, root `Global` and `.bak` exclusions, and multi-round verification |
-| `history/mod.rs` | `HistoryRepository`: two-table redb catalog (`meta`, `versions`), publication, comparison, deletion, and object collection |
-| `history/objects.rs` | Content-addressed SHA-256 immutable object store |
-| `history/version.rs` | `VersionRecord`, embedded file entries, and diff models |
-| `persist.rs` | `SavePlan`, preflight, per-file replacement, sibling backups, and marker rollback |
-| `export.rs` | Staged export of the files recorded in a version |
 | `mod.rs` | Infrastructure module definitions and exports |
+
+Workspace capture, history, save transactions, and export live in
+[Workspace Storage](../fefw-ui/storage.md).

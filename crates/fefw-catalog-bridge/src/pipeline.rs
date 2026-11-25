@@ -1,12 +1,11 @@
 //! Single assets-to-core rule converter.
 
 use fefw_assets::catalog::{
-    AssetsCatalogFingerprint, CatalogCapabilityReason, CatalogItemCapability, CatalogRuleEvidence,
-    CatalogStackability, CatalogWriteAccess,
+    AssetsCatalogFingerprint, CatalogCapabilityReason, CatalogItemCapability, CatalogStackability,
 };
 use fefw_core::domain::{
-    CatalogFingerprint, ConvoyTopology, EditAction, EvidenceLevel, EvidenceProfile, FormatFamily,
-    ScopeId, StackHome, Stackability, StackabilityUnknownReason,
+    CatalogFingerprint, ConvoyTopology, FormatFamily, FormatProfile, ScopeId, StackHome,
+    Stackability, StackabilityUnknownReason,
 };
 
 use crate::error::CatalogBridgeError;
@@ -34,7 +33,6 @@ pub struct CatalogRuleInput {
     pub observed_slot_count: Option<u16>,
     pub assets_fingerprint: AssetsCatalogFingerprint,
     pub expected_core_fingerprint: Option<CatalogFingerprint>,
-    pub evidence: CatalogRuleEvidence,
     pub items: Vec<CatalogItemCapability>,
 }
 
@@ -77,31 +75,21 @@ pub fn convert(input: CatalogRuleInput) -> Result<CatalogRuleOutput, CatalogBrid
         });
     }
 
-    let validation = map_evidence(input.evidence);
     let core_fingerprint = CatalogFingerprint::from_u64(input.assets_fingerprint.as_u64());
-    let mut profile = EvidenceProfile::new(
+    let profile = FormatProfile::new(
         input.build,
         input.save_version,
         input.format_family,
         input.codec_version,
         input.scope,
         core_fingerprint,
-        validation,
     );
-    for action in EditAction::ALL {
-        profile = profile.with_action_evidence(action, validation);
-    }
 
     let mut seen_ids = std::collections::BTreeSet::new();
     let mut item_rules = Vec::with_capacity(input.items.len());
     for item in input.items {
         if !seen_ids.insert(item.item_hash) {
             return Err(CatalogBridgeError::DuplicateItem {
-                item_hash: item.item_hash,
-            });
-        }
-        if item.write_access == CatalogWriteAccess::Writable && !item.evidence.can_admit_writes() {
-            return Err(CatalogBridgeError::CapabilityEvidenceMismatch {
                 item_hash: item.item_hash,
             });
         }
@@ -143,25 +131,14 @@ fn map_stackability(stackability: CatalogStackability) -> Stackability {
         CatalogStackability::Unknown(reason) => Stackability::Unknown {
             reason: match reason {
                 CatalogCapabilityReason::RuleMetadataUnavailable
-                | CatalogCapabilityReason::UnknownItem => {
+                | CatalogCapabilityReason::UnknownItem
+                | CatalogCapabilityReason::DuplicateIdentity
+                | CatalogCapabilityReason::UnsortedIdentity
+                | CatalogCapabilityReason::InvalidArchive => {
                     StackabilityUnknownReason::MissingCatalogRule
                 }
-                CatalogCapabilityReason::UnverifiedEvidence { .. } => {
-                    StackabilityUnknownReason::UnverifiedRule
-                }
-                _ => StackabilityUnknownReason::MissingCatalogRule,
             },
         },
-    }
-}
-
-fn map_evidence(evidence: CatalogRuleEvidence) -> EvidenceLevel {
-    match evidence {
-        CatalogRuleEvidence::Unknown => EvidenceLevel::Unknown,
-        CatalogRuleEvidence::Inferred => EvidenceLevel::Inferred,
-        CatalogRuleEvidence::SourceConfirmed => EvidenceLevel::SourceConfirmed,
-        CatalogRuleEvidence::SampleValidated => EvidenceLevel::SampleValidated,
-        CatalogRuleEvidence::GameValidated => EvidenceLevel::GameValidated,
     }
 }
 
@@ -199,7 +176,9 @@ fn map_topology_error(error: fefw_core::domain::TopologyError) -> CatalogBridgeE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fefw_assets::catalog::{CatalogCapabilityReason, CatalogItemCapability, ItemKind};
+    use fefw_assets::catalog::{
+        CatalogCapabilityReason, CatalogItemCapability, CatalogWriteAccess, ItemKind,
+    };
 
     fn item(hash: u32, stackability: CatalogStackability) -> CatalogItemCapability {
         CatalogItemCapability {
@@ -207,7 +186,6 @@ mod tests {
             kind: ItemKind::Other,
             stackability,
             write_access: CatalogWriteAccess::Unknown,
-            evidence: CatalogRuleEvidence::Unknown,
             reason: CatalogCapabilityReason::RuleMetadataUnavailable,
         }
     }
@@ -226,7 +204,6 @@ mod tests {
             observed_slot_count: Some(1329),
             assets_fingerprint: AssetsCatalogFingerprint::from_u64(0x1234),
             expected_core_fingerprint: None,
-            evidence: CatalogRuleEvidence::SampleValidated,
             items,
         }
     }

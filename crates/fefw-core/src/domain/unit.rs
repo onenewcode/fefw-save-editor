@@ -2,7 +2,7 @@
 //!
 //! Handles:
 //! - 9 Gained stats from level-ups (s16): HP gained, Str, Mag, Dex, Spd, Lck, Def, Res, Cha
-//! - Level, EXP, Max HP
+//! - Level, EXP, current HP plus the read-only pending/stock HP bytes
 //! - Active Class and unlocked classes list
 //! - 13 Weapon Masteries (exp 0..2560 thresholds)
 //! - Section 0 carried items (normal 0x41 vs forged 0x61)
@@ -162,8 +162,10 @@ pub struct UnitAggregate {
     pub stats: UnitStats,
     pub level: u8,
     pub exp: u8,
-    pub hp: u32,
-    pub max_hp: u32,
+    pub hp: u8,
+    pub pending_hp: u8,
+    pub hp_stock: u8,
+    pub max_hp_stock: u8,
     pub masteries: Vec<WeaponMastery>,
     pub classes: Vec<UnitClassEntry>,
     pub items: Vec<CarriedItem>,
@@ -222,16 +224,10 @@ impl UnitAggregate {
         } else {
             payload.get(at + 60).copied().unwrap_or(0)
         };
-        let hp = if at + 66 <= payload.len() {
-            read_u16_le(&payload[at + 64..at + 66]) as u32
-        } else {
-            0
-        };
-        let max_hp = if at + 68 <= payload.len() {
-            read_u16_le(&payload[at + 66..at + 68]) as u32
-        } else {
-            hp
-        };
+        let hp = payload[at + 64];
+        let pending_hp = payload[at + 65];
+        let hp_stock = payload[at + 66];
+        let max_hp_stock = payload[at + 67];
 
         // Parse section 0 pointer at at + 72
         let sec_ptr_raw = read_u32_le(&payload[at + 72..at + 76]);
@@ -349,7 +345,9 @@ impl UnitAggregate {
             level,
             exp,
             hp,
-            max_hp,
+            pending_hp,
+            hp_stock,
+            max_hp_stock,
             masteries,
             classes,
             items,
@@ -382,17 +380,10 @@ impl UnitAggregate {
         }
     }
 
-    /// Mutate Max HP in-place.
-    pub fn write_hp_in_place(&self, payload: &mut [u8], hp: u32, max_hp: u32) {
-        if self.start + 68 <= payload.len() {
-            write_u16_le(
-                &mut payload[self.start + 64..self.start + 66],
-                (hp & 0xFFFF) as u16,
-            );
-            write_u16_le(
-                &mut payload[self.start + 66..self.start + 68],
-                (max_hp & 0xFFFF) as u16,
-            );
+    /// Mutate current HP (`+64`, `u8` in `0..=255`) in-place without disturbing `+65..+68`.
+    pub fn write_current_hp_in_place(&self, payload: &mut [u8], hp: u8) {
+        if self.start + 65 <= payload.len() {
+            payload[self.start + 64] = hp;
         }
     }
 

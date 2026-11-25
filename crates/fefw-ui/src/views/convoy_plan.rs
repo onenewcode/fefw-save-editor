@@ -1,20 +1,19 @@
 //! Revision- and fingerprint-bound convoy plan previews.
 //!
-//! WP02 has typed inventory targets and `EditorIntent`, but no atomic
-//! `ConvoyPlan`/batch command yet. This module therefore builds a UI-owned
-//! preview over the existing typed targets, validates a complete all-or-nothing
-//! request, and exposes a single intent only where one already exists. It never
-//! writes: execution is blocked until WP01 evidence and the WP02 atomic command
-//! are available.
+//! This module builds a UI-owned preview over the typed inventory targets, validates a
+//! complete all-or-nothing request, and converts it into one atomic
+//! `EditIntent::ReplaceConvoySlots`. Execution still needs every slot to pass the format-safety
+//! rules (initialized 1329-slot layout, no `0x61` extra state on a replaced regular slot, no
+//! anomalous quantity), so an invalid plan never reaches the writer.
 
 use thiserror::Error;
 
-use fefw_core::app::workspace::DocumentRevision;
-use fefw_core::app::workspace::editor_actions::{
+use crate::application::workspace::DocumentRevision;
+use crate::application::workspace::editor_actions::{
     CollectionFingerprint, EditorIntent, InventoryContainer, InventoryLocation, SlotKey,
 };
-use fefw_core::app::workspace::identity::{DocumentGeneration, FileId};
-use fefw_core::app::workspace::read_model::{ConvoyView, FileSnapshot, InventorySlotView};
+use crate::application::workspace::identity::{DocumentGeneration, FileId};
+use crate::application::workspace::read_model::{ConvoyView, FileSnapshot, InventorySlotView};
 use fefw_core::domain::convoy_topology::{
     CatalogFingerprint, ConvoyLayoutState, ScopeId, StackHome, Stackability,
     StackabilityUnknownReason,
@@ -76,6 +75,7 @@ pub struct PlannedSlot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConvoyPlanKind {
     AddRegular { item_id: u32, copies: u16 },
+    ReplaceRegular { slot_index: u32, item_id: u32 },
     AddStack { item_id: u32, amount: u16 },
     SetStack { item_id: u32, quantity: u16 },
     Clear,
@@ -147,7 +147,10 @@ impl ConvoyPlanPreview {
         }
         ensure_initialized(convoy)?;
         match &self.kind {
-            ConvoyPlanKind::AddRegular { item_id, .. } => ensure_regular_item(convoy, *item_id)?,
+            ConvoyPlanKind::AddRegular { item_id, .. }
+            | ConvoyPlanKind::ReplaceRegular { item_id, .. } => {
+                ensure_regular_item(convoy, *item_id)?
+            }
             ConvoyPlanKind::AddStack { item_id, .. } => {
                 let (home, capacity) = stack_rule(convoy, *item_id)?;
                 let planned = self
@@ -347,6 +350,10 @@ pub enum PlanRejection {
     NotFixedStack { slot_index: u32 },
     #[error("slot {slot_index} is not an occupied convoy slot")]
     NotOccupied { slot_index: u32 },
+    #[error(
+        "slot {slot_index} holds 0x61 extended extra state; replace is blocked to avoid silent data loss (clear it first)"
+    )]
+    ExtendedExtraProtected { slot_index: u32 },
 }
 
 impl ConvoyPlanPreview {
@@ -402,6 +409,57 @@ impl ConvoyPlanPreview {
             kind: ConvoyPlanKind::AddRegular { item_id, copies },
             affected,
             intent,
+        })
+    }
+
+    /// Preview replacing one occupied regular slot (`0..=998`) with another regular catalog item.
+    pub fn replace_regular(
+        file: &FileSnapshot,
+        convoy: &ConvoyView,
+        slot_index: u32,
+        item_id: u32,
+    ) -> Result<Self, PlanRejection> {
+        ensure_initialized(convoy)?;
+        ensure_regular_item(convoy, item_id)?;
+        let slot = occupied_slot(convoy, slot_index)?;
+        if matches!(slot.container, InventoryContainer::ConvoyFixedStack { .. }) {
+            return Err(PlanRejection::RegularItemRequired { item_id });
+        }
+        let item = slot
+            .item
+            .as_ref()
+            .ok_or(PlanRejection::NotOccupied { slot_index })?;
+        if slot.quantity != 1 {
+            return Err(PlanRejection::RegularQuantityAnomaly {
+                slot_index,
+                quantity: slot.quantity,
+            });
+        }
+        if item.tag == 0x61 && item.item_id != item_id {
+            return Err(PlanRejection::ExtendedExtraProtected { slot_index });
+        }
+        if item.item_id == item_id {
+            return Err(PlanRejection::NoChange);
+        }
+        Ok(Self {
+            binding: ConvoyPlanBinding::from_view(file, convoy),
+            kind: ConvoyPlanKind::ReplaceRegular {
+                slot_index,
+                item_id,
+            },
+            affected: vec![PlannedSlot {
+                slot: slot.slot.clone(),
+                before_item: Some(item.item_id),
+                before_quantity: slot.quantity,
+                after_item: Some(item_id),
+                after_quantity: 1,
+                home: None,
+                capacity: None,
+            }],
+            intent: slot
+                .existing_target
+                .clone()
+                .map(|target| EditorIntent::replace_inventory(target, item_id, 1)),
         })
     }
 
@@ -655,7 +713,7 @@ fn ensure_fixed_home(
     convoy: &ConvoyView,
     item_id: u32,
     home: StackHome,
-    slot: &fefw_core::app::workspace::read_model::InventorySlotView,
+    slot: &crate::application::workspace::read_model::InventorySlotView,
 ) -> Result<(), PlanRejection> {
     if !matches!(
         slot.container,
@@ -729,7 +787,7 @@ fn regular_single_intent(
 }
 
 fn destination_index(
-    target: &fefw_core::app::workspace::editor_actions::TypedInventoryTarget,
+    target: &crate::application::workspace::editor_actions::TypedInventoryTarget,
 ) -> Option<u32> {
     match target.location() {
         InventoryLocation::AddToConvoySlot { destination } => Some(destination.index()),

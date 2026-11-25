@@ -1,14 +1,13 @@
 //! Locale keys for the shared editor UI primitives.
 //!
-//! WP00 owns these keys and their translations. WP03 render logic still uses
-//! its `*Labels` structs; the handoff is to fill those labels from
+//! These keys and their translations ship with the app. Shared render logic keeps
+//! using its `*Labels` structs; composition fills those labels from
 //! [`UiI18n::t`](crate::i18n::UiI18n::t) with the keys returned here. No
 //! localized text is rendered from this module directly.
 
 use crate::ui::{
     ActionError, ActionErrorKind, ActionRecovery, CandidateUnknownReason, CatalogEmptyState,
-    CatalogQueryError, EvidenceReason, ReadOnlyReason, ReadOnlyState, StaleReason,
-    ValidationReason,
+    CatalogQueryError, ReadOnlyReason, ReadOnlyState, StaleReason, ValidationReason,
 };
 
 /// Catalog picker labels required by `CatalogPickerLabels`.
@@ -31,7 +30,6 @@ pub struct ReadOnlyStateLabelKeys {
     pub editable: &'static str,
     pub read_only: &'static str,
     pub unknown: &'static str,
-    pub evidence_required: &'static str,
 }
 
 /// Action error labels required by `ActionErrorLabels`.
@@ -64,7 +62,6 @@ const READONLY_STATE_LABELS: ReadOnlyStateLabelKeys = ReadOnlyStateLabelKeys {
     editable: "editor.readonly.editable",
     read_only: "editor.readonly.read_only",
     unknown: "editor.readonly.unknown",
-    evidence_required: "editor.readonly.evidence_required",
 };
 
 const ACTION_ERROR_LABELS: ActionErrorLabelKeys = ActionErrorLabelKeys {
@@ -132,14 +129,13 @@ pub const fn catalog_query_error_key(error: &CatalogQueryError) -> &'static str 
     }
 }
 
-/// Returns the label key for a read-only/unknown/evidence state.
+/// Returns the label key for a read-only or unknown state.
 #[must_use]
 pub const fn readonly_state_label_key(state: &ReadOnlyState) -> &'static str {
     match state {
         ReadOnlyState::Editable => READONLY_STATE_LABELS.editable,
         ReadOnlyState::ReadOnly { .. } => READONLY_STATE_LABELS.read_only,
         ReadOnlyState::Unknown { .. } => READONLY_STATE_LABELS.unknown,
-        ReadOnlyState::EvidenceRequired { .. } => READONLY_STATE_LABELS.evidence_required,
     }
 }
 
@@ -171,18 +167,6 @@ pub const fn unknown_reason_key(reason: &crate::ui::UnknownReason) -> &'static s
         crate::ui::UnknownReason::MissingCatalog { .. } => {
             "editor.readonly.unknown_reason.missing_catalog"
         }
-    }
-}
-
-/// Returns the reason key for a field awaiting write evidence.
-#[must_use]
-pub const fn evidence_reason_key(reason: &EvidenceReason) -> &'static str {
-    match reason {
-        EvidenceReason::FormatProfile { .. } => "editor.readonly.evidence.format_profile",
-        EvidenceReason::Scope { .. } => "editor.readonly.evidence.scope",
-        EvidenceReason::Field { .. } => "editor.readonly.evidence.field",
-        EvidenceReason::Catalog { .. } => "editor.readonly.evidence.catalog",
-        EvidenceReason::ReadBack { .. } => "editor.readonly.evidence.read_back",
     }
 }
 

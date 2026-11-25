@@ -20,7 +20,7 @@ pub mod unit_overview;
 pub mod unit_skills;
 pub mod unit_stats;
 
-use fefw_core::app::workspace::{FieldId, OpaqueRecordId};
+use crate::application::workspace::{FieldId, OpaqueRecordId};
 use nsh_core::prelude::*;
 
 use crate::state::AppState;

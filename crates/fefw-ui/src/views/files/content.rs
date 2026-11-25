@@ -2,7 +2,7 @@
 
 use nsh_core::prelude::*;
 
-use fefw_core::infra::workspace_reader::FileCapability;
+use crate::application::workspace::FileCapability;
 
 use crate::app::EditorTextContext;
 use crate::state::{ActiveView, AppState};

@@ -8,8 +8,8 @@
 
 use std::rc::Rc;
 
+use crate::application::workspace::{FileId, OpaqueRecordId};
 use fefw_assets::{JobChoice, UnitChoice};
-use fefw_core::app::workspace::{FileId, OpaqueRecordId};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 

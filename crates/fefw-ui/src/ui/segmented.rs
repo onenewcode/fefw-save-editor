@@ -66,13 +66,13 @@ fn segment_chrome<E: Styled + ComponentBuilder>(
 ) -> E {
     element
         .flex_1()
+        .min_w(px(0.0))
         .flex_row()
         .items_center()
         .justify_center()
         .gap(px(6.0))
-        .px(px(12.0))
+        .px(px(10.0))
         .py(px(6.0))
-        .min_w(px(72.0))
         .rounded_md()
         .border(px(1.0))
         .border_color(colors::TRANSPARENT)

@@ -1,4 +1,4 @@
-//! Contract tests for WP03's presentation-only shared UI models.
+//! Contract tests for the presentation-only shared UI models.
 
 use std::cell::Cell;
 

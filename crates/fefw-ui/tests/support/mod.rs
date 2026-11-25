@@ -264,6 +264,7 @@ impl IsolatedApp {
             last_game_folder: matches!(mode, WorkspaceMode::AutoLoad | WorkspaceMode::EmptySave)
                 .then(|| workspace.clone())
                 .flatten(),
+            recent_folders: Vec::new(),
             current_language: Some(language.to_owned()),
             theme_mode: Some(theme.to_owned()),
         };

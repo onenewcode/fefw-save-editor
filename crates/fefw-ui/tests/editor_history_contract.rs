@@ -3,21 +3,30 @@
 //! These tests cover pure observable rules with synthetic DTOs. They do not
 //! claim native rendering, real restore, real delete, or real export success.
 
-use fefw_core::app::workspace::changes::{
+use fefw_ui::application::history::{
+    FileDiffStatus, VersionComparison, VersionComparisonEntry, VersionFileEntry, VersionId,
+    VersionRecord, VersionSourceKind,
+};
+use fefw_ui::application::workspace::changes::{
     DiscardPreview, DiscardScope, PendingChangeSet, PendingDiff,
 };
-use fefw_core::app::workspace::identity::{FieldId, FileId, OpaqueRecordId, PathKey};
-use fefw_core::app::workspace::read_model::WorkspaceBinding;
-use fefw_core::app::workspace::{FolderGeneration, SessionId, WorkspaceId};
-use fefw_core::infra::history::version::{VersionId, VersionRecord, VersionSourceKind};
-use fefw_ui::views::history::compare::{HistoryCompareMode, compare_port_request};
-use fefw_ui::views::history::export::export_port_request;
-use fefw_ui::views::history::list::{
-    HistoryCallbackBinding, HistoryListRequest, HistoryListSnapshot, HistoryPortMissing,
-    accept_history_callback, apply_history_list_snapshot, delete_target, delete_target_matches,
-    historical_compare_pair, version_delete_protected,
+use fefw_ui::application::workspace::identity::{FieldId, FileId, OpaqueRecordId, PathKey};
+use fefw_ui::application::workspace::read_model::WorkspaceBinding;
+use fefw_ui::application::workspace::{FolderGeneration, SessionId, WorkspaceId};
+use fefw_ui::views::history::compare::{
+    HistoryCompareMode, comparison_counts, status_badge_variant, status_locale_key,
 };
-use fefw_ui::views::history::restore::{RestoreBlockedReason, RestoreGuard, restore_port_request};
+use fefw_ui::views::history::export::{default_export_dir, export_display_name, export_target};
+use fefw_ui::views::history::list::{
+    HistoryCallbackBinding, HistoryListRequest, HistoryListSnapshot, accept_history_callback,
+    apply_history_list_snapshot, current_version_id, delete_target, delete_target_matches,
+    full_hex, historical_compare_pair, short_hex, source_locale_key, utc_timestamp,
+    version_delete_protected, version_matches_query,
+};
+use fefw_ui::views::history::restore::{
+    RestoreBlockedReason, RestoreFileAction, RestoreGuard, RestorePreviewModel, RestoreTarget,
+    restore_preview,
+};
 use fefw_ui::views::pending_changes::{
     PendingDiscardScope, bind_discard_confirmation, confirm_bound_discard,
     discard_scope_unavailable, field_scope, group_pending_changes, preview_matches_binding,
@@ -175,13 +184,12 @@ fn draft_in_any_file_blocks_restore_and_missing_ports_stay_explicit() {
         busy: false,
     };
     assert!(!clean.blocks_restore());
-    assert_eq!(restore_port_request(), HistoryPortMissing::Restore);
-    assert_eq!(export_port_request(), HistoryPortMissing::Export);
-    assert_eq!(
-        compare_port_request(HistoryCompareMode::Historical),
-        Some(HistoryPortMissing::Compare)
+    // Restore is a real operation now: no facade port stub remains, and the
+    // working-tree compare mode is still a distinct concept from a historical one.
+    assert_ne!(
+        HistoryCompareMode::Historical,
+        HistoryCompareMode::WorkingTree
     );
-    assert_eq!(compare_port_request(HistoryCompareMode::WorkingTree), None);
 }
 
 #[test]
@@ -270,4 +278,165 @@ fn stale_list_callback_leaves_the_visible_workspace_selection_untouched() {
         versions: vec![version(2, 1, VersionSourceKind::InitialBaseline, 7)],
     };
     assert!(apply_history_list_snapshot(&expected, stale).is_none());
+}
+
+#[test]
+fn version_list_search_and_order_use_stable_numbers_and_provenance() {
+    let versions = vec![
+        version(11, 1, VersionSourceKind::InitialBaseline, 9),
+        version(12, 2, VersionSourceKind::Save, 9),
+        version(13, 3, VersionSourceKind::Restore, 9),
+    ];
+
+    assert!(version_matches_query(&versions[1], ""));
+    assert!(version_matches_query(&versions[1], "2"));
+    assert!(version_matches_query(&versions[1], "#2"));
+    assert!(version_matches_query(&versions[1], "save"));
+    assert!(!version_matches_query(&versions[1], "restore"));
+    assert!(!version_matches_query(&versions[2], "7"));
+
+    assert_eq!(
+        source_locale_key(VersionSourceKind::InitialBaseline),
+        "history.source_initial_baseline"
+    );
+    assert_eq!(
+        source_locale_key(VersionSourceKind::Save),
+        "history.source_save"
+    );
+    assert_eq!(
+        source_locale_key(VersionSourceKind::Restore),
+        "history.source_restore"
+    );
+
+    assert_eq!(current_version_id(&versions), Some(VersionId(13)));
+    assert_eq!(current_version_id(&[]), None);
+}
+
+#[test]
+fn version_timestamps_and_hashes_render_deterministically() {
+    assert_eq!(utc_timestamp(0), "1970-01-01 00:00 UTC");
+    assert_eq!(utc_timestamp(1_700_000_000), "2023-11-14 22:13 UTC");
+
+    let mut hash = [0u8; 32];
+    hash[0] = 0xAB;
+    hash[1] = 0xCD;
+    assert_eq!(&short_hex(&hash)[..4], "abcd");
+    assert_eq!(short_hex(&hash).len(), 16);
+    assert_eq!(full_hex(&hash).len(), 64);
+    assert!(full_hex(&hash).starts_with("abcd"));
+}
+
+#[test]
+fn comparison_reports_byte_level_file_statuses_without_semantics() {
+    let left = version(21, 1, VersionSourceKind::InitialBaseline, 9);
+    let mut right = version(22, 2, VersionSourceKind::Save, 9);
+    right.files = vec![VersionFileEntry {
+        path_key: path("System/Auto"),
+        display_path: "System/Auto".to_string(),
+        content_sha256: [7; 32],
+        byte_len: 4096,
+    }];
+    let comparison = VersionComparison {
+        left_version: left,
+        right_version: right,
+        entries: vec![
+            VersionComparisonEntry {
+                path_key: path("System/Auto"),
+                display_path: "System/Auto".to_string(),
+                status: FileDiffStatus::Modified,
+                left_sha256: Some([1; 32]),
+                right_sha256: Some([2; 32]),
+                left_len: Some(4000),
+                right_len: Some(4096),
+            },
+            VersionComparisonEntry {
+                path_key: path("System/Added"),
+                display_path: "System/Added".to_string(),
+                status: FileDiffStatus::Added,
+                left_sha256: None,
+                right_sha256: Some([3; 32]),
+                left_len: None,
+                right_len: Some(12),
+            },
+            VersionComparisonEntry {
+                path_key: path("System/Removed"),
+                display_path: "System/Removed".to_string(),
+                status: FileDiffStatus::Removed,
+                left_sha256: Some([4; 32]),
+                right_sha256: None,
+                left_len: Some(8),
+                right_len: None,
+            },
+        ],
+    };
+    assert_eq!(comparison_counts(&comparison), (1, 1, 1, 0, 0));
+    assert_eq!(status_locale_key(FileDiffStatus::Added), "history.added");
+    assert_eq!(
+        status_locale_key(FileDiffStatus::Excluded),
+        "history.excluded"
+    );
+    assert_ne!(
+        status_badge_variant(FileDiffStatus::Added),
+        status_badge_variant(FileDiffStatus::Removed),
+        "added and removed must not share one colour-only signal"
+    );
+}
+
+#[test]
+fn restore_preview_lists_create_replace_preserve_and_remove() {
+    let model = RestorePreviewModel {
+        target: RestoreTarget {
+            version_id: VersionId(5),
+            display_number: 3,
+            file_count: 2,
+        },
+        files: vec![
+            fefw_ui::views::history::restore::RestoreFilePreview {
+                display_path: "System/Auto".to_string(),
+                action: RestoreFileAction::Replace,
+            },
+            fefw_ui::views::history::restore::RestoreFilePreview {
+                display_path: "System/Chapter_One".to_string(),
+                action: RestoreFileAction::Preserve,
+            },
+            fefw_ui::views::history::restore::RestoreFilePreview {
+                display_path: "System/Old".to_string(),
+                action: RestoreFileAction::Remove,
+            },
+        ],
+    };
+    assert_eq!(model.count(RestoreFileAction::Replace), 1);
+    assert_eq!(model.count(RestoreFileAction::Preserve), 1);
+    assert_eq!(model.count(RestoreFileAction::Remove), 1);
+    assert_eq!(model.count(RestoreFileAction::Create), 0);
+    assert_eq!(
+        RestoreFileAction::Create.locale_key(),
+        "history.restore_action_create"
+    );
+    assert_eq!(
+        RestoreFileAction::Remove.locale_key(),
+        "history.restore_action_remove"
+    );
+    // No editable workspace is open, so the preview reports nothing to touch.
+    let empty_state = fefw_ui::state::AppState::new();
+    let preview = restore_preview(&empty_state, &version(5, 3, VersionSourceKind::Save, 9));
+    assert!(preview.files.is_empty());
+}
+
+#[test]
+fn export_targets_are_derived_from_the_committed_version_only() {
+    let mut recorded = version(41, 7, VersionSourceKind::Save, 9);
+    recorded.files = vec![VersionFileEntry {
+        path_key: path("System/Auto"),
+        display_path: "System/Auto".to_string(),
+        content_sha256: [9; 32],
+        byte_len: 100,
+    }];
+    let target = export_target(&recorded);
+    assert_eq!(target.version_id, VersionId(41));
+    assert_eq!(target.display_number, 7);
+    assert_eq!(target.file_count, 1);
+    assert_eq!(export_display_name(&recorded), "version-7");
+    let empty_state = fefw_ui::state::AppState::new();
+    assert_eq!(default_export_dir(&empty_state), None);
 }

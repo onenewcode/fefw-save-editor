@@ -16,28 +16,30 @@ three adapters: a desktop app, a command-line tool, and a RomFS asset extractor.
   AST, verifies header FNV-1a32 and payload FNV-1 32 checksums, and recomputes embedded
   sub-save hashes on write.
 - **Unit editing**: 9 gained stats, level/EXP, HP, class, weapon masteries, class list,
-  carried items and skill lists; clone, create, and remove units; JSON build presets.
-- **Convoy warehouse**: fixed 1,329-slot grid with deposit, withdraw, item/quantity
-  edits, and salvage-and-repair for misaligned slots.
+  carried items and skill lists; create and remove units; JSON build presets.
+- **Convoy warehouse**: the 1,329-slot grid split into regular instances (0–998) and
+  fixed-home stacks (999–1328), with per-slot add/replace/adjust/clear; misaligned or
+  extended-state slots are diagnosed and guarded instead of rewritten.
 - **Supports and flags**: 12-byte support point entries, C/B/A/S conversation flags, and
   5-byte narrow / 9-byte wide flag maps with automatic promotion.
 - **Economy and settings**: gold, renown, karma, difficulty, mode, and playthrough.
-- **Batch and search**: multi-slot synchronization of currencies, settings, convoy, and
-  units; Nucleo fuzzy search across units, items, and ~50,098 catalogued flags.
+- **Batch and search**: file-local batch edits (unit levels, support points and
+  conversations, held convoy stacks); Nucleo fuzzy search across units, items, and
+  ~50,098 catalogued flags.
 - **Workspace history**: dynamic managed-file capture excluding root `Global` content,
   scoped discard, a pure-Rust redb version catalog with SHA-256 content addressing,
   marker-based save rollback with one-time `.bak` backups, and clean native export
   packages. Saves replace files individually; complete interaction and failure-path
   acceptance is still in progress.
 - **Localization**: runtime-discovered `locales/` packs with lazy per-language loading;
-  add a YAML or JSON pack and restart without recompiling, and keep entity catalogs
+  add a YAML pack and restart without recompiling, and keep entity catalogs
   partitioned by language.
 
 ## Workspace
 
 | Crate | Purpose |
 | :--- | :--- |
-| `crates/fefw-core` | Domain aggregates, application commands, and binary save engine |
+| `crates/fefw-core` | Save-format engine: domain aggregates, binary codecs, and workspace identity vocabulary |
 | `crates/fefw-assets` | Language-free topology and on-demand localized game catalogs |
 | `crates/fefw-ui` | Longbridge NSH desktop application |
 | `crates/fefw-cli` | `fefw-editor` command-line inspector and repair tool |
@@ -57,7 +59,6 @@ From the repository root:
 
 ```bash
 cargo run -p fefw-ui
-cargo run -p fefw-cli -- detect
 cargo run -p fefw-cli -- verify /path/to/save/Auto
 cargo run -p fefw-extractor -- extract --rom /path/to/romfs --out crates/fefw-assets/data
 FEFW_APP_DIR="$(mktemp -d)" cargo test --workspace

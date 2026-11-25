@@ -1,29 +1,17 @@
-//! Read-only convoy scope projection for the F05 view.
-//!
-//! The W0/W1 application read model is the source of slot, home, stackability
-//! and capability identities. The UI still has no composition-root wiring that
-//! injects the catalog-bridge topology into `WorkspaceApplication`; this module
-//! therefore builds a clearly-labelled source-confirmed display topology with an
-//! unknown catalog fingerprint. That keeps the 999 + 330 layout inspectable
-//! while every write remains read-only until WP00/WP02 wire the real profile.
+//! Format-safe convoy scope projection.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
-use fefw_core::app::workspace::identity::{FileId, SessionId, WorkspaceId};
-use fefw_core::app::workspace::operations::WorkspaceApplication;
-use fefw_core::app::workspace::read_model::{ConvoyView, FileSnapshot, InventorySlotView};
-use fefw_core::app::workspace::session::WorkspaceSession;
+use crate::application::workspace::identity::{FileId, SessionId, WorkspaceId};
+use crate::application::workspace::read_model::{ConvoyView, FileSnapshot, InventorySlotView};
 use fefw_core::domain::convoy_topology::{
-    CapabilityReason, CatalogFingerprint, ConvoyLayoutState, ConvoyTopology, EvidenceLevel,
-    EvidenceProfile, FormatFamily, ScopeId, Stackability, StackabilityUnknownReason,
+    CapabilityReason, ConvoyLayoutState, Stackability, StackabilityUnknownReason,
 };
 
 use crate::state::AppState;
-use crate::ui::{EvidenceReason, ReadOnlyReason, ReadOnlyState, UnknownReason};
+use crate::ui::{ReadOnlyReason, ReadOnlyState, UnknownReason};
 
-/// Stable per-file view-state identity for the temporary compatibility store.
+/// Stable per-file view-state identity for the injected convoy view state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ConvoyViewStateKey {
     pub workspace_id: WorkspaceId,
@@ -54,8 +42,8 @@ impl ConvoyViewStateKey {
 
 /// Root-owned per-file state port for the convoy partition and selected slot.
 ///
-/// WP00 owns the real implementation and calls [`ConvoyViewProps::new`] from
-/// the composition root. The view never reaches into root signals directly.
+/// The composition root owns the implementation and calls [`ConvoyViewProps::new`];
+/// the view never reaches into root signals directly.
 pub trait ConvoyViewStatePort {
     fn partition(&self, key: ConvoyViewStateKey) -> ConvoyPartition;
     fn set_partition(&self, key: ConvoyViewStateKey, partition: ConvoyPartition);
@@ -76,19 +64,6 @@ impl ConvoyViewProps {
         Self { state, key }
     }
 
-    /// Temporary compatibility path used until WP00 passes root-owned props.
-    ///
-    /// This is a thread-local fallback, not the per-file state owner. WP00 must
-    /// replace the call site with [`ConvoyViewProps::new`].
-    #[must_use]
-    pub fn temporary(state: &AppState) -> Option<Self> {
-        let key = ConvoyViewStateKey::from_state(state)?;
-        Some(Self {
-            state: Rc::new(TemporaryConvoyViewState),
-            key,
-        })
-    }
-
     #[must_use]
     pub fn partition(&self) -> ConvoyPartition {
         self.state.partition(self.key)
@@ -105,53 +80,6 @@ impl ConvoyViewProps {
 
     pub fn set_selected_slot(&self, slot_index: Option<u32>) {
         self.state.set_selected_slot(self.key, slot_index);
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct TemporaryConvoyViewMemory {
-    partition: ConvoyPartition,
-    selected_slot: Option<u32>,
-}
-
-thread_local! {
-    static TEMPORARY_VIEW_STATE: RefCell<HashMap<ConvoyViewStateKey, TemporaryConvoyViewMemory>> =
-        RefCell::new(HashMap::new());
-}
-
-struct TemporaryConvoyViewState;
-
-impl ConvoyViewStatePort for TemporaryConvoyViewState {
-    fn partition(&self, key: ConvoyViewStateKey) -> ConvoyPartition {
-        TEMPORARY_VIEW_STATE.with(|state| {
-            state
-                .borrow()
-                .get(&key)
-                .copied()
-                .unwrap_or_default()
-                .partition
-        })
-    }
-
-    fn set_partition(&self, key: ConvoyViewStateKey, partition: ConvoyPartition) {
-        TEMPORARY_VIEW_STATE.with(|state| {
-            state.borrow_mut().entry(key).or_default().partition = partition;
-        });
-    }
-
-    fn selected_slot(&self, key: ConvoyViewStateKey) -> Option<u32> {
-        TEMPORARY_VIEW_STATE.with(|state| {
-            state
-                .borrow()
-                .get(&key)
-                .and_then(|memory| memory.selected_slot)
-        })
-    }
-
-    fn set_selected_slot(&self, key: ConvoyViewStateKey, slot_index: Option<u32>) {
-        TEMPORARY_VIEW_STATE.with(|state| {
-            state.borrow_mut().entry(key).or_default().selected_slot = slot_index;
-        });
     }
 }
 
@@ -229,31 +157,10 @@ pub struct ConvoyScopeData {
 }
 
 impl ConvoyScopeData {
-    /// Projects the active document through the existing read model.
-    ///
-    /// The temporary single-document session only serves `file_snapshot`; it is
-    /// never installed back into `AppState` and cannot publish edits.
+    /// Projects the active document through the workspace application + catalog topology.
     #[must_use]
     pub fn load(state: &AppState) -> Option<Self> {
-        let session = state.session.as_ref()?;
-        let file_id = state.current_file_id?;
-        let observed = observed_slot_count(session, file_id);
-        let topology = display_topology(observed);
-        let document = session.get_document(file_id)?.clone();
-        let projection_session = WorkspaceSession {
-            workspace_id: session.workspace_id,
-            session_id: session.session_id,
-            folder_generation: session.folder_generation,
-            root_path: session.root_path.clone(),
-            coverage: session.coverage.clone(),
-            documents: vec![document],
-            session_revision: session.session_revision,
-            baseline_manifest_hash: session.baseline_manifest_hash,
-        };
-        let snapshot = WorkspaceApplication::from_session(projection_session)
-            .with_topology(topology)
-            .file_snapshot(file_id)
-            .ok()?;
+        let snapshot = state.active_file_snapshot()?;
         let convoy = snapshot.convoy.clone()?;
         Some(Self {
             file: snapshot,
@@ -336,16 +243,17 @@ impl ConvoyScopeData {
                     ReadOnlyState::Editable
                 } else {
                     match self.convoy.write_capability.reason() {
-                        CapabilityReason::VersionMismatch => ReadOnlyState::Unknown {
+                        CapabilityReason::VersionMismatch
+                        | CapabilityReason::MissingMetadata
+                        | CapabilityReason::UnknownMetadata
+                        | CapabilityReason::UnknownCatalogFingerprint => ReadOnlyState::Unknown {
                             reason: UnknownReason::MissingMetadata { subject },
                         },
-                        CapabilityReason::UnknownCatalogFingerprint => {
-                            ReadOnlyState::EvidenceRequired {
-                                reason: EvidenceReason::Catalog { subject },
-                            }
-                        }
-                        _ => ReadOnlyState::EvidenceRequired {
-                            reason: EvidenceReason::Scope { subject },
+                        _ => ReadOnlyState::ReadOnly {
+                            reason: ReadOnlyReason::Capability {
+                                action: "Write".to_owned(),
+                                subject,
+                            },
                         },
                     }
                 }
@@ -402,7 +310,7 @@ pub enum ConvoyLayoutDetail {
 }
 
 impl ConvoyLayoutDetail {
-    /// Exact locale key requested from WP00.
+    /// Exact locale key requested from the app root.
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
@@ -441,45 +349,10 @@ pub fn missing_scope_detail() -> ConvoyReasonDetail {
     ConvoyReasonDetail::plain("convoy.scope.missing")
 }
 
-/// The W1 display topology.
-///
-/// This is explicitly a source-confirmed layout preview with an unknown
-/// catalog fingerprint. It is not a catalog rule conversion and never admits a
-/// write. WP00 must replace it with the composition-root bridge result.
-#[must_use]
-pub fn display_topology(observed_slot_count: Option<u16>) -> ConvoyTopology {
-    ConvoyTopology::try_new_131072(
-        EvidenceProfile::new(
-            "w1-topology-preview",
-            None,
-            FormatFamily::Transporter999Plus330,
-            1,
-            ScopeId::main_transporter(),
-            CatalogFingerprint::UNKNOWN,
-            EvidenceLevel::SourceConfirmed,
-        ),
-        observed_slot_count,
-        [],
-    )
-    .unwrap_or_else(|_| ConvoyTopology::unknown())
-}
-
-fn observed_slot_count(session: &WorkspaceSession, file_id: FileId) -> Option<u16> {
-    session
-        .get_document(file_id)?
-        .working_save()
-        .ok()?
-        .convoy()
-        .ok()
-        .flatten()
-        .and_then(|convoy| u16::try_from(convoy.slots.len()).ok())
-}
-
 /// Typed locale copy for one convoy diagnostic.
 ///
-/// The feature layer never stores English diagnostic text. WP00 registers the
-/// keys in every shipped locale; the view fills placeholders through
-/// `AppState::t` and `render_detail`.
+/// The feature layer never stores English diagnostic text. The keys ship in every
+/// locale; the view fills placeholders through `AppState::t` and `render_detail`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConvoyReasonDetail {
     pub key: &'static str,
@@ -552,11 +425,6 @@ pub fn capability_reason_detail(reason: &CapabilityReason) -> ConvoyReasonDetail
         CapabilityReason::LayoutUnknown => {
             ConvoyReasonDetail::plain("convoy.capability.layout_unknown")
         }
-        CapabilityReason::EvidenceRequired { action, .. } => ConvoyReasonDetail::one(
-            "convoy.capability.evidence_required",
-            "action",
-            format!("{action:?}"),
-        ),
         CapabilityReason::MissingBlock { scope } => ConvoyReasonDetail::one(
             "convoy.capability.missing_block",
             "scope",
@@ -587,10 +455,6 @@ pub fn stackability_unknown_detail(reason: &StackabilityUnknownReason) -> Convoy
         StackabilityUnknownReason::IncompleteProfile => {
             "convoy.stackability.unknown.incomplete_profile"
         }
-        StackabilityUnknownReason::UnverifiedProfile => {
-            "convoy.stackability.unknown.unverified_profile"
-        }
-        StackabilityUnknownReason::UnverifiedRule => "convoy.stackability.unknown.unverified_rule",
         StackabilityUnknownReason::UnknownCodecVersion => {
             "convoy.stackability.unknown.unknown_codec_version"
         }

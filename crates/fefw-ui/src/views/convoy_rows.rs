@@ -6,12 +6,12 @@
 
 use std::collections::HashSet;
 
-use fefw_assets::ItemKind;
-use fefw_core::app::search::{SearchEngine, SearchResultType};
-use fefw_core::app::workspace::editor_actions::{
+use crate::application::workspace::editor_actions::{
     ActionCapability, InventoryContainer, SlotKey, TypedInventoryTarget,
 };
-use fefw_core::app::workspace::read_model::{ConvoyView, InventorySlotView};
+use crate::application::workspace::read_model::{ConvoyView, InventorySlotView};
+use crate::search::{SearchEngine, SearchResultType};
+use fefw_assets::ItemKind;
 use fefw_core::domain::convoy_topology::{StackHome, Stackability};
 
 use super::convoy_scope::ConvoyPartition;

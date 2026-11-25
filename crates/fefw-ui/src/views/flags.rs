@@ -12,15 +12,16 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use crate::search::{SearchEngine, SearchResultType};
 use fefw_assets::FlagCategory;
-use fefw_core::app::search::{SearchEngine, SearchResultType};
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::theme::colors;
 use crate::ui::{
-    BadgeVariant, DataTableLabels, DataTableProps, ProjectionCache, TableColumnDef, card_panel,
-    category_filter_bar, project_cached, search_input_box_with_change, ui_badge, ui_data_table,
+    BadgeVariant, ButtonSize, ButtonVariant, DataTableLabels, DataTableProps, ProjectionCache,
+    TableColumnDef, card_panel, category_filter_bar, form_dialog, project_cached,
+    search_input_box_with_change, ui_badge, ui_button, ui_data_table,
 };
 
 #[path = "flags_projection.rs"]
@@ -31,13 +32,27 @@ use self::projection::{
     compare_flags,
 };
 
-/// Capabilities supplied by the application port.
-///
-/// WP02 has not injected `WorkspaceApplication` flag capabilities yet, so production remains
-/// read-only instead of promoting catalog membership into boolean-write evidence.
+/// Capabilities supplied by the active document scope in the workspace session.
 #[must_use]
-pub const fn application_flag_write_capabilities() -> FlagWriteCapabilities {
-    FlagWriteCapabilities::UNAVAILABLE
+pub fn application_flag_write_capabilities(state: &AppState) -> FlagWriteCapabilities {
+    let editable = state
+        .current_file_id
+        .and_then(|file_id| {
+            state
+                .session
+                .as_ref()
+                .and_then(|session| session.get_document(file_id))
+        })
+        .is_some_and(|doc| doc.is_domain_editable());
+    if editable {
+        let rev = state
+            .session
+            .as_ref()
+            .map_or(1, |session| session.session_revision);
+        FlagWriteCapabilities::for_narrow_booleans(rev)
+    } else {
+        FlagWriteCapabilities::READ_ONLY
+    }
 }
 
 /// Semantic category filter for flag enumeration.
@@ -88,13 +103,6 @@ impl FlagCategoryFilter {
     }
 }
 
-/// Presentation-only distinction retained for callers of the legacy display model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FlagValueType {
-    Boolean,
-    Numeric,
-}
-
 /// Presentation model for a single flag entry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlagItemDisplay {
@@ -114,15 +122,6 @@ pub struct FlagItemDisplay {
 }
 
 impl FlagItemDisplay {
-    #[must_use]
-    pub fn value_type(&self) -> FlagValueType {
-        if self.semantics.is_verified_boolean() {
-            FlagValueType::Boolean
-        } else {
-            FlagValueType::Numeric
-        }
-    }
-
     #[must_use]
     pub fn key(&self) -> FlagOccurrenceKey {
         FlagOccurrenceKey {
@@ -153,7 +152,7 @@ fn extract_flags(state: Stored<AppState>) -> Vec<FlagItemDisplay> {
         let Some(save) = &s.save_file else {
             return Vec::new();
         };
-        let capabilities = application_flag_write_capabilities();
+        let capabilities = application_flag_write_capabilities(s);
         let registry = save.flags();
         let mut items = Vec::new();
 
@@ -250,16 +249,17 @@ fn filter_flags(
 #[allow(clippy::too_many_arguments)]
 pub fn flags_pane(
     state: Stored<AppState>,
-    _status_text: Signal<Option<(String, bool)>>,
+    status_text: Signal<Option<(String, bool)>>,
     compact: bool,
     search_query: Signal<String>,
     active_cat: Signal<usize>,
     current_page: Signal<usize>,
     page_size: Signal<usize>,
     sort_mode: Signal<usize>,
-    _is_dirty: Signal<bool>,
+    is_dirty: Signal<bool>,
 ) -> impl IntoElement {
     let flags_rev = signal(0usize);
+    let details_flag = signal(None::<FlagItemDisplay>);
 
     // Category filter pills bar
     let cat_names = state.with(|s| {
@@ -429,7 +429,9 @@ pub fn flags_pane(
                 filtered_flags
             });
             let (name_width, exact_val_width, semantics_width, hash_width) = if compact {
-                (200.0, 70.0, 110.0, 150.0)
+                // Keeps the action column wide enough for `Set on`/`Set off` + `Details` at the
+                // 800x600 minimum window instead of pushing the row past the right edge.
+                (156.0, 56.0, 96.0, 118.0)
             } else {
                 (280.0, 90.0, 140.0, 200.0)
             };
@@ -483,20 +485,40 @@ pub fn flags_pane(
                         ),
                     };
                     let state_badge = ui_badge(state_label, state_variant);
+                    let flag_for_details = flag.clone();
                     let action = match flag.semantics {
                         FlagSemantics::VerifiedBoolean { on } => {
                             let key = if on { "flags.set_off" } else { "flags.set_on" };
-                            view()
-                                .role(AccessibilityRole::Button)
-                                .label(state.with(|s| s.t(key)))
-                                .disabled(true)
-                                .child(
-                                    text(state.with(|s| s.t(key)))
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(colors::TEXT_MUTED),
-                                )
-                                .into_element()
+                            let can_toggle = if on {
+                                flag.gates.set_false
+                            } else {
+                                flag.gates.set_true
+                            };
+                            let target_val = if on { 0 } else { 1 };
+                            let flag_hash = flag.hash;
+                            ui_button(
+                                state.with(|s| s.t(key)),
+                                ButtonVariant::Secondary,
+                                ButtonSize::Sm,
+                                move || {
+                                    let res = state.with(|s| {
+                                        s.set_flag_at(map_index, entry_index, flag_hash, target_val)
+                                    });
+                                    is_dirty.set(state.with(|s| s.is_dirty()));
+                                    match res {
+                                        Ok(()) => {
+                                            status_text.set(Some((
+                                                state.with(|s| s.t("flags.flag_updated")),
+                                                false,
+                                            )));
+                                            flags_rev.update(|v| *v = v.wrapping_add(1));
+                                        }
+                                        Err(e) => status_text.set(Some((e, true))),
+                                    }
+                                },
+                            )
+                            .disabled(!can_toggle)
+                            .into_element()
                         }
                         FlagSemantics::Numeric => {
                             text(state.with(|s| s.t("flags.numeric_read_only")))
@@ -561,7 +583,20 @@ pub fn flags_pane(
                                     .text_color(colors::TEXT_MUTED),
                                 ),
                         )
-                        .child(view().flex_1().child(action))
+                        .child(
+                            view()
+                                .flex_1()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(action)
+                                .child(ui_button(
+                                    state.with(|s| s.t("flags.details_btn")),
+                                    ButtonVariant::Ghost,
+                                    ButtonSize::Sm,
+                                    move || details_flag.set(Some(flag_for_details.clone())),
+                                )),
+                        )
                 }),
             })
         });
@@ -573,6 +608,65 @@ pub fn flags_pane(
         .gap(px(14.0))
         .child(top_panel)
         .child(view().flex_1().min_h(px(0.0)).child(data_table_container))
+        .child(when(
+            move || details_flag.get().is_some(),
+            move || {
+                let Some(flag) = details_flag.get() else {
+                    return view().into_element();
+                };
+                let (title, close_lbl, wide_val) = state.with(|s| {
+                    (
+                        s.t("flags.details_title"),
+                        s.t("action.close"),
+                        if flag.is_wide {
+                            s.t("flags.details_wide_yes")
+                        } else {
+                            s.t("flags.details_wide_no")
+                        },
+                    )
+                });
+                form_dialog(title.clone(), move || details_flag.set(None))
+                    .child(
+                        view()
+                            .flex_col()
+                            .w(relative(0.9))
+                            .max_w(px(460.0))
+                            .p(px(16.0))
+                            .gap(px(10.0))
+                            .bg(colors::BG_CARD)
+                            .rounded_lg()
+                            .border(px(1.0))
+                            .border_color(colors::BORDER_DEFAULT)
+                            .child(
+                                text(title)
+                                    .text_base()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(colors::TEXT_HEADING),
+                            )
+                            .child(
+                                text(format!("{} · {}", flag.name, flag.hex_str))
+                                    .text_xs()
+                                    .text_color(colors::TEXT_PRIMARY),
+                            )
+                            .child(
+                                text(format!(
+                                    "Map {}:Entry {}:Occ {} · Value: {} · Width: {wide_val}",
+                                    flag.map_index, flag.entry_index, flag.occurrence, flag.value
+                                ))
+                                .text_xs()
+                                .font_family("monospace")
+                                .text_color(colors::TEXT_SECONDARY),
+                            )
+                            .child(view().flex_row().justify_end().child(ui_button(
+                                close_lbl,
+                                ButtonVariant::Primary,
+                                ButtonSize::Sm,
+                                move || details_flag.set(None),
+                            ))),
+                    )
+                    .into_element()
+            },
+        ))
 }
 
 #[cfg(test)]

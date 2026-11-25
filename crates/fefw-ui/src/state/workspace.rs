@@ -1,34 +1,36 @@
 //! Central AppState, workspace stores, and reactive projections.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use tracing::{error, info, warn};
 
-use fefw_assets::{CatalogResolver, FlagCategory, ItemKind, JobChoice, UnitChoice};
-use fefw_core::app::commands::{
-    Command, MaxAllConvoyCommand, RepairConvoyCommand, SetFlagCommand, SetGameSettingsCommand,
-    SetGoldCommand, SetKarmaCommand, SetRenownCommand,
+use crate::application::history::HistoryStore;
+use crate::application::history::{VersionId, VersionRecord, VersionSourceKind};
+use crate::application::workspace::changes::DiscardScope;
+use crate::application::workspace::editor_actions::{EditorIntent, WorkspaceActionError};
+use crate::application::workspace::identity::{
+    FieldId, FileId, OpaqueRecordId, SessionId, WorkspaceId,
 };
-use fefw_core::app::workspace::changes::DiscardScope;
-use fefw_core::app::workspace::identity::{FileId, OpaqueRecordId, SessionId, WorkspaceId};
-use fefw_core::app::workspace::session::WorkspaceSession;
-use fefw_core::app::workspace::{
+use crate::application::workspace::operations::{EditorOutcome, WorkspaceApplication};
+use crate::application::workspace::read_model::FileSnapshot;
+use crate::application::workspace::session::WorkspaceSession;
+use crate::application::workspace::{
     EditIntent, EditResult, NumericBatchOutcome, NumericEdit, NumericField, StructureChangeInfo,
 };
-use fefw_core::domain::preset::UnitPreset;
-use fefw_core::domain::{Difficulty, GameMode, SaveFile};
+use crate::application::workspace::{OpenJob, OpenedWorkspace, SlotInfo};
+use fefw_assets::{CatalogResolver, FlagCategory, ItemKind, JobChoice, UnitChoice};
+use fefw_core::domain::SaveFile;
+use fefw_core::domain::convoy_topology::ConvoyTopology;
 use fefw_core::error::SaveError;
-use fefw_core::infra::history::HistoryRepository;
-use fefw_core::infra::history::version::{VersionId, VersionRecord, VersionSourceKind};
-use fefw_core::infra::sniffer::SlotInfo;
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, ConfigSaveOutcome};
 use crate::i18n::UiI18n;
-use crate::state::drafts::DraftTable;
+use crate::state::drafts::{DraftLocateTarget, DraftTable};
 use crate::state::history::HistoryViewState;
 use crate::state::navigation::{ActiveView, NavigationState, Tab};
-use crate::state::operations::{SaveOutcome, WorkspaceCoordinator};
+use crate::state::operations::WorkspaceCoordinator;
 use crate::theme::ThemeMode;
 
 pub const NO_UI_LOCALES_MESSAGE: &str =
@@ -53,13 +55,12 @@ pub struct ToolbarSlot {
 }
 
 /// Central state container for the FEFW Save Editor application.
-#[allow(dead_code)]
 pub struct AppState {
     pub workspace_root: Option<PathBuf>,
     pub workspace_id: Option<WorkspaceId>,
     pub session_id: Option<SessionId>,
     pub session: Option<WorkspaceSession>,
-    pub history_repo: Option<HistoryRepository>,
+    pub history_repo: Option<HistoryStore>,
     pub current_file_id: Option<FileId>,
 
     pub is_dirty: bool,
@@ -86,6 +87,9 @@ pub struct AppState {
     pub available_slots: Vec<SlotInfo>,
     pub active_slot_idx: usize,
     pub config: AppConfig,
+    pub config_save_error: Option<String>,
+    pub language_pair_error: Option<String>,
+    pub pending_locate: Option<DraftLocateTarget>,
     /// Where this app keeps its configuration and history.
     ///
     /// Captured when the state is built so a running app never reads the process environment
@@ -101,12 +105,17 @@ pub struct AppState {
 }
 
 /// A long-running workspace operation that must not overlap another.
+///
+/// Open, save, restore, export and history delete all own the workspace for their whole
+/// duration, including the blocking-worker leg: a delete collects unreferenced history
+/// objects, so it must never run while a save or restore is staging new ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceOperation {
     Open,
     Save,
     Restore,
-    Discard,
+    Export,
+    Delete,
 }
 
 impl WorkspaceOperation {
@@ -115,30 +124,55 @@ impl WorkspaceOperation {
             Self::Open => "open",
             Self::Save => "save",
             Self::Restore => "restore",
-            Self::Discard => "discard",
+            Self::Export => "export",
+            Self::Delete => "delete",
         }
     }
 }
 
-/// Runs one workspace operation, publishing a busy status and refusing overlaps.
-///
-/// The guard clears on every exit path, so a failed operation never leaves the editor
-/// permanently "busy". Callers keep their existing result handling; this only serialises.
-pub fn run_exclusive<T>(
-    state: &mut AppState,
-    operation: WorkspaceOperation,
-    body: impl FnOnce(&mut AppState) -> Result<T, SaveError>,
-) -> Result<T, SaveError> {
-    if let Some(current) = state.busy_operation {
-        return Err(SaveError::Corrupted(format!(
-            "a workspace {} is already in progress",
-            current.as_str()
-        )));
+impl AppState {
+    /// The localized "another operation owns the workspace" message, when one does.
+    fn busy_message(&self) -> Option<String> {
+        self.busy_operation.map(|busy| {
+            self.t("status.operation_busy")
+                .replace("{operation}", busy.as_str())
+        })
     }
-    state.busy_operation = Some(operation);
-    let result = body(state);
-    state.busy_operation = None;
-    result
+
+    /// Refuses a session mutation while another operation owns the disk/history.
+    ///
+    /// A save freezes the session revision and builds its plan from the accepted
+    /// baseline; an edit or discard in that window would reject the committed
+    /// completion and leave the baseline behind the bytes on disk.
+    pub(crate) fn refuse_when_busy(&mut self) -> Result<(), String> {
+        let Some(message) = self.busy_message() else {
+            return Ok(());
+        };
+        let operation = self
+            .busy_operation
+            .map(WorkspaceOperation::as_str)
+            .unwrap_or_default();
+        self.status_message = Some((message, true));
+        Err(format!("a workspace {operation} is in progress"))
+    }
+
+    /// Claims the workspace for `operation`, or reports the owner in the status strip.
+    ///
+    /// Every adapter must pair this with [`Self::end_operation`] on each completion path,
+    /// including a worker failure: a guard left set refuses every later save and open.
+    pub fn begin_operation(&mut self, operation: WorkspaceOperation) -> Result<(), String> {
+        let Some(message) = self.busy_message() else {
+            self.busy_operation = Some(operation);
+            return Ok(());
+        };
+        self.status_message = Some((message.clone(), true));
+        Err(message)
+    }
+
+    /// Releases the workspace after the operation's completion is installed.
+    pub fn end_operation(&mut self) {
+        self.busy_operation = None;
+    }
 }
 
 impl Default for AppState {
@@ -147,7 +181,6 @@ impl Default for AppState {
     }
 }
 
-#[allow(dead_code)]
 impl AppState {
     pub fn new() -> Self {
         Self::new_in(crate::paths::AppPaths::app_dir())
@@ -215,6 +248,9 @@ impl AppState {
             available_slots: Vec::new(),
             active_slot_idx: 0,
             config,
+            config_save_error: None,
+            language_pair_error: None,
+            pending_locate: None,
             app_dir,
 
             save_file: None,
@@ -230,8 +266,10 @@ impl AppState {
     }
 
     /// Persists the current preferences into the app's own directory.
-    pub fn save_config(&self) {
-        self.config.save_to(&self.config_file());
+    pub fn save_config(&mut self) -> ConfigSaveOutcome {
+        let outcome = self.config.save_to(&self.config_file());
+        self.config_save_error = outcome.error_message().map(ToOwned::to_owned);
+        outcome
     }
 
     pub fn load_last_session(&mut self) -> bool {
@@ -251,12 +289,14 @@ impl AppState {
     pub fn set_app_language(&mut self, code: &str) -> bool {
         let Some(locale) = self.i18n.locale_meta(code) else {
             let message = self.t("status.language_switch_failed");
+            self.language_pair_error = Some(message.clone());
             self.status_message = Some((message, true));
             return false;
         };
         // Validate the UI bundle for the requested locale before committing anything.
         if !self.i18n.bundle_available(code) {
             let message = self.t("status.language_switch_failed");
+            self.language_pair_error = Some(message.clone());
             self.status_message = Some((message, true));
             return false;
         }
@@ -270,7 +310,8 @@ impl AppState {
                 error = %error,
                 "refusing to switch: catalog for the requested language is unavailable"
             );
-            let message = self.t("status.language_switch_failed");
+            let message = format!("{} ({error})", self.t("status.language_switch_failed"));
+            self.language_pair_error = Some(message.clone());
             self.status_message = Some((message, true));
             return false;
         }
@@ -278,15 +319,17 @@ impl AppState {
         // Commit: UI locale, then the already-validated catalog, then the preference.
         if !self.i18n.set_locale(code) {
             let message = self.t("status.language_switch_failed");
+            self.language_pair_error = Some(message.clone());
             self.status_message = Some((message, true));
             return false;
         }
         if let Ok(mut live) = self.catalog.write() {
             *live = probe;
         }
+        self.language_pair_error = None;
         self.current_language = self.i18n.current_locale();
         self.config.current_language = Some(self.current_language.clone());
-        self.save_config();
+        let _ = self.save_config();
         info!(
             locale = %code,
             catalog = locale.catalog_code(),
@@ -300,7 +343,7 @@ impl AppState {
     pub fn set_theme_mode(&mut self, mode: ThemeMode) {
         self.theme_mode = mode;
         self.config.theme_mode = Some(mode.config_value().to_string());
-        self.save_config();
+        let _ = self.save_config();
     }
 
     pub fn t(&self, key: &str) -> String {
@@ -537,28 +580,80 @@ impl AppState {
         }
     }
 
+    /// Composes one open synchronously; tests and non-UI adapters use this form.
+    ///
+    /// The editor dispatches [`Self::begin_open`] on a blocking worker instead, so the
+    /// folder capture and baseline publish never hold the engine turn.
     pub fn load_folder(&mut self, folder: PathBuf) -> bool {
-        if let Some(busy) = self.busy_operation {
-            let message = self
-                .t("status.operation_busy")
-                .replace("{operation}", busy.as_str());
-            self.status_message = Some((message, true));
-            return false;
-        }
-        match run_exclusive(self, WorkspaceOperation::Open, |state| {
-            WorkspaceCoordinator::open_folder(state, folder.clone())
-        }) {
-            Ok(_) => {
-                self.config.last_game_folder = Some(folder);
-                self.save_config();
-                true
+        let job = match self.begin_open(folder.clone()) {
+            Ok(job) => job,
+            Err(message) => {
+                self.status_message = Some((message, true));
+                return false;
             }
-            Err(e) => {
-                error!(error = %e, "failed to open save folder");
+        };
+        match job.execute() {
+            Ok(opened) => match self.finish_open(folder, opened) {
+                Ok(()) => true,
+                Err(message) => {
+                    self.status_message = Some((message, true));
+                    false
+                }
+            },
+            Err(error) => {
+                self.abort_open();
+                error!(%error, "failed to open save folder");
                 self.status_message = Some((self.t("status.open_failed"), true));
                 false
             }
         }
+    }
+
+    /// Starts one open and marks the workspace busy until [`Self::finish_open`] or
+    /// [`Self::abort_open`] runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the localized busy message when another operation owns the workspace, or the
+    /// localized open failure when the path is not a directory. Either way the status strip
+    /// already names the reason, so the adapter can show it as-is.
+    pub fn begin_open(&mut self, folder: PathBuf) -> Result<OpenJob, String> {
+        self.begin_operation(WorkspaceOperation::Open)?;
+        match OpenJob::new(folder, &self.app_dir) {
+            Ok(job) => Ok(job),
+            Err(error) => {
+                // A rejected path never owned the workspace, so release the claim.
+                self.end_operation();
+                warn!(%error, "the save folder could not be opened");
+                let message = self.t("status.open_failed");
+                self.status_message = Some((message.clone(), true));
+                Err(message)
+            }
+        }
+    }
+
+    /// Installs an opened workspace and records the folder as the last successful open.
+    ///
+    /// # Errors
+    ///
+    /// Returns the install error when the opened session cannot become the active one; the
+    /// workspace is no longer busy either way.
+    pub fn finish_open(&mut self, folder: PathBuf, opened: OpenedWorkspace) -> Result<(), String> {
+        self.end_operation();
+        WorkspaceCoordinator::apply_open(self, opened).map_err(|error| error.to_string())?;
+        self.config.last_game_folder = Some(folder.clone());
+        self.config
+            .recent_folders
+            .retain(|existing| existing != &folder);
+        self.config.recent_folders.insert(0, folder);
+        self.config.recent_folders.truncate(5);
+        let _ = self.save_config();
+        Ok(())
+    }
+
+    /// Clears the open busy marker after a worker failure or a cancelled open.
+    pub fn abort_open(&mut self) {
+        self.end_operation();
     }
 
     pub fn switch_file(&mut self, file_id: FileId) {
@@ -675,36 +770,29 @@ impl AppState {
         self.current_file_name()
     }
 
-    pub fn save_current(&mut self) {
-        self.save_all();
-    }
-
     pub fn save_all(&mut self) {
         if !self.drafts.is_empty() {
             self.status_message = Some((self.t("status.unsettled_before_save"), true));
             return;
         }
-        if let Some(busy) = self.busy_operation {
-            // A save while another operation holds the disk would build its plan against
-            // bytes the first one is about to replace.
-            let message = self
-                .t("status.operation_busy")
-                .replace("{operation}", busy.as_str());
-            self.status_message = Some((message, true));
+        // A save while another operation holds the disk would build its plan against
+        // bytes the first one is about to replace. A refusal keeps its busy message in the
+        // status strip instead of reporting a generic write failure.
+        if self.begin_operation(WorkspaceOperation::Save).is_err() {
             return;
         }
-        match run_exclusive(self, WorkspaceOperation::Save, |state| {
-            WorkspaceCoordinator::save_all(state)
-        }) {
-            Ok(SaveOutcome::Saved { display_number, .. }) => {
+        let result = WorkspaceCoordinator::save_all(self);
+        self.end_operation();
+        match result {
+            Ok(Some(finished)) => {
                 self.is_dirty = false;
                 self.status_message = Some((
                     self.t("status.saved_version")
-                        .replace("{number}", &display_number.to_string()),
+                        .replace("{number}", &finished.display_number.to_string()),
                     false,
                 ));
             }
-            Ok(SaveOutcome::NoChange) => {
+            Ok(None) => {
                 self.is_dirty = false;
                 self.status_message = Some((self.t("status.no_pending_changes"), false));
             }
@@ -718,24 +806,19 @@ impl AppState {
     /// Restores a version through the shared exclusivity guard.
     ///
     /// Restore rewrites every managed file and publishes a new version, so it must not
-    /// interleave with a save or another restore.
+    /// interleave with a save, an export, or a version delete.
     pub fn restore_version(&mut self, version_id: VersionId) -> Result<VersionRecord, SaveError> {
-        if let Some(busy) = self.busy_operation {
-            let message = self
-                .t("status.operation_busy")
-                .replace("{operation}", busy.as_str());
-            self.status_message = Some((message, true));
-            return Err(SaveError::Corrupted(format!(
-                "a workspace {} is already in progress",
-                busy.as_str()
-            )));
-        }
-        run_exclusive(self, WorkspaceOperation::Restore, |state| {
-            WorkspaceCoordinator::restore_version(state, version_id)
-        })
+        self.begin_operation(WorkspaceOperation::Restore)
+            .map_err(SaveError::Corrupted)?;
+        let result = WorkspaceCoordinator::restore_version(self, version_id);
+        self.end_operation();
+        result
     }
 
     pub fn discard_scope(&mut self, scope: DiscardScope) {
+        if self.refuse_when_busy().is_err() {
+            return;
+        }
         match WorkspaceCoordinator::discard_scope(self, scope.clone()) {
             Ok(_) => {
                 match &scope {
@@ -776,17 +859,6 @@ impl AppState {
             return;
         }
         self.save_file = None;
-    }
-
-    pub fn sync_from_active_save_file(&mut self) {
-        if let (Some(fid), Some(save)) = (self.current_file_id, &self.save_file)
-            && let Some(sess) = &mut self.session
-            && let Some(doc) = sess.get_document_mut(fid)
-        {
-            doc.parsed_working = Some(save.clone());
-            doc.revision = doc.revision.next();
-            sess.session_revision += 1;
-        }
     }
 
     pub fn apply_numeric_edits(
@@ -1050,6 +1122,7 @@ impl AppState {
         record_id: Option<OpaqueRecordId>,
         edits: &[(NumericField, i64)],
     ) -> std::result::Result<NumericBatchOutcome, String> {
+        self.refuse_when_busy()?;
         let file_id = self
             .current_file_id
             .ok_or_else(|| "No save file open.".to_string())?;
@@ -1127,79 +1200,6 @@ impl AppState {
         }
     }
 
-    pub fn dispatch_command(&mut self, mut cmd: Box<dyn Command>) -> Result<String, String> {
-        let desc = cmd.describe();
-        let success_message = self.t("status.command_succeeded");
-        let failure_message = self.t("status.command_failed");
-        if let Some(save) = &mut self.save_file {
-            match cmd.execute(save) {
-                Ok(()) => {
-                    self.is_dirty = true;
-                    self.sync_from_active_save_file();
-                    self.status_message = Some((success_message.clone(), false));
-                    info!(command = %desc, "executed command successfully");
-                    self.refresh_toolbar_snapshot();
-                    Ok(success_message)
-                }
-                Err(e) => {
-                    self.status_message = Some((failure_message.clone(), true));
-                    error!(command = %desc, error = %e, "command execution failed");
-                    Err(failure_message)
-                }
-            }
-        } else {
-            let message = self.t("status.no_file_open");
-            self.status_message = Some((message.clone(), true));
-            Err(message)
-        }
-    }
-
-    fn run_command<C: Command + 'static>(
-        &mut self,
-        mut cmd: C,
-        _ok_msg: impl FnOnce() -> String,
-        action_name: &'static str,
-    ) {
-        let desc = cmd.describe();
-        let success_message = self.t("status.command_succeeded");
-        let failure_message = self.t("status.command_failed");
-        if let Some(save) = &mut self.save_file {
-            match cmd.execute(save) {
-                Ok(()) => {
-                    self.is_dirty = true;
-                    self.sync_from_active_save_file();
-                    self.status_message = Some((success_message, false));
-                    info!(action = action_name, command = %desc, "executed action successfully");
-                }
-                Err(e) => {
-                    self.status_message = Some((failure_message, true));
-                    error!(action = action_name, command = %desc, error = %e, "action execution failed");
-                }
-            }
-        } else {
-            self.status_message = Some((self.t("status.no_file_open"), true));
-        }
-    }
-
-    pub fn save_as_file(&mut self, _target_path: PathBuf) {
-        self.save_all();
-    }
-
-    pub fn set_gold(&mut self, amount: u32) {
-        let cmd = SetGoldCommand::new(amount);
-        self.run_command(cmd, || format!("Treasury Gold set to {amount} G"), "gold");
-    }
-
-    pub fn set_renown(&mut self, amount: u32) {
-        let cmd = SetRenownCommand::new(amount);
-        self.run_command(cmd, || format!("Renown set to {amount} pts"), "renown");
-    }
-
-    pub fn set_karma(&mut self, amount: u32) {
-        let cmd = SetKarmaCommand::new(amount);
-        self.run_command(cmd, || format!("Karma Shards set to {amount}"), "karma");
-    }
-
     pub fn current_gold(&self) -> u32 {
         self.save_file
             .as_ref()
@@ -1227,123 +1227,6 @@ impl AppState {
             .unwrap_or(0)
     }
 
-    pub fn set_difficulty(&mut self, diff: u8) {
-        if let Some(save) = &mut self.save_file {
-            let current = save.settings().unwrap_or_default();
-            let cmd = SetGameSettingsCommand::new(diff, current.mode, current.playthrough);
-            self.run_command(
-                cmd,
-                || {
-                    format!(
-                        "Game Difficulty set to {} ({diff})",
-                        Difficulty::from_raw(diff).name()
-                    )
-                },
-                "difficulty",
-            );
-        }
-    }
-
-    pub fn set_mode(&mut self, mode: u8) {
-        if let Some(save) = &mut self.save_file {
-            let current = save.settings().unwrap_or_default();
-            let cmd = SetGameSettingsCommand::new(current.difficulty, mode, current.playthrough);
-            self.run_command(
-                cmd,
-                || {
-                    format!(
-                        "Game Mode set to {} ({mode})",
-                        GameMode::from_raw(mode).name()
-                    )
-                },
-                "mode",
-            );
-        }
-    }
-
-    pub fn set_playthrough(&mut self, playthrough: u8) {
-        if let Some(save) = &mut self.save_file {
-            let current = save.settings().unwrap_or_default();
-            let cmd = SetGameSettingsCommand::new(current.difficulty, current.mode, playthrough);
-            self.run_command(
-                cmd,
-                || format!("Game Playthrough set to {playthrough}"),
-                "playthrough",
-            );
-        }
-    }
-
-    pub fn set_settings(&mut self, diff: u8, mode: u8, pt: u8) {
-        if self.save_file.is_some() {
-            let cmd = SetGameSettingsCommand::new(diff, mode, pt);
-            self.run_command(
-                cmd,
-                || format!("Game Settings updated: Diff {diff}, Mode {mode}, Pt {pt}"),
-                "settings",
-            );
-        }
-    }
-
-    pub fn repair_convoy(&mut self) -> Result<(), String> {
-        let cmd = RepairConvoyCommand::new();
-        self.dispatch_command(Box::new(cmd)).map(|_| ())
-    }
-
-    pub fn max_all_convoy_qty(&mut self) {
-        let cmd = MaxAllConvoyCommand::new();
-        let _ = self.dispatch_command(Box::new(cmd));
-    }
-
-    pub fn apply_preset(&mut self, preset: &UnitPreset) {
-        if let Some(save) = &mut self.save_file {
-            let idx = self.selected_unit_idx;
-            match preset.apply(save, idx) {
-                Ok(()) => {
-                    self.sync_from_active_save_file();
-                    info!(preset = %preset.name, unit_idx = idx, "applied preset to unit in UI state");
-                    self.status_message = Some((
-                        format!("Applied preset '{}' to unit #{}", preset.name, idx + 1),
-                        false,
-                    ));
-                }
-                Err(e) => {
-                    error!(error = %e, preset = %preset.name, unit_idx = idx, "failed to apply preset");
-                    self.status_message = Some((
-                        format!("Failed to apply preset '{}': {e}", preset.name),
-                        true,
-                    ));
-                }
-            }
-        }
-    }
-
-    pub fn set_flag(&mut self, hash: u32, value: i32) -> Result<(), String> {
-        let file_id = self.active_file_id().ok();
-        if let Some(file_id) = file_id
-            && let Some(session) = self.session.as_mut()
-        {
-            let intent = EditIntent::SetFlag {
-                file_id,
-                flag_hash: hash,
-                value,
-                occurrence: None,
-            };
-            let result = session.apply_intent(intent).map_err(|e| e.to_string())?;
-            self.sync_active_save_file();
-            self.is_dirty = self.is_dirty();
-            self.refresh_toolbar_snapshot();
-            if let EditResult::Applied { .. } = result {
-                self.status_message = Some((self.t("status.command_succeeded"), false));
-            }
-            Ok(())
-        } else {
-            let cmd = SetFlagCommand::new(hash, value);
-            self.run_command(cmd, || format!("Flag 0x{hash:08X} set to {value}"), "flag");
-            self.status_message = Some((self.t("status.command_succeeded"), false));
-            Ok(())
-        }
-    }
-
     /// Set a specific duplicate-hash flag occurrence through the typed intent.
     pub fn set_flag_at(
         &mut self,
@@ -1352,6 +1235,7 @@ impl AppState {
         hash: u32,
         value: i32,
     ) -> Result<(), String> {
+        self.refuse_when_busy()?;
         let file_id = self.active_file_id()?;
         let session = self
             .session
@@ -1424,5 +1308,147 @@ impl AppState {
         .map_err(|error| error.to_string())?;
         self.is_dirty = self.is_dirty();
         Ok(())
+    }
+
+    /// Projects the active save and catalog into the canonical `ConvoyTopology`.
+    ///
+    /// The bridge owns the save-derived rule projection, so this adapter only gathers the
+    /// parsed save and the active catalog. A projection failure stays read-only instead of
+    /// guessing rules.
+    #[must_use]
+    pub fn convoy_topology_for(&self, file_id: FileId) -> ConvoyTopology {
+        let Some(session) = &self.session else {
+            return ConvoyTopology::unknown();
+        };
+        let Some(doc) = session.get_document(file_id) else {
+            return ConvoyTopology::unknown();
+        };
+        let Ok(save) = doc.working_save() else {
+            return ConvoyTopology::unknown();
+        };
+        let Ok(catalog) = self.catalog.read() else {
+            return ConvoyTopology::unknown();
+        };
+        match fefw_catalog_bridge::project_save_topology(
+            catalog.catalog_capabilities(),
+            catalog.known_item_ids().iter().copied(),
+            save,
+        ) {
+            Ok(output) => output.topology,
+            Err(error) => {
+                warn!(%error, "catalog bridge could not project the save convoy topology");
+                ConvoyTopology::unknown()
+            }
+        }
+    }
+
+    /// Reads an owned, immutable snapshot of the active file with bridged convoy topology.
+    #[must_use]
+    pub fn active_file_snapshot(&self) -> Option<FileSnapshot> {
+        let session = self.session.as_ref()?;
+        let file_id = self.current_file_id?;
+        let topology = self.convoy_topology_for(file_id);
+        let doc = session.get_document(file_id)?.clone();
+        let single_doc = WorkspaceSession {
+            workspace_id: session.workspace_id,
+            session_id: session.session_id,
+            folder_generation: session.folder_generation,
+            root_path: session.root_path.clone(),
+            coverage: session.coverage.clone(),
+            baseline_manifest_hash: session.baseline_manifest_hash,
+            documents: vec![doc],
+            session_revision: session.session_revision,
+        };
+        WorkspaceApplication::from_session(single_doc)
+            .with_topology(topology)
+            .file_snapshot(file_id)
+            .ok()
+    }
+
+    /// Submits a typed [`EditorIntent`] through [`WorkspaceApplication`] with the
+    /// active bridged topology and synchronizes UI state on commit.
+    pub fn submit_editor_intent(
+        &mut self,
+        intent: EditorIntent,
+    ) -> std::result::Result<EditorOutcome, WorkspaceActionError> {
+        if let Some(busy) = self.busy_operation {
+            return Err(WorkspaceActionError::Busy {
+                operation: busy.as_str(),
+            });
+        }
+        let file_id = intent.binding().file_id();
+        let topology = self.convoy_topology_for(file_id);
+        let session = self
+            .session
+            .take()
+            .ok_or(WorkspaceActionError::MissingFile { file_id })?;
+        let mut app = WorkspaceApplication::from_session(session).with_topology(topology);
+        let result = app.submit_intent(intent);
+        self.session = Some(app.into_session());
+        if matches!(result, Ok(EditorOutcome::Committed { .. })) {
+            self.sync_active_save_file();
+            self.is_dirty = self.is_dirty();
+            self.refresh_toolbar_snapshot();
+        }
+        result
+    }
+
+    /// Atomically applies multi-slot convoy updates (multi-copy regular adds or batch stack Q).
+    pub fn apply_convoy_batch_slots(
+        &mut self,
+        file_id: FileId,
+        updates: BTreeMap<usize, (u32, u16)>,
+    ) -> Result<EditResult, String> {
+        let result = WorkspaceCoordinator::apply_intent(
+            self,
+            EditIntent::ReplaceConvoySlots { file_id, updates },
+        )
+        .map_err(|error| error.to_string())?;
+        self.is_dirty = self.is_dirty();
+        Ok(result)
+    }
+
+    /// Navigates to the view/tab/record owning a draft or pending field key.
+    pub fn locate_field(
+        &mut self,
+        file_id: Option<FileId>,
+        field_id: Option<&FieldId>,
+        record_id: Option<OpaqueRecordId>,
+    ) {
+        if let Some(target_file) = file_id
+            && self.current_file_id != Some(target_file)
+        {
+            self.switch_file(target_file);
+        }
+        let target = field_id.and_then(|id| DraftLocateTarget::from_field(id, record_id));
+        if let Some(ref locate) = target {
+            let tab = match locate {
+                DraftLocateTarget::Units { record_id }
+                | DraftLocateTarget::Skills { record_id } => {
+                    if let Some(idx) = self.record_index_for(*record_id) {
+                        self.selected_unit_idx = idx;
+                    }
+                    Tab::Units
+                }
+                DraftLocateTarget::Convoy { .. } => Tab::Convoy,
+                DraftLocateTarget::Economy | DraftLocateTarget::Settings => Tab::Economy,
+                DraftLocateTarget::Supports => Tab::Supports,
+                DraftLocateTarget::Flags => Tab::Flags,
+            };
+            self.active_tab = tab;
+            self.active_view = ActiveView::Editor(tab);
+            self.navigation.active_tab = tab;
+            self.navigation.active_view = ActiveView::Editor(tab);
+        }
+        self.pending_locate = target;
+    }
+
+    fn record_index_for(&self, record_id: OpaqueRecordId) -> Option<usize> {
+        let fid = self.current_file_id?;
+        self.session
+            .as_ref()?
+            .get_document(fid)?
+            .record_index
+            .get_idx(record_id)
     }
 }

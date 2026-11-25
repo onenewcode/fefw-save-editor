@@ -177,11 +177,11 @@ fn dynamic_file_refresh_and_previous_next_navigation_are_accessible() -> Result<
     headless.press("role:combobox[Choose save slot]")?;
     headless.wait_for("role:listbox")?;
     headless.press("role:option[Chapter_One]")?;
-    headless.wait_for(r"text:/Chapter_One \(2/4\)/")?;
+    headless.wait_for(r"text:/File: Chapter_One/")?;
     headless.wait_for("File: Chapter_One")?;
     headless.press("role:combobox[Choose save slot]")?;
     headless.press("role:option[/^Auto/]")?;
-    headless.wait_for(r"text:/Auto \(1/4\)/")?;
+    headless.wait_for(r"text:/File: Auto/")?;
     headless.wait_for("File: Auto")?;
 
     Ok(())
@@ -221,7 +221,7 @@ fn slot_selector_jumps_directly_and_preserves_the_departing_draft() -> Result<()
     headless.press("role:combobox[Choose save slot]")?;
     headless.wait_for("role:listbox")?;
     headless.press("role:option[Chapter_Two]")?;
-    headless.wait_for(r"text:/Chapter_Two \(3/4\)/")?;
+    headless.wait_for(r"text:/File: Chapter_Two/")?;
     headless.press("role:button >> text:/^Changes/")?;
     headless.wait_for("text:/Auto.*Level/")?;
     headless.wait_for("text:/150/")?;
@@ -286,7 +286,7 @@ fn failed_folder_replacement_retains_the_session_and_drafts() -> Result<(), Stri
     headless.press("role:dialog[Open Save Folder] >> role:button[Cancel]")?;
     headless.wait_for("label:Level")?;
     assert_eq!(headless.screen().input_text("label:Level")?, Some("150"));
-    headless.wait_for(r"text:/Auto \(1/4\)/")?;
+    headless.wait_for(r"text:/File: Auto/")?;
     Ok(())
 }
 
@@ -300,12 +300,12 @@ fn slot_selector_keyboard_dismissal_preserves_the_current_slot() -> Result<(), S
     headless.press_key("down")?;
     headless.press_key("escape")?;
     headless.wait_for_gone("role:listbox", std::time::Duration::from_secs(3))?;
-    headless.wait_for(r"text:/Auto \(1/4\)/")?;
+    headless.wait_for(r"text:/File: Auto/")?;
     headless.press_key("return")?;
     headless.wait_for("role:listbox")?;
     headless.press_key("down")?;
     headless.press_key("return")?;
-    headless.wait_for(r"text:/Chapter_One \(2/4\)/")?;
+    headless.wait_for(r"text:/File: Chapter_One/")?;
     Ok(())
 }
 

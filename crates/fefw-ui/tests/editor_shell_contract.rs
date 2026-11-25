@@ -1,4 +1,4 @@
-//! Model-level contracts for the WP04 editor shell.
+//! Model-level contracts for the editor shell.
 //!
 //! Native menu rendering is platform-owned.  These tests keep the shell's observable identity
 //! and keyboard rules independent from a window backend so a future root registration cannot
@@ -9,8 +9,8 @@ mod support;
 use std::collections::HashMap;
 use std::fs;
 
-use fefw_core::app::workspace::FileId;
-use fefw_core::infra::workspace_reader::FileCapability;
+use fefw_ui::application::storage::workspace_reader::FileCapability;
+use fefw_ui::application::workspace::FileId;
 use fefw_ui::state::{ActiveView, DocumentViewState, NavigationState, Tab};
 use fefw_ui::ui::{ReadOnlyReason, ReadOnlyState};
 use support::{IsolatedApp, WorkspaceMode};

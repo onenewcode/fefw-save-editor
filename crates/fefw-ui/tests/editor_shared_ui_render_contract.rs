@@ -1,4 +1,4 @@
-//! Rendered contracts for WP03's shared catalog picker.
+//! Rendered contracts for the shared catalog picker.
 //!
 //! These tests mount a small Rust NSH component headlessly. They verify that keyboard state
 //! changes repaint the real result region and that a caller-owned translator reaches rendered

@@ -14,7 +14,7 @@ All UI automation runs under standard `cargo test` in CI and local developer wor
 | Workspace Workflows | `tests/headless_workspace_workflows.rs` | Folder switching, slot selection, dirty guards, and session retention |
 | Layout & Locale Contracts | `tests/headless_layout_and_locale.rs` | Multi-resolution responsive viewports (800×600, 1000×720, 1280×840) and localization |
 | Performance & Node Budgets | `tests/headless_performance_and_budget.rs` | Active `LayoutNode` counts on dense views, preventing paint starvation |
-| History Workflows | `tests/headless_history_workflows.rs` | Version history catalog, export/delete disabled state gates |
+| History Workflows | `tests/headless_history_workflows.rs` | Version history catalog, selection-gated compare/restore/export/delete against a real `HistoryRepository`, filtered delete confirmation, and the restore draft blocker |
 | UI Navigation | `tests/headless_ui_workflows.rs` | Welcome screen, keyboard navigation, settings dialog |
 
 ## Architectural Pillars
@@ -50,7 +50,7 @@ prevent the layout engine from suffering paint starvation:
 
 ### 4. Cross-Platform Keyboard & Interaction Semantics
 
-- Shortcut actions (`Save`, `Undo`, `Redo`, `Close`) map to platform-appropriate modifiers (`cmd` on
-  macOS, `ctrl` on Linux and Windows).
+- Shortcut actions (`Save`, `Close`) map to platform-appropriate modifiers (`cmd` on macOS,
+  `ctrl` on Linux and Windows).
 - All interactions execute headlessly in CI without requiring an active display server or OS-level
   accessibility permissions.

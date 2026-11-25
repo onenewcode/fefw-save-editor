@@ -24,8 +24,8 @@ use crate::ui::icons::{
 use crate::ui::language_switcher::AVAILABLE_LOCALES;
 use crate::ui::theme_switcher::AVAILABLE_THEMES;
 use crate::ui::{
-    ButtonSize, ButtonVariant, segmented_radio, segmented_radio_group, ui_button_with_icon,
-    ui_icon_button,
+    ButtonSize, ButtonVariant, segmented_radio, segmented_radio_group, ui_button,
+    ui_button_with_icon, ui_icon_button,
 };
 
 /// Canonical repository URL for the project.
@@ -40,6 +40,7 @@ pub fn render_settings_dialog(
     theme_signal: Signal<ThemeMode>,
 ) -> impl IntoElement {
     let close_button = element_ref();
+    let feedback_rev = signal(0u64);
     when(
         move || is_open.get(),
         move || {
@@ -136,8 +137,70 @@ pub fn render_settings_dialog(
                                     lang_signal,
                                     state,
                                     status_text,
+                                    feedback_rev,
                                 ))
-                                .child(render_language_row(lang_signal, state, status_text)),
+                                .child(render_language_row(
+                                    lang_signal,
+                                    state,
+                                    status_text,
+                                    feedback_rev,
+                                ))
+                                .child(when(
+                                    move || {
+                                        let _ = feedback_rev.get();
+                                        let _ = lang_signal.get();
+                                        state.with(|s| s.config_save_error.is_some())
+                                    },
+                                    move || {
+                                        let (msg, retry_lbl, err_detail) = state.with(|s| {
+                                            (
+                                                s.t("settings.config_save_session_only"),
+                                                s.t("settings.retry_save"),
+                                                s.config_save_error.clone().unwrap_or_default(),
+                                            )
+                                        });
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(8.0))
+                                            .p(px(10.0))
+                                            .rounded_md()
+                                            .bg(colors::BG_CARD_SUBTLE)
+                                            .border(px(1.0))
+                                            .border_color(colors::STATUS_WARNING)
+                                            .child(
+                                                view()
+                                                    .flex_1()
+                                                    .flex_col()
+                                                    .gap(px(2.0))
+                                                    .child(
+                                                        text(msg)
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(colors::STATUS_WARNING),
+                                                    )
+                                                    .child(
+                                                        text(err_detail)
+                                                            .text_xs()
+                                                            .text_color(colors::TEXT_MUTED),
+                                                    ),
+                                            )
+                                            .child(ui_button(
+                                                retry_lbl,
+                                                ButtonVariant::Secondary,
+                                                ButtonSize::Sm,
+                                                move || {
+                                                    let status = state.with(|s| {
+                                                        let _ = s.save_config();
+                                                        s.status_message.clone()
+                                                    });
+                                                    status_text.set(status);
+                                                    feedback_rev.update(|v| *v = v.wrapping_add(1));
+                                                },
+                                            ))
+                                    },
+                                )),
                         )
                         // Footer: build identity on the reading edge, the one external action
                         // on the trailing edge
@@ -187,6 +250,7 @@ fn render_appearance_row(
     lang_signal: Signal<String>,
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
+    feedback_rev: Signal<u64>,
 ) -> impl IntoElement {
     let mut options_row = segmented_radio_group();
 
@@ -224,6 +288,7 @@ fn render_appearance_row(
                         s.status_message.clone()
                     });
                     status_text.set(status);
+                    feedback_rev.update(|v| *v = v.wrapping_add(1));
                 }
             },
         ));
@@ -240,6 +305,7 @@ fn render_language_row(
     lang_signal: Signal<String>,
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
+    feedback_rev: Signal<u64>,
 ) -> impl IntoElement {
     let mut options_row = segmented_radio_group();
 
@@ -258,6 +324,7 @@ fn render_language_row(
                     let (changed, status) =
                         state.with(|s| (s.set_app_language(code), s.status_message.clone()));
                     status_text.set(status);
+                    feedback_rev.update(|v| *v = v.wrapping_add(1));
                     if changed {
                         lang_signal.set(code.to_string());
                     }
@@ -266,10 +333,27 @@ fn render_language_row(
         ));
     }
 
-    labeled_row(
-        localized_label(lang_signal, state, "settings.language"),
-        options_row,
-    )
+    view()
+        .flex_col()
+        .gap(px(6.0))
+        .child(labeled_row(
+            localized_label(lang_signal, state, "settings.language"),
+            options_row,
+        ))
+        .child(when(
+            move || {
+                let _ = feedback_rev.get();
+                let _ = lang_signal.get();
+                state.with(|s| s.language_pair_error.is_some())
+            },
+            move || {
+                let err = state.with(|s| s.language_pair_error.clone().unwrap_or_default());
+                text(err)
+                    .text_xs()
+                    .text_color(colors::STATUS_ERROR)
+                    .pl(px(104.0))
+            },
+        ))
 }
 
 /// A settings row: label on the leading edge, control filling the rest, equal label column

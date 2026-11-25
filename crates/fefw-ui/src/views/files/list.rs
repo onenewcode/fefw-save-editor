@@ -2,7 +2,7 @@
 
 use nsh_core::prelude::*;
 
-use fefw_core::infra::workspace_reader::FileCapability;
+use crate::application::workspace::FileCapability;
 
 use crate::state::{ActiveView, AppState, Tab};
 use crate::theme::colors;
@@ -166,7 +166,7 @@ pub fn files_list_pane(
 
             let mut col = view().flex_col().gap(px(10.0));
             for (is_excluded, fid_raw, path, byte_len, sha, cap, reason) in items {
-                let fid = fefw_core::app::workspace::FileId(fid_raw);
+                let fid = crate::application::workspace::FileId(fid_raw);
                 let path_label = path.clone();
 
                 let badge = if is_excluded {

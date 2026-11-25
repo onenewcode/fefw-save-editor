@@ -13,26 +13,25 @@ use std::path::Path;
 use std::rc::Rc;
 
 use fefw_assets::ItemKind;
-use fefw_core::app::workspace::operations::WorkspaceApplication;
-use fefw_core::app::workspace::read_model::{ConvoyView, FileSnapshot};
-use fefw_core::app::workspace::{
-    CoveragePolicy, FileId, FolderGeneration, SessionId, WorkspaceId, WorkspaceSession,
-};
 use fefw_core::domain::convoy_topology::{
-    CapabilityReason, CatalogFingerprint, ConvoyLayoutState, EditAction, EvidenceLevel,
-    EvidenceProfile, FormatFamily, MemberPath, PayloadPath, ScopeId, StackHome, Stackability,
+    CapabilityReason, CatalogFingerprint, ConvoyLayoutState, EditAction, FormatFamily,
+    FormatProfile, MemberPath, PayloadPath, ScopeId, StackHome, Stackability,
     StackabilityUnknownReason,
 };
 use fefw_core::domain::{CONVOY_CAPACITY, CarriedItem, ConvoySlot, SaveFile};
-use fefw_core::infra::workspace_reader::WorkspaceReader;
-use fefw_ui::ui::ReadOnlyState;
+use fefw_ui::application::storage::workspace_reader::WorkspaceReader;
+use fefw_ui::application::workspace::operations::WorkspaceApplication;
+use fefw_ui::application::workspace::read_model::{ConvoyView, FileSnapshot};
+use fefw_ui::application::workspace::{
+    CoveragePolicy, FileId, FolderGeneration, SessionId, WorkspaceId, WorkspaceSession,
+};
+use fefw_ui::ui::{ReadOnlyState, UnknownReason};
 use fefw_ui::views::convoy::{
     ConvoyCategory, ConvoyOrder, ConvoyPartition, ConvoyPlanKind, ConvoyPlanPreview,
     ConvoyReasonDetail, ConvoyRowLabel, ConvoyScopeData, ConvoyViewProps, ConvoyViewStateKey,
-    ConvoyViewStatePort, PlanRejection, capability_reason_detail, display_topology,
-    empty_regular_indexes, filter_rows, missing_scope_detail, project_rows,
-    regular_quantity_anomaly_detail, row_for_slot, sort_rows, stackability_detail,
-    stackability_unknown_detail,
+    ConvoyViewStatePort, PlanRejection, capability_reason_detail, empty_regular_indexes,
+    filter_rows, missing_scope_detail, project_rows, regular_quantity_anomaly_detail, row_for_slot,
+    sort_rows, stackability_detail, stackability_unknown_detail,
 };
 use tempfile::tempdir;
 
@@ -45,18 +44,14 @@ fn topology(
     catalog: CatalogFingerprint,
     rules: impl IntoIterator<Item = (u32, Stackability)>,
 ) -> fefw_core::domain::ConvoyTopology {
-    let mut profile = EvidenceProfile::new(
+    let profile = FormatProfile::new(
         "wp07-test",
         Some(131_072),
         FormatFamily::Transporter999Plus330,
         1,
         ScopeId::main_transporter(),
         catalog,
-        EvidenceLevel::GameValidated,
     );
-    for action in EditAction::ALL {
-        profile = profile.with_action_evidence(action, EvidenceLevel::GameValidated);
-    }
     fefw_core::domain::ConvoyTopology::try_new_131072(profile, observed, rules)
         .expect("valid test topology")
 }
@@ -246,7 +241,7 @@ fn regular_add_requires_n_empty_slots_and_rejects_the_whole_request() {
     }));
     assert!(
         plan.intent.is_none(),
-        "two copies need one batch target per slot; WP02 has no ConvoyPlan batch API yet"
+        "two copies need one batch target per slot, so the preview carries no single intent"
     );
 
     let single =
@@ -465,7 +460,9 @@ fn uninitialized_anomalous_unknown_and_unknown_stackability_are_read_only() {
     };
     assert!(matches!(
         data.read_only_state(),
-        ReadOnlyState::EvidenceRequired { .. }
+        ReadOnlyState::Unknown {
+            reason: UnknownReason::MissingMetadata { .. }
+        }
     ));
     assert_eq!(
         data.layout_detail().key(),
@@ -647,8 +644,8 @@ fn regular_quantity_anomaly_is_diagnosed_and_clear_is_rejected() {
 }
 
 #[test]
-fn display_topology_is_a_source_confirmed_layout_without_catalog_rules() {
-    let topology = display_topology(Some(1329));
+fn format_profile_without_catalog_rules_keeps_unknown_stackability() {
+    let topology = topology(Some(1329), CatalogFingerprint::UNKNOWN, []);
     assert_eq!(topology.regular_slots(), 999);
     assert_eq!(topology.stack_slots(), 330);
     assert_eq!(topology.expected_slots(), 1329);
@@ -660,6 +657,7 @@ fn display_topology_is_a_source_confirmed_layout_without_catalog_rules() {
         topology.stackability(REGULAR_ITEM),
         Stackability::Unknown { .. }
     ));
+    assert!(!topology.scope_capability().allows(EditAction::Add));
 }
 
 #[test]
@@ -723,11 +721,8 @@ fn convoy_reason_details_are_locale_keys_with_typed_placeholders() {
         }
     );
     assert_eq!(
-        capability_reason_detail(&CapabilityReason::EvidenceRequired {
-            action: EditAction::Add,
-            actual: EvidenceLevel::Unknown,
-        }),
-        ConvoyReasonDetail::one("convoy.capability.evidence_required", "action", "Add",)
+        capability_reason_detail(&CapabilityReason::UnknownCatalogFingerprint),
+        ConvoyReasonDetail::plain("convoy.capability.unknown_catalog_fingerprint")
     );
 
     assert_eq!(

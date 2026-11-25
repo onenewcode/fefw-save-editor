@@ -17,65 +17,6 @@ pub const TOTAL_SLOTS_131072: u16 = REGULAR_SLOTS_131072 + STACK_SLOTS_131072;
 /// Per-home stack capacity in the externally documented 131072 topology.
 pub const STACK_CAPACITY_131072: u16 = 999;
 
-/// Evidence attached to a profile or a single edit action.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum EvidenceLevel {
-    /// No usable evidence, including missing or unrecognized versions.
-    #[default]
-    Unknown,
-    /// A source explicitly labels the statement as inferred.
-    Inferred,
-    /// A versioned source or code path directly states the behavior, but this project
-    /// has not independently validated it against a save sample.
-    SourceConfirmed,
-    /// A save sample was read and compared, but the game-side write behavior remains
-    /// unverified.
-    SampleValidated,
-    /// A real save round trip and the corresponding game behavior were verified.
-    GameValidated,
-}
-
-impl EvidenceLevel {
-    /// Only independently completed game-side validation can admit a write.
-    #[must_use]
-    pub const fn can_admit_writes(self) -> bool {
-        matches!(self, Self::GameValidated)
-    }
-
-    /// Whether this level can expose a structurally known rule for reading.
-    ///
-    /// Source-confirmed rules remain read-only until a separate action reaches
-    /// `GameValidated` evidence.
-    #[must_use]
-    pub const fn can_expose_rules(self) -> bool {
-        matches!(
-            self,
-            Self::SourceConfirmed | Self::SampleValidated | Self::GameValidated
-        )
-    }
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Unknown => "unknown",
-            Self::Inferred => "inferred",
-            Self::SourceConfirmed => "source-confirmed",
-            Self::SampleValidated => "sample-validated",
-            Self::GameValidated => "game-validated",
-        }
-    }
-
-    const fn to_fingerprint_tag(self) -> u16 {
-        match self {
-            Self::Unknown => 0,
-            Self::Inferred => 1,
-            Self::SourceConfirmed => 2,
-            Self::SampleValidated => 3,
-            Self::GameValidated => 4,
-        }
-    }
-}
-
 /// Save-format family. Unknown is deliberately not treated as the latest known family.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FormatFamily {
@@ -494,34 +435,20 @@ impl EditAction {
             Self::Repair => "repair",
         }
     }
-
-    const fn tag(self) -> u8 {
-        match self {
-            Self::Read => 1,
-            Self::Set => 2,
-            Self::Add => 3,
-            Self::Replace => 4,
-            Self::Remove => 5,
-            Self::Batch => 6,
-            Self::Repair => 7,
-        }
-    }
 }
 
-/// A profile's build, format, scope, catalog identity, and per-action evidence.
+/// A profile's build, format, scope, and catalog identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EvidenceProfile {
+pub struct FormatProfile {
     pub build: String,
     pub save_version: Option<u32>,
     pub format_family: FormatFamily,
     pub codec_version: u16,
     pub scope: ScopeId,
     pub catalog_fingerprint: CatalogFingerprint,
-    pub validation: EvidenceLevel,
-    action_evidence: BTreeMap<EditAction, EvidenceLevel>,
 }
 
-impl EvidenceProfile {
+impl FormatProfile {
     #[must_use]
     pub fn new(
         build: impl Into<String>,
@@ -530,7 +457,6 @@ impl EvidenceProfile {
         codec_version: u16,
         scope: ScopeId,
         catalog_fingerprint: CatalogFingerprint,
-        validation: EvidenceLevel,
     ) -> Self {
         Self {
             build: build.into(),
@@ -539,8 +465,6 @@ impl EvidenceProfile {
             codec_version,
             scope,
             catalog_fingerprint,
-            validation,
-            action_evidence: BTreeMap::new(),
         }
     }
 
@@ -554,35 +478,20 @@ impl EvidenceProfile {
             0,
             ScopeId::default(),
             CatalogFingerprint::UNKNOWN,
-            EvidenceLevel::Unknown,
         )
     }
 
-    /// The externally documented 131072 shape.
-    ///
-    /// This records source confirmation only. It intentionally does not claim that a
-    /// real save or the game accepted a write.
+    /// The documented 131072 transporter profile (`999` regular slots + `330` fixed stacks).
     #[must_use]
-    pub fn source_confirmed_131072(catalog_fingerprint: CatalogFingerprint) -> Self {
-        let mut profile = Self::new(
+    pub fn transporter_131072(catalog_fingerprint: CatalogFingerprint) -> Self {
+        Self::new(
             "1.1.1",
             Some(131_072),
             FormatFamily::Transporter999Plus330,
             1,
             ScopeId::main_transporter(),
             catalog_fingerprint,
-            EvidenceLevel::SourceConfirmed,
-        );
-        for action in EditAction::ALL {
-            profile = profile.with_action_evidence(action, EvidenceLevel::SourceConfirmed);
-        }
-        profile
-    }
-
-    #[must_use]
-    pub fn with_action_evidence(mut self, action: EditAction, level: EvidenceLevel) -> Self {
-        self.action_evidence.insert(action, level);
-        self
+        )
     }
 
     /// Whether the profile identifies a versioned build/format/scope without
@@ -597,35 +506,6 @@ impl EvidenceProfile {
             && self.catalog_fingerprint.is_known()
     }
 
-    /// Whether the rule inputs have at least one independent sample read-back.
-    #[must_use]
-    pub fn has_rule_evidence(&self) -> bool {
-        self.validation.can_expose_rules()
-            && self.evidence_for(EditAction::Add).can_expose_rules()
-            && self.evidence_for(EditAction::Set).can_expose_rules()
-    }
-
-    #[must_use]
-    pub fn rule_evidence(&self) -> EvidenceLevel {
-        self.validation
-            .min(self.evidence_for(EditAction::Add))
-            .min(self.evidence_for(EditAction::Set))
-    }
-
-    #[must_use]
-    pub fn action_evidence(&self) -> &BTreeMap<EditAction, EvidenceLevel> {
-        &self.action_evidence
-    }
-
-    /// Missing actions stay unknown even when the profile has an overall evidence level.
-    #[must_use]
-    pub fn evidence_for(&self, action: EditAction) -> EvidenceLevel {
-        self.action_evidence
-            .get(&action)
-            .copied()
-            .unwrap_or(EvidenceLevel::Unknown)
-    }
-
     #[must_use]
     pub fn is_unknown(&self) -> bool {
         self.build.trim().is_empty()
@@ -634,8 +514,6 @@ impl EvidenceProfile {
             && self.codec_version == 0
             && !self.scope.is_known()
             && !self.catalog_fingerprint.is_known()
-            && self.validation == EvidenceLevel::Unknown
-            && self.action_evidence.is_empty()
     }
 }
 
@@ -693,10 +571,6 @@ pub enum CapabilityReason {
         expected_slots: u16,
     },
     LayoutUnknown,
-    EvidenceRequired {
-        action: EditAction,
-        actual: EvidenceLevel,
-    },
     MissingBlock {
         scope: ScopeId,
     },
@@ -729,7 +603,6 @@ impl CapabilityReason {
             Self::Uninitialized { .. } => "uninitialized",
             Self::Anomalous { .. } => "anomalous-count",
             Self::LayoutUnknown => "layout-unknown",
-            Self::EvidenceRequired { .. } => "evidence-required",
             Self::MissingBlock { .. } => "missing-block",
             Self::MissingRecord { .. } => "missing-record",
             Self::Readable => "readable",
@@ -745,38 +618,15 @@ pub struct ActionCapability {
     action: EditAction,
     access: CapabilityAccess,
     reason: CapabilityReason,
-    evidence: EvidenceLevel,
 }
 
 impl ActionCapability {
-    /// Create a capability and enforce the write-admission invariant.
-    ///
-    /// A public constructor cannot grant `Writable` without `GameValidated`
-    /// evidence; such a request is downgraded to `ReadOnly` with a typed reason.
     #[must_use]
-    pub fn new(
-        action: EditAction,
-        access: CapabilityAccess,
-        reason: CapabilityReason,
-        evidence: EvidenceLevel,
-    ) -> Self {
-        if access == CapabilityAccess::Writable && !evidence.can_admit_writes() {
-            Self {
-                action,
-                access: CapabilityAccess::ReadOnly,
-                reason: CapabilityReason::EvidenceRequired {
-                    action,
-                    actual: evidence,
-                },
-                evidence,
-            }
-        } else {
-            Self {
-                action,
-                access,
-                reason,
-                evidence,
-            }
+    pub fn new(action: EditAction, access: CapabilityAccess, reason: CapabilityReason) -> Self {
+        Self {
+            action,
+            access,
+            reason,
         }
     }
 
@@ -793,11 +643,6 @@ impl ActionCapability {
     #[must_use]
     pub fn reason(&self) -> &CapabilityReason {
         &self.reason
-    }
-
-    #[must_use]
-    pub const fn evidence(&self) -> EvidenceLevel {
-        self.evidence
     }
 
     #[must_use]
@@ -833,7 +678,6 @@ impl ScopeCapability {
                     action,
                     CapabilityAccess::Unknown,
                     CapabilityReason::UnknownProfile,
-                    EvidenceLevel::Unknown,
                 )
             });
         }
@@ -906,14 +750,12 @@ impl Stackability {
     }
 }
 
-/// Why a catalog item has no verified stackability.
+/// Why a catalog item has no usable stackability rule.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StackabilityUnknownReason {
     MissingCatalogRule,
     UnknownProfile,
     IncompleteProfile,
-    UnverifiedProfile,
-    UnverifiedRule,
     UnknownCodecVersion,
     UnknownSaveVersion,
     UnknownCatalogFingerprint,
@@ -1001,7 +843,7 @@ pub enum TopologyError {
 /// uninitialized, anomalous, or unknown observed count never becomes writable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConvoyTopology {
-    profile: EvidenceProfile,
+    profile: FormatProfile,
     regular_slots: u16,
     stack_slots: u16,
     observed_slot_count: Option<u16>,
@@ -1018,7 +860,7 @@ impl ConvoyTopology {
     /// `item_rules` can be empty while catalog metadata is unavailable. Missing rules
     /// remain unknown; they are never defaulted to stack or regular.
     pub fn try_new_131072(
-        profile: EvidenceProfile,
+        profile: FormatProfile,
         observed_slot_count: Option<u16>,
         item_rules: impl IntoIterator<Item = (u32, Stackability)>,
     ) -> Result<Self, TopologyError> {
@@ -1081,7 +923,7 @@ impl ConvoyTopology {
     #[must_use]
     pub fn unknown() -> Self {
         Self {
-            profile: EvidenceProfile::unknown(),
+            profile: FormatProfile::unknown(),
             regular_slots: 0,
             stack_slots: 0,
             observed_slot_count: None,
@@ -1102,7 +944,7 @@ impl ConvoyTopology {
     }
 
     #[must_use]
-    pub fn profile(&self) -> &EvidenceProfile {
+    pub fn profile(&self) -> &FormatProfile {
         &self.profile
     }
 
@@ -1205,11 +1047,6 @@ impl ConvoyTopology {
     #[must_use]
     pub fn stackability(&self, item_hash: u32) -> Stackability {
         let Some(unknown_reason) = self.profile_unknown_reason() else {
-            if !self.profile.has_rule_evidence() {
-                return Stackability::Unknown {
-                    reason: StackabilityUnknownReason::UnverifiedProfile,
-                };
-            }
             return self
                 .rules
                 .get(&item_hash)
@@ -1242,10 +1079,6 @@ impl ConvoyTopology {
         if !self.profile.has_complete_identity() {
             return Some(StackabilityUnknownReason::IncompleteProfile);
         }
-        let evidence = self.profile.rule_evidence();
-        if !evidence.can_expose_rules() {
-            return Some(StackabilityUnknownReason::UnverifiedRule);
-        }
         None
     }
 
@@ -1259,18 +1092,6 @@ impl ConvoyTopology {
         let codec_known = self.profile.codec_version != 0;
         let fingerprint_known = self.profile.catalog_fingerprint.is_known();
         let layout = self.layout_state();
-        let write_actions = [
-            EditAction::Set,
-            EditAction::Add,
-            EditAction::Replace,
-            EditAction::Remove,
-            EditAction::Batch,
-            EditAction::Repair,
-        ];
-        let first_unverified_write = write_actions.into_iter().find(|action| {
-            !self.profile.validation.can_admit_writes()
-                || !self.profile.evidence_for(*action).can_admit_writes()
-        });
 
         let (scope_access, scope_reason) = if profile_is_unknown {
             (CapabilityAccess::Unknown, CapabilityReason::UnknownProfile)
@@ -1313,18 +1134,8 @@ impl ConvoyTopology {
                         expected_slots: *expected_slots,
                     },
                 ),
-                ConvoyLayoutState::Initialized { .. } if first_unverified_write.is_none() => {
-                    (CapabilityAccess::Writable, CapabilityReason::Verified)
-                }
                 ConvoyLayoutState::Initialized { .. } => {
-                    let action = first_unverified_write.unwrap_or(EditAction::Set);
-                    (
-                        CapabilityAccess::ReadOnly,
-                        CapabilityReason::EvidenceRequired {
-                            action,
-                            actual: self.profile.evidence_for(action),
-                        },
-                    )
+                    (CapabilityAccess::Writable, CapabilityReason::Verified)
                 }
             }
         };
@@ -1333,7 +1144,6 @@ impl ConvoyTopology {
         let actions = EditAction::ALL
             .into_iter()
             .map(|action| {
-                let evidence = self.profile.evidence_for(action);
                 let (access, reason) = if action == EditAction::Read {
                     if profile_is_unknown {
                         (CapabilityAccess::Unknown, CapabilityReason::UnknownProfile)
@@ -1369,29 +1179,10 @@ impl ConvoyTopology {
                     )
                 } else if !layout.is_initialized() {
                     (CapabilityAccess::ReadOnly, blocked_reason.clone())
-                } else if !self.profile.validation.can_admit_writes() {
-                    (
-                        CapabilityAccess::ReadOnly,
-                        CapabilityReason::EvidenceRequired {
-                            action,
-                            actual: self.profile.validation,
-                        },
-                    )
-                } else if !evidence.can_admit_writes() {
-                    (
-                        CapabilityAccess::ReadOnly,
-                        CapabilityReason::EvidenceRequired {
-                            action,
-                            actual: evidence,
-                        },
-                    )
                 } else {
                     (CapabilityAccess::Writable, CapabilityReason::Verified)
                 };
-                (
-                    action,
-                    ActionCapability::new(action, access, reason, evidence),
-                )
+                (action, ActionCapability::new(action, access, reason))
             })
             .collect();
 
@@ -1426,17 +1217,6 @@ impl ConvoyTopology {
         });
         bytes.extend_from_slice(&self.profile.codec_version.to_le_bytes());
         bytes.extend_from_slice(&self.profile.scope.canonical_bytes());
-        bytes.extend_from_slice(&self.profile.validation.to_fingerprint_tag().to_le_bytes());
-        for action in EditAction::ALL {
-            bytes.push(action.tag());
-            bytes.extend_from_slice(
-                &self
-                    .profile
-                    .evidence_for(action)
-                    .to_fingerprint_tag()
-                    .to_le_bytes(),
-            );
-        }
         bytes.extend_from_slice(&self.regular_slots.to_le_bytes());
         bytes.extend_from_slice(&self.stack_slots.to_le_bytes());
         match self.observed_slot_count {
@@ -1466,8 +1246,6 @@ impl ConvoyTopology {
                         StackabilityUnknownReason::MissingCatalogRule => 1,
                         StackabilityUnknownReason::UnknownProfile => 2,
                         StackabilityUnknownReason::IncompleteProfile => 3,
-                        StackabilityUnknownReason::UnverifiedProfile => 4,
-                        StackabilityUnknownReason::UnverifiedRule => 5,
                         StackabilityUnknownReason::UnknownCodecVersion => 6,
                         StackabilityUnknownReason::UnknownSaveVersion => 7,
                         StackabilityUnknownReason::UnknownCatalogFingerprint => 8,

@@ -10,10 +10,15 @@
 pub mod error;
 mod fingerprint;
 pub mod pipeline;
+pub mod save_projection;
 
 pub use error::CatalogBridgeError;
 pub use fingerprint::FINGERPRINT_SCHEMA_VERSION;
 pub use pipeline::{CatalogRuleInput, CatalogRuleOutput, convert};
+pub use save_projection::{
+    CONVOY_PROFILE_BUILD, CONVOY_PROFILE_CODEC_VERSION, CONVOY_PROFILE_SAVE_VERSION,
+    project_save_topology,
+};
 
 /// Language-free assets rule-archive schema name.
 pub const ASSETS_RULE_SCHEMA_ID: &str = "fefw.assets.editor-rules";

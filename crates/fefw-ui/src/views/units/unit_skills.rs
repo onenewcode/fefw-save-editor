@@ -21,7 +21,7 @@ use std::time::Duration;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
-use fefw_core::app::workspace::{
+use crate::application::workspace::{
     DocumentGeneration, DocumentRevision, FileId, FolderGeneration, OpaqueRecordId, SessionId,
     WorkspaceId,
 };
@@ -83,10 +83,10 @@ pub enum SkillListRole {
 }
 
 impl SkillListRole {
-    /// Maps a raw list index to its externally evidenced role.
+    /// Maps a raw list index to its documented role.
     ///
-    /// This is not a name or shape guess: indices 0, 1, 2, 3 and 5 are the EV-04 meanings.  Any
-    /// other index stays unknown and read-only.
+    /// This is not a name or shape guess: indices 0, 1, 2, 3 and 5 are the fixed
+    /// save-format meanings.  Any other index stays unknown and read-only.
     pub const fn from_index(index: usize) -> Self {
         match index {
             0 => Self::EquippedArts,
@@ -581,24 +581,36 @@ impl SkillPlanError {
     }
 }
 
-/// Why a skill target cannot publish a write in this batch.
+/// Why a skill target cannot publish a write in this scope.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SkillWriteBlock {
-    EvidenceRequired,
+    ReadOnlyFile,
+    SectionMissing,
 }
 
-/// W1 has no verified skill writer.  The picker keeps search, selection, preview and focus, but
-/// the explicit apply action remains disabled until WP02 supplies a typed command and capability.
+/// Format-safety write capability for skill edits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SkillWriteGate {
     pub blocked: Option<SkillWriteBlock>,
 }
 
 impl SkillWriteGate {
-    pub const fn w1() -> Self {
-        Self {
-            blocked: Some(SkillWriteBlock::EvidenceRequired),
+    pub const fn editable() -> Self {
+        Self { blocked: None }
+    }
+
+    pub fn for_state(state: &AppState, lists: &[SkillListDisplay], list_idx: usize) -> Self {
+        if !state.save_file.is_some() {
+            return Self {
+                blocked: Some(SkillWriteBlock::ReadOnlyFile),
+            };
         }
+        if lists.get(list_idx).is_none() && list_idx != 5 {
+            return Self {
+                blocked: Some(SkillWriteBlock::SectionMissing),
+            };
+        }
+        Self { blocked: None }
     }
 
     pub const fn allows_write(self) -> bool {
@@ -740,14 +752,14 @@ pub fn apply_skill_plan(
     Ok(next)
 }
 
-fn skill_write_block_message(state: &AppState) -> String {
-    let gate = SkillWriteGate::w1();
-    if gate.allows_write() {
-        return String::new();
+fn skill_write_block_message(state: &AppState, gate: SkillWriteGate) -> String {
+    match gate.blocked {
+        None => String::new(),
+        Some(SkillWriteBlock::ReadOnlyFile) => state.t("editor.readonly.read_only"),
+        Some(SkillWriteBlock::SectionMissing) => state
+            .t("editor.readonly.unknown_reason.missing_metadata")
+            .replace("{subject}", &state.t("units.skills_title")),
     }
-    state
-        .t("editor.readonly.evidence.field")
-        .replace("{subject}", &state.t("units.skills_title"))
 }
 
 /// Renders one or more independent skill destinations for `unit_idx`.
@@ -763,11 +775,7 @@ fn render_unit_skills_inner(
     restore_focus: Signal<Option<SkillFocusTarget>>,
     destination: SkillDestination,
 ) -> impl IntoElement {
-    let lists = state.with(|s| collect_skill_lists(s, unit_idx));
-    let record_id = state.with(|s| s.unit_record_id(unit_idx));
-    let binding = state
-        .with(|s| record_id.and_then(|record_id| SkillBinding::capture(s, unit_idx, record_id)));
-
+    let skills_rev = signal(0u64);
     let (title_text, empty_text, count_template, edit_hint) = state.with(|s| {
         (
             s.t("units.skills_title"),
@@ -776,112 +784,128 @@ fn render_unit_skills_inner(
             s.t("units.skills_edit_hint"),
         )
     });
-    let total: usize = lists.iter().map(|list| list.skills.len()).sum();
-    let subtitle = count_template.replace("{count}", &total.to_string());
 
-    let index = SkillCategoryIndex::from_equipped(
-        lists
-            .iter()
-            .find(|list| list.role == SkillListRole::EquippedArts)
-            .into_iter()
-            .flat_map(|list| list.skills.iter().map(|entry| entry.skill_id)),
-        lists
-            .iter()
-            .find(|list| list.role == SkillListRole::EquippedTraits)
-            .into_iter()
-            .flat_map(|list| list.skills.iter().map(|entry| entry.skill_id)),
-    );
-    let learned = shared_learned_entries(&lists);
-    let equipped = equipped_skill_ids(&lists);
-    let unclassified = unclassified_learned_entries(&learned, &index);
+    view().flex_col().w_full().child(dynamic(move || {
+        let _ = skills_rev.get();
+        let lists = state.with(|s| collect_skill_lists(s, unit_idx));
+        let record_id = state.with(|s| s.unit_record_id(unit_idx));
+        let binding = state.with(|s| {
+            record_id.and_then(|record_id| SkillBinding::capture(s, unit_idx, record_id))
+        });
+        let total: usize = lists.iter().map(|list| list.skills.len()).sum();
+        let subtitle = count_template.replace("{count}", &total.to_string());
 
-    let body = if lists.is_empty() {
-        view()
-            .flex_col()
-            .gap(px(6.0))
-            .child(
-                text(empty_text.clone())
-                    .text_xs()
-                    .text_color(colors::TEXT_MUTED),
-            )
-            .into_element()
-    } else {
-        let mut content = view()
-            .grid()
-            .grid_cols(if wide { 2 } else { 1 })
-            .w_full()
-            .gap(px(8.0));
-        content = content.child(render_destination(
-            state,
-            status_text,
-            is_dirty,
-            unit_idx,
-            binding,
-            &lists,
-            &learned,
-            &index,
-            &equipped,
-            destination,
-            target,
-            query,
-            restore_focus,
-        ));
-        let mut body = view().flex_col().w_full().gap(px(8.0));
-        if total == 0 {
-            body = body.child(
-                text(empty_text.clone())
-                    .text_xs()
-                    .text_color(colors::TEXT_MUTED),
-            );
-        }
-        body = body.child(content);
-        if !unclassified.is_empty() {
-            body = body.child(render_unclassified_block(
+        let index = SkillCategoryIndex::from_equipped(
+            lists
+                .iter()
+                .find(|list| list.role == SkillListRole::EquippedArts)
+                .into_iter()
+                .flat_map(|list| list.skills.iter().map(|entry| entry.skill_id)),
+            lists
+                .iter()
+                .find(|list| list.role == SkillListRole::EquippedTraits)
+                .into_iter()
+                .flat_map(|list| list.skills.iter().map(|entry| entry.skill_id)),
+        );
+        let learned = shared_learned_entries(&lists);
+        let equipped = equipped_skill_ids(&lists);
+        let unclassified = unclassified_learned_entries(&learned, &index);
+
+        let body = if lists.is_empty() {
+            view()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    text(empty_text.clone())
+                        .text_xs()
+                        .text_color(colors::TEXT_MUTED),
+                )
+                .into_element()
+        } else {
+            let mut content = view()
+                .grid()
+                .grid_cols(if wide { 2 } else { 1 })
+                .w_full()
+                .gap(px(8.0));
+            content = content.child(render_destination(
                 state,
                 status_text,
                 is_dirty,
+                skills_rev,
                 unit_idx,
                 binding,
                 &lists,
+                &learned,
                 &index,
                 &equipped,
+                destination,
                 target,
                 query,
                 restore_focus,
             ));
-        }
-        let advanced: Vec<_> = lists
-            .iter()
-            .filter(|list| list.role.is_advanced_only())
-            .cloned()
-            .collect();
-        if !advanced.is_empty() {
-            body = body.child(render_advanced_lists(state, &advanced));
-        }
-        scroll()
-            .flex_col()
-            .gap(px(8.0))
-            .max_h(px(if wide { 420.0 } else { 330.0 }))
-            .child(body)
-            .child(text(edit_hint).text_xs().text_color(colors::TEXT_MUTED))
-            .into_element()
-    };
+            let mut body = view().flex_col().w_full().gap(px(8.0));
+            if total == 0 {
+                body = body.child(
+                    text(empty_text.clone())
+                        .text_xs()
+                        .text_color(colors::TEXT_MUTED),
+                );
+            }
+            body = body.child(content);
+            if !unclassified.is_empty() {
+                body = body.child(render_unclassified_block(
+                    state,
+                    status_text,
+                    is_dirty,
+                    skills_rev,
+                    unit_idx,
+                    binding,
+                    &lists,
+                    &index,
+                    &equipped,
+                    target,
+                    query,
+                    restore_focus,
+                ));
+            }
+            let advanced: Vec<_> = lists
+                .iter()
+                .filter(|list| list.role.is_advanced_only())
+                .cloned()
+                .collect();
+            if !advanced.is_empty() {
+                body = body.child(render_advanced_lists(state, &advanced));
+            }
+            scroll()
+                .flex_col()
+                .gap(px(8.0))
+                .max_h(px(if wide { 420.0 } else { 330.0 }))
+                .child(body)
+                .child(
+                    text(edit_hint.clone())
+                        .text_xs()
+                        .text_color(colors::TEXT_MUTED),
+                )
+                .into_element()
+        };
 
-    view()
-        .flex_col()
-        .w_full()
-        .child(card_panel(title_text, Some(subtitle), body))
-        .child(render_skill_picker_modal(
-            state,
-            status_text,
-            is_dirty,
-            target,
-            query,
-            restore_focus,
-            unit_idx,
-            lists.clone(),
-            index.clone(),
-        ))
+        view()
+            .flex_col()
+            .w_full()
+            .child(card_panel(title_text.clone(), Some(subtitle), body))
+            .child(render_skill_picker_modal(
+                state,
+                status_text,
+                is_dirty,
+                skills_rev,
+                target,
+                query,
+                restore_focus,
+                unit_idx,
+                lists,
+                index,
+            ))
+    }))
 }
 
 /// Production leaf entry for one skill destination.
@@ -913,41 +937,13 @@ pub fn render_skill_destination(
     )
 }
 
-/// Compatibility wrapper retained for the current `units/mod.rs` call site.
-///
-/// It renders only the Arts destination.  WP00 must replace the combined
-/// `UnitSection::Arts | UnitSection::Traits` arm with separate
-/// [`render_skill_destination`] calls so the Traits section gets its own leaf entry.
-#[allow(clippy::too_many_arguments)]
-pub fn render_unit_skills(
-    state: Stored<AppState>,
-    status_text: Signal<Option<(String, bool)>>,
-    is_dirty: Signal<bool>,
-    unit_idx: usize,
-    wide: bool,
-    target: Signal<Option<SkillTarget>>,
-    query: Signal<String>,
-    restore_focus: Signal<Option<SkillFocusTarget>>,
-) -> impl IntoElement {
-    render_unit_skills_inner(
-        state,
-        status_text,
-        is_dirty,
-        unit_idx,
-        wide,
-        target,
-        query,
-        restore_focus,
-        SkillDestination::Arts,
-    )
-}
-
 /// One destination card: its verified equipped list plus the shared learned projection.
 #[allow(clippy::too_many_arguments)]
 fn render_destination(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
+    skills_rev: Signal<u64>,
     unit_idx: usize,
     binding: Option<SkillBinding>,
     lists: &[SkillListDisplay],
@@ -982,6 +978,7 @@ fn render_destination(
                     state,
                     status_text,
                     is_dirty,
+                    skills_rev,
                     unit_idx,
                     binding,
                     target,
@@ -992,6 +989,7 @@ fn render_destination(
                     entry_idx,
                     entry.clone(),
                     true,
+                    false,
                     false,
                 )
             }))
@@ -1035,6 +1033,7 @@ fn render_destination(
                     state,
                     status_text,
                     is_dirty,
+                    skills_rev,
                     unit_idx,
                     binding,
                     target,
@@ -1045,7 +1044,8 @@ fn render_destination(
                     entry.entry_index,
                     display,
                     false,
-                    !equipped.contains(&entry.skill_id),
+                    true,
+                    equipped.contains(&entry.skill_id),
                 )
             }))
             .into_element()
@@ -1146,6 +1146,7 @@ fn render_unclassified_block(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
+    skills_rev: Signal<u64>,
     unit_idx: usize,
     binding: Option<SkillBinding>,
     lists: &[SkillListDisplay],
@@ -1204,6 +1205,7 @@ fn render_unclassified_block(
                         state,
                         status_text,
                         is_dirty,
+                        skills_rev,
                         unit_idx,
                         binding,
                         target,
@@ -1214,7 +1216,8 @@ fn render_unclassified_block(
                         entry.entry_index,
                         display,
                         false,
-                        !equipped.contains(&entry.skill_id),
+                        true,
+                        equipped.contains(&entry.skill_id),
                     )
                 })),
         )
@@ -1289,9 +1292,10 @@ fn render_advanced_lists(state: Stored<AppState>, lists: &[SkillListDisplay]) ->
 #[allow(clippy::too_many_arguments)]
 fn render_skill_row(
     state: Stored<AppState>,
-    _status_text: Signal<Option<(String, bool)>>,
-    _is_dirty: Signal<bool>,
-    _unit_idx: usize,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    skills_rev: Signal<u64>,
+    unit_idx: usize,
     binding: Option<SkillBinding>,
     target: Signal<Option<SkillTarget>>,
     query: Signal<String>,
@@ -1301,7 +1305,8 @@ fn render_skill_row(
     entry_idx: usize,
     entry: SkillEntryDisplay,
     can_change: bool,
-    can_remove: bool,
+    show_remove: bool,
+    is_equipped: bool,
 ) -> impl IntoElement {
     let current_id = entry.skill_id;
     let name_is_unresolved = is_unresolved_skill_name(&entry.name);
@@ -1383,15 +1388,75 @@ fn render_skill_row(
     )
     .disabled(!can_change || binding.is_none());
     let remove_label = state.with(|s| s.t("units.skills_delete"));
-    let remove_reason = state.with(|state| skill_write_block_message(state));
-    let remove = if can_remove {
+    let unequip_first_hint = state.with(|s| s.t("units.skills_unequip_first"));
+    let remove = if show_remove {
         Some(
-            ui_button("✕", ButtonVariant::DangerGhost, ButtonSize::Sm, || {})
-                .disabled(true)
-                .accessibility_label(move || {
-                    Some(format!("{remove_label} — {remove_reason}").into())
-                })
-                .into_element(),
+            ui_button(
+                "✕",
+                ButtonVariant::DangerGhost,
+                ButtonSize::Sm,
+                move || {
+                    let Some(expected_binding) = binding else {
+                        status_text.set(Some((
+                            state.with(|s| s.t("units.skills_edit_failed")),
+                            true,
+                        )));
+                        return;
+                    };
+                    if is_equipped {
+                        status_text.set(Some((unequip_first_hint.clone(), true)));
+                        return;
+                    }
+                    let result = state.with(|s| {
+                        let current =
+                            SkillBinding::capture(s, unit_idx, expected_binding.record_id);
+                        if current != Some(expected_binding) {
+                            return Err(s.t("editor.action_error.stale.binding_changed"));
+                        }
+                        let raw_lists: Vec<Vec<u32>> = s
+                            .save_file
+                            .as_ref()
+                            .and_then(|f| f.unit_at(unit_idx).ok())
+                            .map(|u| u.skill_lists.clone())
+                            .unwrap_or_default();
+                        if let Err(err) = plan_skill_action(
+                            expected_binding,
+                            expected_binding,
+                            &raw_lists,
+                            SkillIntent::RemoveLearned {
+                                entry_index: entry_idx,
+                            },
+                        ) {
+                            return Err(err.label().to_owned());
+                        }
+                        s.remove_unit_skill(expected_binding.record_id, list_idx, entry_idx)
+                    });
+                    is_dirty.set(state.with(|s| s.is_dirty()));
+                    match result {
+                        Ok(()) => {
+                            status_text
+                                .set(Some((state.with(|s| s.t("units.skills_updated")), false)));
+                            skills_rev.update(|r| *r = r.wrapping_add(1));
+                        }
+                        Err(msg) => {
+                            status_text.set(Some((msg, true)));
+                        }
+                    }
+                },
+            )
+            .disabled(is_equipped || binding.is_none())
+            .accessibility_label({
+                let remove_label = remove_label.clone();
+                let hint = state.with(|s| s.t("units.skills_unequip_first"));
+                move || {
+                    if is_equipped {
+                        Some(format!("{remove_label} — {hint}").into())
+                    } else {
+                        Some(remove_label.clone().into())
+                    }
+                }
+            })
+            .into_element(),
         )
     } else {
         None
@@ -1425,16 +1490,26 @@ fn render_skill_row(
 }
 
 /// One result row: pointer target plus arrow-key highlight, never an individual Tab stop.
+#[allow(clippy::too_many_arguments)]
 fn render_picker_preview(
     state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    skills_rev: Signal<u64>,
+    unit_idx: usize,
     picked: SkillTarget,
+    target: Signal<Option<SkillTarget>>,
+    query: Signal<String>,
+    restore_focus: Signal<Option<SkillFocusTarget>>,
     selected: Signal<Option<SkillCandidate>>,
+    lists: Vec<SkillListDisplay>,
 ) -> impl IntoElement {
     dynamic(move || {
         let Some(candidate) = selected.get() else {
             return view().into_element();
         };
-        let (name, action_label, choose_label, reason) = state.with(|s| {
+        let lists_for_apply = lists.clone();
+        let (name, action_label, choose_label, gate) = state.with(|s| {
             let raw = s.skill_name(candidate.skill_id);
             let name = if is_unresolved_skill_name(&raw) {
                 s.t("catalog.skill_id")
@@ -1446,13 +1521,10 @@ fn render_picker_preview(
                 SkillEditAction::ReplaceEquipped { .. } => s.t("units.skills_edit"),
                 SkillEditAction::AddLearned => s.t("units.skills_add"),
             };
-            (
-                name,
-                action_label,
-                s.t("editor.picker.choose"),
-                skill_write_block_message(s),
-            )
+            let gate = SkillWriteGate::for_state(s, &lists_for_apply, picked.list_idx);
+            (name, action_label, s.t("editor.picker.choose"), gate)
         });
+        let block_reason = state.with(|s| skill_write_block_message(s, gate));
         view()
             .flex_col()
             .w_full()
@@ -1469,19 +1541,110 @@ fn render_picker_preview(
                     .text_color(colors::TEXT_PRIMARY),
             )
             .child(
-                text(format!("{action_label} · {reason}"))
-                    .text_xs()
-                    .text_color(colors::STATUS_WARNING),
+                text(if block_reason.is_empty() {
+                    action_label
+                } else {
+                    format!("{action_label} · {block_reason}")
+                })
+                .text_xs()
+                .text_color(if block_reason.is_empty() {
+                    colors::TEXT_SECONDARY
+                } else {
+                    colors::STATUS_WARNING
+                }),
             )
             .child(
                 ui_button(
                     choose_label.clone(),
                     ButtonVariant::Primary,
                     ButtonSize::Md,
-                    || {},
+                    move || {
+                        let result = state.with(|s| {
+                            let current =
+                                SkillBinding::capture(s, unit_idx, picked.binding.record_id);
+                            if current != Some(picked.binding) {
+                                return Err(s.t("editor.action_error.stale.binding_changed"));
+                            }
+                            let raw_lists: Vec<Vec<u32>> = s
+                                .save_file
+                                .as_ref()
+                                .and_then(|f| f.unit_at(unit_idx).ok())
+                                .map(|u| u.skill_lists.clone())
+                                .unwrap_or_default();
+                            let intent = match picked.action {
+                                SkillEditAction::ReplaceEquipped {
+                                    entry_index,
+                                    current_id,
+                                } => SkillIntent::ReplaceEquipped {
+                                    list_idx: picked.list_idx,
+                                    entry_index,
+                                    current_id,
+                                    skill_id: candidate.skill_id,
+                                },
+                                SkillEditAction::AddLearned => SkillIntent::AddLearned {
+                                    skill_id: candidate.skill_id,
+                                },
+                            };
+                            if let Err(err) = plan_skill_action(
+                                picked.binding,
+                                picked.binding,
+                                &raw_lists,
+                                intent,
+                            ) {
+                                return Err(err.label().to_owned());
+                            }
+                            match picked.action {
+                                SkillEditAction::ReplaceEquipped { entry_index, .. } => s
+                                    .set_unit_skill(
+                                        picked.binding.record_id,
+                                        picked.list_idx,
+                                        entry_index,
+                                        candidate.skill_id,
+                                    ),
+                                SkillEditAction::AddLearned => s.add_unit_skill(
+                                    picked.binding.record_id,
+                                    5,
+                                    candidate.skill_id,
+                                ),
+                            }
+                        });
+                        is_dirty.set(state.with(|s| s.is_dirty()));
+                        match result {
+                            Ok(()) => {
+                                let focus_entry = match picked.action {
+                                    SkillEditAction::ReplaceEquipped { entry_index, .. } => {
+                                        Some(entry_index)
+                                    }
+                                    SkillEditAction::AddLearned => None,
+                                };
+                                restore_focus.set(Some(SkillFocusTarget {
+                                    binding: picked.binding,
+                                    destination: picked.destination,
+                                    list_idx: picked.list_idx,
+                                    entry_idx: focus_entry,
+                                }));
+                                target.set(None);
+                                query.set(String::new());
+                                status_text.set(Some((
+                                    state.with(|s| s.t("units.skills_updated")),
+                                    false,
+                                )));
+                                skills_rev.update(|r| *r = r.wrapping_add(1));
+                            }
+                            Err(msg) => {
+                                status_text.set(Some((msg, true)));
+                            }
+                        }
+                    },
                 )
-                .disabled(true)
-                .accessibility_label(move || Some(format!("{choose_label} — {reason}").into())),
+                .disabled(!gate.allows_write())
+                .accessibility_label(move || {
+                    if block_reason.is_empty() {
+                        Some(choose_label.clone().into())
+                    } else {
+                        Some(format!("{choose_label} — {block_reason}").into())
+                    }
+                }),
             )
             .into_element()
     })
@@ -1573,6 +1736,7 @@ fn render_skill_picker_modal(
     state: Stored<AppState>,
     status_text: Signal<Option<(String, bool)>>,
     is_dirty: Signal<bool>,
+    skills_rev: Signal<u64>,
     target: Signal<Option<SkillTarget>>,
     query: Signal<String>,
     restore_focus: Signal<Option<SkillFocusTarget>>,
@@ -1662,6 +1826,7 @@ fn render_skill_picker_modal(
                                     state,
                                     status_text,
                                     is_dirty,
+                                    skills_rev,
                                     picked,
                                     target,
                                     query,
@@ -1682,8 +1847,9 @@ fn render_skill_picker_modal(
 #[allow(clippy::too_many_arguments)]
 fn render_inline_picker(
     state: Stored<AppState>,
-    _status_text: Signal<Option<(String, bool)>>,
-    _is_dirty: Signal<bool>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    skills_rev: Signal<u64>,
     picked: SkillTarget,
     target: Signal<Option<SkillTarget>>,
     query: Signal<String>,
@@ -1985,7 +2151,19 @@ fn render_inline_picker(
         .element_ref(&picker_ref)
         .child(search_input_box_auto_focus_fluid(placeholder, query))
         .child(results)
-        .child(render_picker_preview(state, picked, selected_skill))
+        .child(render_picker_preview(
+            state,
+            status_text,
+            is_dirty,
+            skills_rev,
+            unit_idx,
+            picked,
+            target,
+            query,
+            restore_focus,
+            selected_skill,
+            lists,
+        ))
         .into_element()
 }
 

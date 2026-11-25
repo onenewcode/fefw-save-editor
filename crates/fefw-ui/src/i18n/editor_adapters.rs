@@ -1,4 +1,4 @@
-//! Adapters that fill WP03's shared UI label structs from registered editor keys.
+//! Adapters that fill the shared UI label structs from registered editor keys.
 //!
 //! The shared UI models stay independent of the locale engine. These adapters are the
 //! composition-root boundary: they read the active locale from [`UiI18n`] and fill the label
@@ -74,13 +74,11 @@ impl EditorLabels {
             editable: self.text(keys.editable),
             read_only: self.text(keys.read_only),
             unknown: self.text(keys.unknown),
-            evidence_required: self.text(keys.evidence_required),
         };
         match state {
             ReadOnlyState::Editable => labels.editable = registered,
             ReadOnlyState::ReadOnly { .. } => labels.read_only = registered,
             ReadOnlyState::Unknown { .. } => labels.unknown = registered,
-            ReadOnlyState::EvidenceRequired { .. } => labels.evidence_required = registered,
         }
         labels
     }

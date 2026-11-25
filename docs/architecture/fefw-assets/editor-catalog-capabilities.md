@@ -1,8 +1,9 @@
 # Editor Catalog Capabilities (`fefw-assets`)
 
 `crates/fefw-assets/src/catalog/capabilities.rs` exposes language-free catalog capability and
-fingerprint data without changing the published `catalog.rkyv` or `common.rkyv` schema. Public
-module registration and any re-export are owned by WP00.
+fingerprint data without changing the published `catalog.rkyv` or `common.rkyv` schema. The
+module is registered from the assets catalog root and re-exported with the other catalog
+types.
 
 ## Current capability boundary
 
@@ -18,6 +19,13 @@ therefore reports:
 
 `CatalogItemCapability` can be projected from an `ItemDisplayInfo` or `ItemDisplayRef` through
 `catalog_capability()`. A missing IID resolves to `Unknown(UnknownItem)` through the snapshot.
+
+## Consumer boundary
+
+The capability snapshot stays display-only. Write rules for a concrete save come from the
+registered converter instead: `fefw-catalog-bridge::project_save_topology` projects the snapshot
+plus the save's observed layout into core rules. The assets crate never infers a stack home from
+a localized name, an `ItemKind`, or a current holder.
 
 ## Resolver integration
 
@@ -37,10 +45,10 @@ topology, not item rules.
 
 `AssetsCatalogFingerprint` is the assets-local opaque FNV-1a 64 drift fingerprint over canonical
 bytes. The core crate owns the canonical domain `CatalogFingerprint`. The assets value remains
-local until WP00 registers the converter that maps it into that type without making core depend on
-assets. Schema version 1 covers
-sorted item hashes, parsed item kinds, sorted skill hashes, a `no complete stack/home table`
-marker, and the unknown rule-evidence level. It excludes language codes, localized item names,
+local until the `fefw-catalog-bridge` converter maps it into the core type without making core
+depend on assets. Schema version 1 covers
+sorted item hashes, parsed item kinds, sorted skill hashes, and a `no complete stack/home table`
+marker. It excludes language codes, localized item names,
 localized skill names, and display order. Switching language therefore keeps the same fingerprint
 when the language-free item and skill identities are unchanged.
 

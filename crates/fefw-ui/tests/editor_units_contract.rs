@@ -4,9 +4,10 @@
 //! the delivered implementation. The tests use stable record identities and shared capability
 //! presentation instead of a writer.
 
-// The included module uses `crate::app`, `crate::state`, `crate::theme` and `crate::ui`.
+// The included module uses `crate::app`, `crate::application`, `crate::state`,
+// `crate::theme` and `crate::ui`.
 // Re-export them at this integration test's crate root so the source can compile verbatim here.
-pub use fefw_ui::{app, state, theme, ui};
+pub use fefw_ui::{app, application, state, theme, ui};
 
 #[allow(dead_code)]
 #[path = "../src/views/units/unit_growth.rs"]
@@ -16,18 +17,16 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use fefw_core::app::workspace::{
+use fefw_core::domain::convoy_topology::{CapabilityAccess, CapabilityReason, EditAction};
+use fefw_ui::application::workspace::{
     ActionCapability, FileId, NumericField, OpaqueRecordId, UnitRecordView, UnitStat, UnitStatsView,
-};
-use fefw_core::domain::convoy_topology::{
-    CapabilityAccess, CapabilityReason, EditAction, EvidenceLevel,
 };
 use fefw_ui::i18n::UiI18n;
 use fefw_ui::ui::{ReadOnlyState, readonly_state_detail};
 use unit_growth_contract::{
     UnitBatchOutcome, UnitBatchPreview, UnitRosterRow, UnitSection, UnitSelection,
     capability_state, draft_key, duplicate_pid_counts, filtered_roster_rows, section_tab,
-    unit_evidence_state, unit_readonly_copy,
+    unit_readonly_copy,
 };
 
 fn locales_dir() -> PathBuf {
@@ -71,7 +70,9 @@ fn record_view(record_id: OpaqueRecordId, person_id: u32) -> UnitRecordView {
         level: 1,
         exp: 0,
         hp: 20,
-        max_hp: 20,
+        pending_hp: 0,
+        hp_stock: 0,
+        max_hp_stock: 0,
         masteries: Vec::new(),
         classes: Vec::new(),
         carried_items: Vec::new(),
@@ -81,7 +82,6 @@ fn record_view(record_id: OpaqueRecordId, person_id: u32) -> UnitRecordView {
             EditAction::Read,
             CapabilityAccess::Readable,
             CapabilityReason::Readable,
-            EvidenceLevel::Unknown,
         ),
     }
 }
@@ -95,7 +95,6 @@ fn row(record_id: u64, person_id: u32, ordinal: usize, name: &str) -> UnitRoster
         class_name: "Class".to_owned(),
         level: 1,
         hp: 20,
-        max_hp: 20,
     }
 }
 
@@ -221,37 +220,33 @@ fn numeric_targets_and_missing_capability_are_typed() {
 }
 
 #[test]
-fn unit_evidence_copy_uses_the_active_locale() {
-    let chinese_app = localized_app("zh-CN");
-    let read_only = unit_evidence_state(&chinese_app, "stats.hp");
+fn read_only_copy_uses_the_active_locale() {
+    let _chinese_app = localized_app("zh-CN");
+    let read_only = ReadOnlyState::ReadOnly {
+        reason: fefw_ui::ui::ReadOnlyReason::Capability {
+            action: "edit".to_owned(),
+            subject: "stats.hp".to_owned(),
+        },
+    };
     let chinese = localized_read_only_copy("zh-CN", &read_only);
-    assert_eq!(chinese.labels.evidence_required, "需要证据");
     let chinese_detail = readonly_state_detail(&read_only, Some(&*chinese.localizer));
-    assert!(chinese_detail.contains("生命值"));
     assert!(!chinese_detail.contains("{subject}"));
-    assert!(!chinese_detail.contains("current HP"));
     assert_ne!(
-        chinese_detail, "Read-back evidence is required for current HP",
+        chinese_detail, "This value is read-only",
         "the units row must not fall back to the English default"
     );
 
     let japanese_app = localized_app("ja-JP");
-    let japanese_read_only = unit_evidence_state(&japanese_app, "stats.hp");
-    let japanese = unit_readonly_copy(&japanese_app, &japanese_read_only);
-    assert_eq!(japanese.labels.evidence_required, "証拠が必要");
-    let japanese_detail = readonly_state_detail(&japanese_read_only, Some(&*japanese.localizer));
-    assert!(japanese_detail.contains("HP"));
+    let japanese = unit_readonly_copy(&japanese_app, &read_only);
+    let japanese_detail = readonly_state_detail(&read_only, Some(&*japanese.localizer));
     assert!(!japanese_detail.contains("{subject}"));
-    assert!(!japanese_detail.contains("current HP"));
     assert_ne!(
-        japanese_detail, "Read-back evidence is required for current HP",
+        japanese_detail, "This value is read-only",
         "the units row must not fall back to the English default"
     );
 
-    let chinese_growth_app = localized_app("zh-CN");
-    let growth = unit_evidence_state(&chinese_growth_app, "units.stats_title");
-    let growth_copy = unit_readonly_copy(&chinese_growth_app, &growth);
-    let growth_detail = readonly_state_detail(&growth, Some(&*growth_copy.localizer));
-    assert!(growth_detail.contains("9 维成长属性"));
-    assert!(!growth_detail.contains("gained growth"));
+    // Editable state carries no read-only reason at all: current HP and the nine
+    // gained stats are format-safe writes with no evidence gate.
+    assert!(ReadOnlyState::Editable.is_editable());
+    assert!(!read_only.is_editable());
 }

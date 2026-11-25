@@ -88,6 +88,27 @@ impl ItemKind {
         self as u8
     }
 
+    /// Whether the kind always occupies exactly one regular convoy slot.
+    ///
+    /// Equipment spans the first ten engine raw types (swords through accessories); a
+    /// consumable, material, or unclassified item does not.
+    #[must_use]
+    pub const fn is_equipment(self) -> bool {
+        matches!(
+            self,
+            Self::Sword
+                | Self::Lance
+                | Self::Axe
+                | Self::Bow
+                | Self::Fist
+                | Self::BlackMagic
+                | Self::WhiteMagic
+                | Self::DarkMagic
+                | Self::Shield
+                | Self::Accessory
+        )
+    }
+
     /// Borrow canonical English label (e.g. `"Sword"`, `"Consumable"`, `"Item"` for Other).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -142,52 +163,6 @@ impl From<u8> for ItemKind {
 impl From<ItemKind> for u8 {
     fn from(kind: ItemKind) -> Self {
         kind.raw_type()
-    }
-}
-
-/// Evidence level carried by a language-free catalog rule.
-///
-/// The current archive schema has no stack/home table, so existing catalog entries are
-/// `Unknown`. An [`ItemKind`] or a localized name is never evidence for stackability.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Default,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-#[repr(u8)]
-pub enum CatalogRuleEvidence {
-    #[default]
-    Unknown = 0,
-    Inferred = 1,
-    SourceConfirmed = 2,
-    SampleValidated = 3,
-    GameValidated = 4,
-}
-
-impl CatalogRuleEvidence {
-    /// Only game-validated rules may be offered to a writer.
-    #[must_use]
-    pub const fn can_admit_writes(self) -> bool {
-        matches!(self, Self::GameValidated)
-    }
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Unknown => "unknown",
-            Self::Inferred => "inferred",
-            Self::SourceConfirmed => "source-confirmed",
-            Self::SampleValidated => "sample-validated",
-            Self::GameValidated => "game-validated",
-        }
     }
 }
 
@@ -1017,6 +992,24 @@ mod tests {
             assert_eq!(slot.to_string(), SKILL_LIST_NAMES[i]);
         }
         assert_eq!(SkillListSlot::from_index(6), None);
+    }
+
+    #[test]
+    fn test_equipment_kinds_are_the_first_ten_raw_types() {
+        let equipment = ItemKind::ALL
+            .iter()
+            .filter(|kind| kind.is_equipment())
+            .count();
+        assert_eq!(equipment, 10, "swords through accessories occupy one slot");
+        for kind in ItemKind::ALL {
+            assert_eq!(
+                kind.is_equipment(),
+                kind.raw_type() <= 9,
+                "{kind:?} must agree with its raw type"
+            );
+        }
+        assert!(!ItemKind::Consumable.is_equipment());
+        assert!(!ItemKind::Other.is_equipment());
     }
 
     #[test]

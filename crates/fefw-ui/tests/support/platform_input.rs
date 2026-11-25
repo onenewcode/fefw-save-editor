@@ -8,8 +8,6 @@ use nsh_testing::Headless;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyAction {
     Save,
-    Undo,
-    Redo,
     Close,
 }
 
@@ -19,10 +17,6 @@ impl KeyAction {
         match (self, os) {
             (KeyAction::Save, nsh_core::platform::Os::MacOs) => "cmd+s",
             (KeyAction::Save, _) => "ctrl+s",
-            (KeyAction::Undo, nsh_core::platform::Os::MacOs) => "cmd+z",
-            (KeyAction::Undo, _) => "ctrl+z",
-            (KeyAction::Redo, nsh_core::platform::Os::MacOs) => "cmd+shift+z",
-            (KeyAction::Redo, _) => "ctrl+y",
             (KeyAction::Close, _) => "escape",
         }
     }
@@ -32,8 +26,6 @@ impl KeyAction {
 pub fn trigger_action(headless: &mut Headless, action: KeyAction) -> Result<(), String> {
     let key = match action {
         KeyAction::Save => "mod+s",
-        KeyAction::Undo => "mod+z",
-        KeyAction::Redo => "mod+shift+z",
         KeyAction::Close => "escape",
     };
     headless.press_key(key)

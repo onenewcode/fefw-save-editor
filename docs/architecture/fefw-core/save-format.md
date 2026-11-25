@@ -190,8 +190,10 @@ Each character record in `UnitPool` has the following binary layout:
 | +0x3B (59)   | u8      | Current Level (1..99)                                    |
 | +0x3C (60)   | u16 LE  | Running Total EXP: (level - 1) * 100 + exp_in_level      |
 | +0x3E (62)   | 2 bytes | Class flags                                              |
-| +0x40 (64)   | u16 LE  | Current HP                                               |
-| +0x42 (66)   | u16 LE  | Max HP                                                   |
+| +0x40 (64)   | u8      | Current HP (`0..=255`, the writable HP field)            |
+| +0x41 (65)   | u8      | Pending HP (read-only state)                             |
+| +0x42 (66)   | u8      | HP stock (read-only state)                               |
+| +0x43 (67)   | u8      | Max HP stock (read-only state)                           |
 | +0x48 (72)   | u32 LE  | Secondary Section Biased Pointer                         |
 | +0x4C (76)   | u8      | Number of Weapon Mastery entries (nm)                    |
 | +0x4D..      | nm x 3B | Mastery tuples: [u8 mastery_index, u16 cumulative_exp]   |
@@ -219,8 +221,11 @@ Each character record in `UnitPool` has the following binary layout:
   $$\text{TotalEXP} = (\text{Level} - 1) \times 100 + \text{ExpIntoLevel}$$
   Valid Level range is $1 \le \text{Level} \le 99$; Exp into level is $0 \le \text{ExpIntoLevel} \le 99$.
 - **HP Fields**:
-  - `start + 64`: 16-bit unsigned integer (Current HP).
-  - `start + 66`: 16-bit unsigned integer (Max HP).
+  - `start + 64`: `u8` Current HP; this is the only writable HP byte
+    (`write_current_hp_in_place` rewrites it without touching `+65..+68`).
+  - `start + 65`: `u8` Pending HP, read-only.
+  - `start + 66`: `u8` HP stock, read-only.
+  - `start + 67`: `u8` Maximum HP stock, read-only.
 
 #### Weapon Mastery Disciplines & Thresholds
 

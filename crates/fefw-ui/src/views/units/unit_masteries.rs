@@ -1,122 +1,323 @@
-//! Existing weapon and tactical mastery projection for the units inspector.
+//! Existing weapon and tactical mastery editor for the units inspector.
 //!
-//! A missing evidence profile keeps mastery entries read-only. Existing entries remain visible
-//! with their derived rank, while no zero-valued entries or direct writer are fabricated.
+//! Only existing mastery entries in the binary record are edited; missing disciplines stay absent
+//! instead of fabricating zero entries.
 
+use crate::application::workspace::{NumericField, OpaqueRecordId};
+use fefw_assets::MasteryGrade;
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::theme::colors;
-use crate::ui::{BadgeVariant, card_panel, ui_badge, ui_readonly_state_with_localizer};
-use crate::views::units::unit_growth::{unit_evidence_state, unit_readonly_copy};
+use crate::ui::{
+    BadgeVariant, ButtonSize, ButtonVariant, ConfirmDialogProps, DialogVariant, NumberInputProps,
+    card_panel_with_action, confirm_dialog, ui_badge, ui_button, ui_number_input,
+};
+use crate::views::number_input_labels;
+use crate::views::units::{unit_draft_callback, unit_draft_key};
 
-/// Computes the rank letter and badge variant for a given EXP amount (0..=2560).
+const DISCIPLINE_KEYS: [&str; 13] = [
+    "masteries.swords_short",
+    "masteries.lances_short",
+    "masteries.axes_short",
+    "masteries.bows_short",
+    "masteries.brawling_short",
+    "masteries.reason_short",
+    "masteries.faith_short",
+    "masteries.authority_short",
+    "masteries.armor_short",
+    "masteries.riding_short",
+    "masteries.flying_short",
+    "masteries.infantry_short",
+    "masteries.tactics_short",
+];
+
+/// Computes the rank label and badge variant for a given EXP amount using the catalog table.
 fn mastery_rank(exp: u16) -> (&'static str, BadgeVariant) {
-    match exp {
-        2560.. => ("S+", BadgeVariant::Success),
-        2240..=2559 => ("S", BadgeVariant::Success),
-        1920..=2239 => ("A+", BadgeVariant::Accent),
-        1600..=1919 => ("A", BadgeVariant::Accent),
-        1280..=1599 => ("B+", BadgeVariant::Info),
-        960..=1279 => ("B", BadgeVariant::Info),
-        640..=959 => ("C+", BadgeVariant::Default),
-        320..=639 => ("C", BadgeVariant::Default),
-        160..=319 => ("D+", BadgeVariant::Default),
-        80..=159 => ("D", BadgeVariant::Default),
-        _ => ("E", BadgeVariant::Default),
-    }
+    let grade = MasteryGrade::from_exp(exp);
+    let variant = match grade {
+        MasteryGrade::S | MasteryGrade::SPlus => BadgeVariant::Success,
+        MasteryGrade::A | MasteryGrade::APlus => BadgeVariant::Accent,
+        MasteryGrade::B | MasteryGrade::BPlus => BadgeVariant::Info,
+        _ => BadgeVariant::Default,
+    };
+    (grade.label(), variant)
 }
 
-/// Renders existing mastery entries without inventing a missing entry or exposing a writer.
+/// Renders and edits existing mastery entries (never fabricating absent entries).
 #[allow(clippy::too_many_arguments)]
 pub fn render_unit_masteries(
     state: Stored<AppState>,
-    _status_text: Signal<Option<(String, bool)>>,
-    _is_dirty: Signal<bool>,
-    _drafts_revision: Signal<u64>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    drafts_revision: Signal<u64>,
     _inspector_rev: Signal<usize>,
     unit_idx: usize,
     _compact: bool,
 ) -> impl IntoElement {
-    let values: Vec<u16> = state.with(|app| {
-        app.save_file
-            .as_ref()
-            .and_then(|save| save.unit_at(unit_idx).ok())
-            .map(|unit| unit.masteries.iter().map(|mastery| mastery.exp).collect())
-            .unwrap_or_default()
-    });
-    let names = state.with(|app| {
-        [
-            app.t("masteries.swords_short"),
-            app.t("masteries.lances_short"),
-            app.t("masteries.axes_short"),
-            app.t("masteries.bows_short"),
-            app.t("masteries.brawling_short"),
-            app.t("masteries.reason_short"),
-            app.t("masteries.faith_short"),
-            app.t("masteries.authority_short"),
-            app.t("masteries.armor_short"),
-            app.t("masteries.riding_short"),
-            app.t("masteries.flying_short"),
-            app.t("masteries.infantry_short"),
-            app.t("masteries.tactics_short"),
-        ]
-    });
-    let (title, description) = state.with(|app| {
+    let confirm_max_open = signal(false);
+    let mastery_rev = signal(0u64);
+    let number_labels = number_input_labels(state);
+
+    let (
+        title,
+        description,
+        max_all_lbl,
+        max_dlg_title,
+        max_dlg_desc,
+        confirm_lbl,
+        cancel_lbl,
+        warn_lbl,
+    ) = state.with(|app| {
         (
             app.t("units.masteries_title"),
             app.t("units.masteries_desc"),
+            app.t("units.masteries_max_all_2560"),
+            app.t("units.masteries_max_dialog_title"),
+            app.t("units.masteries_max_dialog_desc"),
+            app.t("action.confirm"),
+            app.t("action.cancel"),
+            app.t("dialog.warning"),
         )
     });
-    let read_only_state = state.with(|app| unit_evidence_state(app, "units.masteries_title"));
-    let copy = state.with(|app| unit_readonly_copy(app, &read_only_state));
-    let state_row =
-        ui_readonly_state_with_localizer(read_only_state, copy.labels, Some(copy.localizer));
-    let rows = values.into_iter().enumerate().map(|(index, exp)| {
-        let label = names
-            .get(index)
-            .cloned()
-            .unwrap_or_else(|| format!("Mastery #{index}"));
-        view()
-            .flex_row()
-            .items_center()
-            .min_w(px(0.0))
-            .gap(px(4.0))
-            .px(px(6.0))
-            .py(px(4.0))
-            .rounded_md()
-            .bg(colors::BG_CARD_SUBTLE)
-            .border(px(1.0))
-            .border_color(colors::BORDER_SUBTLE)
-            .child(
-                text(label)
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .truncate()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(colors::TEXT_PRIMARY),
-            )
-            .child(ui_badge(
-                move || mastery_rank(exp).0,
-                move || mastery_rank(exp).1,
-            ))
-            .child(
-                text(exp.to_string())
-                    .text_xs()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(colors::TEXT_PRIMARY),
-            )
-            .into_element()
+
+    let has_entries = state.with(|app| {
+        app.save_file
+            .as_ref()
+            .and_then(|save| save.unit_at(unit_idx).ok())
+            .is_some_and(|unit| !unit.masteries.is_empty())
     });
 
-    card_panel(
-        title,
-        Some(description),
-        view()
-            .flex_col()
-            .gap(px(8.0))
-            .child(state_row)
-            .child(view().grid().grid_cols(2).gap(px(6.0)).children(rows)),
+    let header_action = ui_button(
+        max_all_lbl,
+        ButtonVariant::Secondary,
+        ButtonSize::Sm,
+        move || confirm_max_open.set(true),
     )
+    .disabled(move || !has_entries);
+
+    let body = dynamic(move || {
+        let _ = mastery_rev.get();
+        let (record_id, entries) = state.with(|app| {
+            let record_id = app.unit_record_id(unit_idx);
+            let entries: Vec<(u8, u16)> = app
+                .save_file
+                .as_ref()
+                .and_then(|save| save.unit_at(unit_idx).ok())
+                .map(|unit| {
+                    unit.masteries
+                        .iter()
+                        .map(|m| (m.discipline, m.exp))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (record_id, entries)
+        });
+        let number_labels = number_labels.clone();
+
+        if entries.is_empty() {
+            return text(state.with(|app| app.t("units.masteries_empty")))
+                .text_xs()
+                .text_color(colors::TEXT_MUTED)
+                .into_element();
+        }
+
+        let rows = entries.into_iter().map(|(discipline, exp)| {
+            let label = state.with(|app| {
+                DISCIPLINE_KEYS
+                    .get(usize::from(discipline))
+                    .map(|key| app.t(key))
+                    .unwrap_or_else(|| format!("Mastery #{discipline}"))
+            });
+            let exp_sig = signal(exp);
+            let field_key = format!("unit.mastery.{discipline}");
+            let draft_key = unit_draft_key(state, record_id, &field_key);
+            let initial_draft = draft_key.as_ref().and_then(|key| {
+                state.with(|s| {
+                    s.drafts
+                        .get(key)
+                        .map(|draft| SharedString::from(draft.raw_text.clone()))
+                })
+            });
+
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded_md()
+                .bg(colors::BG_CARD_SUBTLE)
+                .border(px(1.0))
+                .border_color(colors::BORDER_SUBTLE)
+                // One row per mastery: the discipline, its grade, and the editable EXP field share
+                // a line, matching the prototype table's name/exp/target columns.
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            text(label.clone())
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(colors::TEXT_PRIMARY),
+                        )
+                        .child(ui_badge(
+                            move || mastery_rank(exp_sig.get()).0,
+                            move || mastery_rank(exp_sig.get()).1,
+                        )),
+                )
+                .child(
+                    view().flex_none().child(ui_number_input(
+                        NumberInputProps::new(
+                            exp_sig,
+                            0u16,
+                            2560u16,
+                            80u16,
+                            number_labels.clone(),
+                            move |new_exp: u16| {
+                                commit_mastery_edits(
+                                    state,
+                                    status_text,
+                                    is_dirty,
+                                    record_id,
+                                    &[(
+                                        NumericField::UnitMastery(discipline.into()),
+                                        i64::from(new_exp),
+                                    )],
+                                    "units.mastery_updated",
+                                )
+                            },
+                        )
+                        .accessibility_label(label)
+                        .initial_draft(initial_draft)
+                        .on_draft(unit_draft_callback(
+                            state,
+                            is_dirty,
+                            drafts_revision,
+                            draft_key,
+                            record_id,
+                            &field_key,
+                        ))
+                        .suffix("/2560")
+                        .hide_range(),
+                    )),
+                )
+                .into_element()
+        });
+
+        // A single column of rows: the prototype renders masteries as a table, and one row per
+        // line keeps the discipline, grade and EXP field on one baseline at every window width.
+        view().flex_col().gap(px(6.0)).children(rows).into_element()
+    });
+
+    view()
+        .flex_col()
+        .gap(px(8.0))
+        .child(card_panel_with_action(
+            title,
+            Some(description),
+            header_action,
+            body,
+        ))
+        .child(confirm_dialog(
+            confirm_max_open,
+            move || {
+                let count = state.with(|app| {
+                    app.save_file
+                        .as_ref()
+                        .and_then(|save| save.unit_at(unit_idx).ok())
+                        .map_or(0, |unit| unit.masteries.len())
+                });
+                ConfirmDialogProps {
+                    title: max_dlg_title.clone(),
+                    message: max_dlg_desc.replace("{count}", &count.to_string()),
+                    variant: DialogVariant::Warning,
+                    badge_text: warn_lbl.clone(),
+                    confirm_text: confirm_lbl.clone(),
+                    cancel_text: cancel_lbl.clone(),
+                }
+            },
+            move || {
+                let (record_id, disciplines) = state.with(|app| {
+                    let record_id = app.unit_record_id(unit_idx);
+                    let disciplines: Vec<u8> = app
+                        .save_file
+                        .as_ref()
+                        .and_then(|save| save.unit_at(unit_idx).ok())
+                        .map(|unit| unit.masteries.iter().map(|m| m.discipline).collect())
+                        .unwrap_or_default();
+                    (record_id, disciplines)
+                });
+                if disciplines.is_empty() {
+                    return;
+                }
+                let edits: Vec<(NumericField, i64)> = disciplines
+                    .iter()
+                    .map(|&d| (NumericField::UnitMastery(d.into()), 2560))
+                    .collect();
+                if commit_mastery_edits(
+                    state,
+                    status_text,
+                    is_dirty,
+                    record_id,
+                    &edits,
+                    "units.masteries_all_max",
+                ) {
+                    state.with(|s| {
+                        if let (Some(file_id), Some(record_id)) = (s.current_file_id, record_id) {
+                            for d in &disciplines {
+                                let key =
+                                    format!("unit:{}:{}:unit.mastery.{d}", file_id.0, record_id.0);
+                                s.drafts.remove(&key);
+                            }
+                        }
+                    });
+                    is_dirty.set(state.with(|s| s.is_dirty()));
+                    drafts_revision.update(|r| *r = r.wrapping_add(1));
+                    mastery_rev.update(|r| *r = r.wrapping_add(1));
+                }
+            },
+            move || {},
+        ))
+}
+
+fn commit_mastery_edits(
+    state: Stored<AppState>,
+    status_text: Signal<Option<(String, bool)>>,
+    is_dirty: Signal<bool>,
+    record_id: Option<OpaqueRecordId>,
+    edits: &[(NumericField, i64)],
+    success_key: &str,
+) -> bool {
+    let Some(record_id) = record_id else {
+        status_text.set(Some((
+            state.with(|s| s.t("units.mastery_edit_failed")),
+            true,
+        )));
+        return false;
+    };
+    let result = state.with(|s| s.apply_record_numeric_edits(record_id, edits));
+    is_dirty.set(state.with(|s| s.is_dirty()));
+    match result {
+        Ok(_) => {
+            status_text.set(Some((state.with(|s| s.t(success_key)), false)));
+            true
+        }
+        Err(error) => {
+            tracing::warn!(%error, "mastery edit failed");
+            status_text.set(Some((
+                state.with(|s| s.t("units.mastery_edit_failed")),
+                true,
+            )));
+            false
+        }
+    }
 }

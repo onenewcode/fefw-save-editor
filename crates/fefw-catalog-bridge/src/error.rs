@@ -1,13 +1,14 @@
 //! Typed failures returned by the assets-to-core converter.
 
+use fefw_core::error::SaveError;
 use thiserror::Error;
 
 /// Failure at the catalog bridge boundary.
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
+///
+/// Save-file failures keep their [`SaveError`] source so callers can tell "the save could
+/// not be read" apart from "the catalog rules were rejected".
+#[derive(Debug, Error)]
 pub enum CatalogBridgeError {
-    /// The legacy W0 entry point is retained for compatibility.
-    #[error("catalog bridge conversion is not implemented in the W0 skeleton")]
-    NotImplemented,
     /// The input archive does not carry the registered schema identifier.
     #[error("catalog schema id mismatch: expected {expected}, got {actual}")]
     SchemaId {
@@ -52,7 +53,20 @@ pub enum CatalogBridgeError {
         capacity: u16,
         max: u16,
     },
-    /// A source capability requested a write without game-validated evidence.
-    #[error("catalog item 0x{item_hash:08X} has write access without game-validated evidence")]
-    CapabilityEvidenceMismatch { item_hash: u32 },
+    /// The save convoy could not be read for rule projection.
+    #[error("could not read the save convoy for rule projection: {source}")]
+    SaveConvoy {
+        /// The save-file failure that stopped the projection.
+        #[source]
+        source: SaveError,
+    },
+    /// A save unit record could not be read for rule projection.
+    #[error("could not read save unit {index} for rule projection: {source}")]
+    SaveUnit {
+        /// Zero-based index of the unit record that failed.
+        index: usize,
+        /// The save-file failure that stopped the projection.
+        #[source]
+        source: SaveError,
+    },
 }

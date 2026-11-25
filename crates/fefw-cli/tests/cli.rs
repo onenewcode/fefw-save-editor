@@ -9,10 +9,8 @@ use fefw_assets::AssetLocator;
 use fefw_cli::{Cli, CliError, CommandContext, Commands, run};
 use fefw_core::SaveFile;
 use fefw_core::infra::endian::write_u32_le;
-use fefw_core::infra::hash::content_sha256;
 use fefw_core::infra::hash::fnv1_32;
 use fefw_core::infra::pointer::encode_ptr;
-use fefw_core::infra::workspace_reader::{CapturedFile, FileCapability};
 
 struct TempDir {
     path: PathBuf,
@@ -97,17 +95,6 @@ fn public_api_exposes_command_types_at_crate_root() {
 
     let error = CliError::Integrity;
     assert_eq!(error.to_string(), "integrity check failed");
-
-    let context = CommandContext {
-        data_dir: || Ok(PathBuf::from("unused")),
-    };
-    let result = run(
-        Commands::Detect,
-        &context,
-        &mut FailingWriter,
-        &mut Vec::new(),
-    );
-    assert!(matches!(result, Err(CliError::Io(_))));
 }
 
 #[test]
@@ -159,7 +146,7 @@ fn report_write_failures_are_returned() {
 }
 
 #[test]
-fn data_dir_resolution_is_lazy_for_detect_and_verify() {
+fn data_dir_resolution_is_lazy_for_verify() {
     let temp_dir = TempDir::new("lazy_data_dir");
     let save_path = temp_dir.path.join("Auto");
     write_save(&save_path, &synthetic_save());
@@ -181,9 +168,6 @@ fn data_dir_resolution_is_lazy_for_detect_and_verify() {
             .expect("stdout is UTF-8")
             .contains("Container header and payload checksums match")
     );
-
-    run(Commands::Detect, &context, &mut Vec::new(), &mut Vec::new())
-        .expect("detect does not resolve catalog data");
 }
 
 #[test]
@@ -406,96 +390,4 @@ fn missing_save_error_exits_with_status_one() {
             .expect("stderr is UTF-8")
             .contains("error:")
     );
-}
-
-fn captured_history_file(name: &str, bytes: &[u8]) -> CapturedFile {
-    let path_key =
-        fefw_core::app::workspace::PathKey::from_relative_path(std::path::Path::new(name))
-            .expect("relative path key");
-    CapturedFile {
-        file_id: fefw_core::app::workspace::FileId(1),
-        path_key: path_key.clone(),
-        display_path: path_key.display_path(),
-        byte_len: bytes.len() as u64,
-        content_sha256: content_sha256(bytes),
-        bytes: bytes.to_vec(),
-        capability: FileCapability::ReadOnlyRaw,
-    }
-}
-
-#[test]
-fn history_versions_reads_the_real_redb_repository() {
-    use fefw_core::app::workspace::identity::WorkspaceId;
-    use fefw_core::infra::history::HistoryRepository;
-
-    let dir = TempDir::new("history_versions");
-    let workspace_id = WorkspaceId(0x1234_5678);
-    let history_dir = dir.path.join("history").join(workspace_id.to_string());
-    {
-        let mut repository =
-            HistoryRepository::open(&history_dir, workspace_id).expect("history opens");
-        let baseline = repository
-            .publish_initial_baseline(&[captured_history_file("Auto", b"AUTO_V1")])
-            .expect("publish baseline");
-        let saved = repository
-            .publish_version(
-                fefw_core::infra::history::version::VersionSourceKind::Save,
-                &[captured_history_file("Auto", b"AUTO_V2")],
-                None,
-                Some(42),
-            )
-            .expect("publish save version");
-        let versions = repository.list_versions().expect("versions readable");
-        assert_eq!(versions.len(), 2);
-        let published = [baseline.version_id, saved.version_id];
-        assert!(
-            versions
-                .iter()
-                .all(|version| published.contains(&version.version_id)),
-            "both committed versions are present"
-        );
-    }
-
-    let mut stdout = Vec::new();
-    run(
-        Commands::History {
-            history_dir: history_dir.clone(),
-            workspace_id: workspace_id.0,
-        },
-        &CommandContext {
-            data_dir: || Ok(dir.path.clone()),
-        },
-        &mut stdout,
-        &mut Vec::new(),
-    )
-    .expect("history command succeeds");
-
-    let payload: serde_json::Value = serde_json::from_slice(&stdout).expect("valid JSON");
-    assert_eq!(payload["workspace_id"], workspace_id.0);
-    let rows = payload["versions"]
-        .as_array()
-        .expect("versions array from the production redb reader");
-    assert_eq!(
-        rows.len(),
-        2,
-        "both committed versions must be listed: {payload}"
-    );
-    let kinds: Vec<&str> = rows
-        .iter()
-        .map(|row| row["source_kind"].as_str().expect("source kind"))
-        .collect();
-    assert!(
-        kinds.contains(&"InitialBaseline") && kinds.contains(&"Save"),
-        "initial baseline and save version must both be reported: {payload}"
-    );
-    assert!(
-        rows.iter().all(|row| row["file_count"] == 1),
-        "each version records its managed file: {payload}"
-    );
-    let save_row = rows
-        .iter()
-        .find(|row| row["source_kind"] == "Save")
-        .expect("save row");
-    assert_eq!(save_row["tx_id"], 42);
-    assert_eq!(save_row["display_number"], 2);
 }

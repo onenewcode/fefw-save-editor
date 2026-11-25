@@ -71,7 +71,9 @@ fn test_ac_mut_01_to_08_unit_attributes_and_masteries() {
         level: 1,
         exp: 0,
         hp: 20,
-        max_hp: 20,
+        pending_hp: 1,
+        hp_stock: 20,
+        max_hp_stock: 25,
         masteries: Vec::new(),
         classes: Vec::new(),
         items: Vec::new(),
@@ -109,10 +111,15 @@ fn test_ac_mut_01_to_08_unit_attributes_and_masteries() {
     ]);
     assert_eq!(read_back_stats, target_stats);
 
-    // AC-MUT-02: set_hp (Unit +64 current & +66 max)
-    unit.write_hp_in_place(&mut payload, 50, 50);
-    assert_eq!(read_u16_le(&payload[74..76]), 50);
-    assert_eq!(read_u16_le(&payload[76..78]), 50);
+    // AC-MUT-02: set_hp (Unit +64 current HP as u8 without disturbing +65..+68 stock bytes)
+    payload[75] = 1;
+    payload[76] = 20;
+    payload[77] = 25;
+    unit.write_current_hp_in_place(&mut payload, 50);
+    assert_eq!(payload[74], 50);
+    assert_eq!(payload[75], 1);
+    assert_eq!(payload[76], 20);
+    assert_eq!(payload[77], 25);
 
     // AC-MUT-03 & 04: set_level and set_exp (+59 and +60)
     unit.write_level_exp_in_place(&mut payload, 42, 85);

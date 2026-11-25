@@ -1,12 +1,15 @@
 //! History delete confirmation model.
 //!
-//! Pane registration pending WP00: this file is not yet mounted as an
-//! independent pane or registered in `views/history/mod.rs`. It only models
-//! the stable target and stale/protected checks for a future delete surface.
+//! Deletion is only available for committed versions that are neither the initial
+//! baseline nor the current version. The confirmation captures the stable
+//! `VersionId` and display number, so a version that disappeared or became
+//! protected between preview and confirm is refused without mutating anything.
 
-use fefw_core::infra::history::version::VersionRecord;
+use crate::application::history::VersionRecord;
 
-use super::list::{HistoryDeleteTarget, delete_target, delete_target_matches, version_delete_protected};
+use super::list::{
+    HistoryDeleteTarget, delete_target, delete_target_matches, version_delete_protected,
+};
 
 /// Confirmation snapshot visible in the version row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

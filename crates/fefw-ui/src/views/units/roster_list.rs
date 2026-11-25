@@ -15,7 +15,7 @@ use std::time::Duration;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
-use fefw_core::app::workspace::{FileId, NumericField, OpaqueRecordId};
+use crate::application::workspace::{FileId, NumericField, OpaqueRecordId};
 
 use crate::state::AppState;
 use crate::theme::colors;
@@ -39,9 +39,9 @@ enum RosterMutationResult {
     },
 }
 
-/// The roster rows: `(index, name, class, level, hp, max_hp, person_id)`.
+/// The roster rows: `(index, name, class, level, hp, person_id)`.
 /// The stable record id remains resolved separately for the row action.
-type RosterRow = (usize, String, String, u8, u32, u32, u32);
+type RosterRow = (usize, String, String, u8, u8, u32);
 
 fn roster_rows(state: Stored<AppState>) -> Vec<RosterRow> {
     state.with(|s| {
@@ -55,7 +55,7 @@ fn roster_rows(state: Stored<AppState>) -> Vec<RosterRow> {
                     .map(|(idx, u)| {
                         let name = s.unit_name(u.person_id, Some(idx));
                         let class_name = s.job_name(u.active_class);
-                        (idx, name, class_name, u.level, u.hp, u.max_hp, u.person_id)
+                        (idx, name, class_name, u.level, u.hp, u.person_id)
                     })
                     .collect()
             })
@@ -69,7 +69,7 @@ fn roster_row_matches(row: &RosterRow, query: &str) -> bool {
     }
     row.1.to_lowercase().contains(query)
         || row.2.to_lowercase().contains(query)
-        || format!("0x{:x}", row.6).contains(query)
+        || format!("0x{:x}", row.5).contains(query)
 }
 
 fn filtered_roster_rows(rows: Vec<RosterRow>, query: &str) -> Vec<RosterRow> {
@@ -78,16 +78,17 @@ fn filtered_roster_rows(rows: Vec<RosterRow>, query: &str) -> Vec<RosterRow> {
         .collect()
 }
 
-/// Filtered rows in display order: roster order by default, localized name A–Z otherwise.
-/// Name sorting is stable and does not move rows when a level or HP is edited.
+/// Filtered rows in display order: record order (0), localized name (1), or level desc (2).
 fn ordered_roster_rows(rows: Vec<RosterRow>, query: &str, sort: usize) -> Vec<RosterRow> {
     let mut rows = filtered_roster_rows(rows, query);
-    if sort == 1 {
-        rows.sort_by(|a, b| {
+    match sort {
+        1 => rows.sort_by(|a, b| {
             a.1.to_lowercase()
                 .cmp(&b.1.to_lowercase())
                 .then_with(|| a.0.cmp(&b.0))
-        });
+        }),
+        2 => rows.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.0.cmp(&b.0))),
+        _ => {}
     }
     rows
 }
@@ -96,7 +97,7 @@ fn ordered_roster_rows(rows: Vec<RosterRow>, query: &str, sort: usize) -> Vec<Ro
 fn visible_roster_indices(state: Stored<AppState>, query: &str, sort: usize) -> Vec<usize> {
     ordered_roster_rows(roster_rows(state), query, sort)
         .into_iter()
-        .map(|(idx, _, _, _, _, _, _)| idx)
+        .map(|(idx, _, _, _, _, _)| idx)
         .collect()
 }
 
@@ -540,6 +541,19 @@ pub fn render_roster_list(
                                 true,
                             )),
                     )
+                    .child(ui_button(
+                        move || {
+                            let mode = sort_mode.get();
+                            state.with(|s| match mode {
+                                1 => s.t("units.sort_name"),
+                                2 => s.t("units.sort_level"),
+                                _ => s.t("units.sort_record"),
+                            })
+                        },
+                        ButtonVariant::Ghost,
+                        ButtonSize::Sm,
+                        move || sort_mode.update(|mode| *mode = (*mode + 1) % 3),
+                    ))
                     .into_element()
             } else {
                 view().into_element()
@@ -734,12 +748,12 @@ pub fn render_roster_list(
 
                     let filtered = ordered_roster_rows(roster_rows(state), &query, sort_mode.get());
                     let duplicate_pids = filtered.iter().fold(HashMap::new(), |mut counts, row| {
-                        *counts.entry(row.6).or_insert(0usize) += 1;
+                        *counts.entry(row.5).or_insert(0usize) += 1;
                         counts
                     });
 
                     let mut list = view().flex_col().gap(px(6.0));
-                    for (idx, name, class_name, level, hp, max_hp, person_id) in filtered {
+                    for (idx, name, class_name, level, hp, person_id) in filtered {
                         let is_fallen = hp == 0;
                         let duplicate_pid =
                             duplicate_pids.get(&person_id).copied().unwrap_or(0) > 1;
@@ -949,14 +963,8 @@ pub fn render_roster_list(
                                         )
                                         .child(
                                             text(state.with(|s| {
-                                                if max_hp == 0 {
-                                                    s.t("units.hp_only")
-                                                        .replace("{hp}", &hp.to_string())
-                                                } else {
-                                                    s.t("units.hp_pair")
-                                                        .replace("{hp}", &hp.to_string())
-                                                        .replace("{max}", &max_hp.to_string())
-                                                }
+                                                s.t("units.hp_only")
+                                                    .replace("{hp}", &hp.to_string())
                                             }))
                                             .flex_none()
                                             .pl(px(6.0))

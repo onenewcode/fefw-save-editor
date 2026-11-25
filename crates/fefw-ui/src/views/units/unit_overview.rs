@@ -5,16 +5,13 @@
 //! - Stable-record numeric inputs for Level, EXP, and HP through the workspace session
 //! - Dynamic catalog resolution for character names and class designations
 
-use fefw_core::app::workspace::{NumericField, OpaqueRecordId};
+use crate::application::workspace::{NumericField, OpaqueRecordId};
 use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::theme::colors;
-use crate::ui::{
-    BadgeVariant, NumberInputProps, ui_badge, ui_number_input, ui_readonly_state_with_localizer,
-};
+use crate::ui::{BadgeVariant, NumberInputProps, ui_badge, ui_number_input};
 use crate::views::number_input_labels;
-use crate::views::units::unit_growth::{unit_evidence_state, unit_readonly_copy};
 use crate::views::units::unit_stats::render_growth_card;
 use crate::views::units::{unit_draft_callback, unit_draft_key};
 
@@ -30,7 +27,7 @@ pub fn render_unit_overview(
     // The identity strip names the record in the user's language. Raw PID/JID values stay out of
     // the default surface: they are implementation identifiers, not player-facing information, and
     // they compete with the fields that are actually edited here.
-    let (record_id, name, class_name, l, e, h, mh, summary_template) = state.with(|s| {
+    let (record_id, name, class_name, l, e, h, summary_template) = state.with(|s| {
         let record_id = s.unit_record_id(unit_idx);
         let summary_template = s.t("units.record_summary");
         s.save_file
@@ -46,7 +43,6 @@ pub fn render_unit_overview(
                     u.level,
                     u.exp,
                     u.hp,
-                    u.max_hp,
                     summary_template.clone(),
                 )
             })
@@ -59,7 +55,6 @@ pub fn render_unit_overview(
                     1,
                     0,
                     20,
-                    20,
                     summary_template,
                 )
             })
@@ -67,9 +62,11 @@ pub fn render_unit_overview(
 
     let level_sig = signal(l);
     let exp_sig = signal(e);
+    let hp_sig = signal(h);
     let number_labels = number_input_labels(state);
     let level_key = unit_draft_key(state, record_id, "level");
     let exp_key = unit_draft_key(state, record_id, "exp");
+    let hp_key = unit_draft_key(state, record_id, "hp_current");
     let level_draft = level_key.as_ref().and_then(|key| {
         state.with(|s| {
             s.drafts
@@ -84,15 +81,20 @@ pub fn render_unit_overview(
                 .map(|draft| SharedString::from(draft.raw_text.clone()))
         })
     });
+    let hp_draft = hp_key.as_ref().and_then(|key| {
+        state.with(|s| {
+            s.drafts
+                .get(key)
+                .map(|draft| SharedString::from(draft.raw_text.clone()))
+        })
+    });
     let (level_label, exp_label, hp_label) = state.with(|s| {
         (
             s.t("units.level"),
             s.t("units.mastery_exp"),
-            s.t("stats.hp"),
+            s.t("units.current_hp"),
         )
     });
-    let hp_read_only_state = state.with(|s| unit_evidence_state(s, "stats.hp"));
-    let hp_copy = state.with(|s| unit_readonly_copy(s, &hp_read_only_state));
     view()
         .flex_col()
         .w_full()
@@ -227,32 +229,56 @@ pub fn render_unit_overview(
                             .hide_range(),
                         )),
                 )
-                // Current HP stays a read-only observation until the field width is verified.
+                // Current HP (+64 u8, 0..=255) edited independently of gained stats and pending stock bytes.
                 .child(
                     view()
                         .flex_col()
                         .gap(px(4.0))
                         .child(
-                            text(format!(
-                                "{hp_label}: {h}{}",
-                                if mh > 0 {
-                                    format!(" / {mh}")
-                                } else {
-                                    String::new()
-                                }
-                            ))
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(colors::TEXT_PRIMARY),
+                            text(hp_label.clone())
+                                .text_xs()
+                                .text_color(colors::TEXT_SECONDARY),
                         )
-                        .child(ui_readonly_state_with_localizer(
-                            hp_read_only_state,
-                            hp_copy.labels,
-                            Some(hp_copy.localizer),
+                        .child(ui_number_input(
+                            NumberInputProps::new(
+                                hp_sig,
+                                0u8,
+                                255u8,
+                                1u8,
+                                number_labels.clone(),
+                                move |new_hp: u8| {
+                                    commit_unit_numeric_edit(
+                                        state,
+                                        status_text,
+                                        is_dirty,
+                                        record_id,
+                                        NumericField::UnitHpCurrent,
+                                        i64::from(new_hp),
+                                    )
+                                },
+                            )
+                            .accessibility_label(hp_label)
+                            .initial_draft(hp_draft)
+                            .on_draft(unit_draft_callback(
+                                state,
+                                is_dirty,
+                                drafts_revision,
+                                hp_key,
+                                record_id,
+                                "unit.hp_current",
+                            ))
+                            .suffix("/255")
+                            .hide_range(),
                         )),
                 ),
         )
-        .child(render_growth_card(state, unit_idx))
+        .child(render_growth_card(
+            state,
+            status_text,
+            is_dirty,
+            drafts_revision,
+            unit_idx,
+        ))
 }
 
 fn commit_unit_numeric_edit(

@@ -10,10 +10,7 @@ use clap::{Parser, Subcommand};
 use fefw_assets::error::AssetError;
 use fefw_assets::{AssetLocator, CatalogResolver};
 use fefw_core::SaveFile;
-use fefw_core::app::workspace::identity::WorkspaceId;
 use fefw_core::error::SaveError;
-use fefw_core::infra::history::HistoryRepository;
-use fefw_core::infra::sniffer::{candidate_save_roots, find_save_directories, scan_save_slots};
 
 use crate::catalog_topology;
 
@@ -100,9 +97,6 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
-    /// Detect and list all Switch emulator save paths (Eden, Ryujinx, Yuzu).
-    Detect,
-
     /// Inspect a save file slot (shows block table, settings, units count, currencies).
     Inspect {
         /// Path to the save slot file (e.g., Auto, Chapter_Ism_0_2)
@@ -129,18 +123,6 @@ pub enum Commands {
 
     /// List discovered game catalog language archives.
     Locales,
-
-    /// List committed versions from a workspace's real `history.redb` as JSON.
-    ///
-    /// Uses the production `HistoryRepository` reader; no SQLite replica is involved.
-    History {
-        /// Workspace history directory containing `history.redb`
-        #[arg(long, value_name = "DIR")]
-        history_dir: PathBuf,
-        /// Numeric workspace id (printed by `detect`/derived from the canonical folder path)
-        #[arg(long, value_name = "ID")]
-        workspace_id: u64,
-    },
 }
 
 pub struct CommandContext<D> {
@@ -169,51 +151,11 @@ where
 {
     tracing::debug!(?command, "executing CLI command");
     match command {
-        Commands::Detect => detect(stdout),
         Commands::Inspect { path } => inspect(&path, &context.data_dir, stdout),
         Commands::Verify { path } => verify(&path, stdout, stderr),
         Commands::RepairConvoy { path } => repair_convoy(&path, stdout),
         Commands::Locales => locales(&context.data_dir, stdout),
-        Commands::History {
-            history_dir,
-            workspace_id,
-        } => history_versions(&history_dir, WorkspaceId(workspace_id), stdout),
     }
-}
-
-/// Reads committed versions via the production repository and prints them as JSON.
-///
-/// A checker must never infer history from a SQLite replica: the application writes
-/// `history.redb`, and only this reader knows the real table layout and semantics.
-fn history_versions<W: Write>(
-    history_dir: &Path,
-    workspace_id: WorkspaceId,
-    stdout: &mut W,
-) -> Result<(), CliError> {
-    let repository = HistoryRepository::open(history_dir, workspace_id)?;
-    let versions = repository.list_versions()?;
-    let rows: Vec<serde_json::Value> = versions
-        .iter()
-        .map(|version| {
-            serde_json::json!({
-                "version_id": version.version_id.to_string(),
-                "display_number": version.display_number,
-                "source_kind": version.source_kind.as_str(),
-                "created_at": version.created_at,
-                "tx_id": version.tx_id,
-                "file_count": version.files.len(),
-            })
-        })
-        .collect();
-    serde_json::to_writer(
-        &mut *stdout,
-        &serde_json::json!({
-            "workspace_id": workspace_id.0,
-            "versions": rows,
-        }),
-    )?;
-    writeln!(stdout)?;
-    Ok(())
 }
 
 pub fn asset_data_dir() -> Result<PathBuf, CliError> {
@@ -227,45 +169,6 @@ where
     let mut catalog = CatalogResolver::new();
     catalog.load_language(data_dir()?, language)?;
     Ok(catalog)
-}
-
-fn detect<W: Write>(stdout: &mut W) -> Result<(), CliError> {
-    tracing::info!("detecting emulator NAND save directories");
-    writeln!(stdout, "=== Candidate Emulator NAND Save Roots ===")?;
-    let roots = candidate_save_roots();
-    if roots.is_empty() {
-        writeln!(
-            stdout,
-            "No standard emulator save directories found on this system."
-        )?;
-    } else {
-        for root in &roots {
-            writeln!(stdout, "  📁 {}", root.display())?;
-        }
-    }
-
-    writeln!(
-        stdout,
-        "\n=== Detected Fortune's Weave Save Directories ==="
-    )?;
-    let dirs = find_save_directories();
-    if dirs.is_empty() {
-        writeln!(stdout, "No Fortune's Weave playthrough folders found.")?;
-    } else {
-        for dir in &dirs {
-            writeln!(stdout, "\n  📂 {}", dir.display())?;
-            for slot in scan_save_slots(dir) {
-                let bak_status = if slot.has_backup {
-                    "[.bak guarded]"
-                } else {
-                    ""
-                };
-                writeln!(stdout, "     - {:<18} {}", slot.name, bak_status)?;
-            }
-        }
-    }
-
-    Ok(())
 }
 
 fn inspect<W, D>(path: &Path, data_dir: &D, stdout: &mut W) -> Result<(), CliError>

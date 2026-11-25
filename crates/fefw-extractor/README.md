@@ -63,11 +63,13 @@ flowchart LR
 
 - The header check accepts `MsgStdBn` or `MsgStrt2` and selects UTF-16LE or UTF-8 text using
   header bytes.
-- The parser scans for the first `LBL1` and `TXT2` markers and uses the file length to bound
-  label tables and text offsets. `LBL1` supplies label names and indices into `TXT2`.
-- The decoder strips `0x0E` control records within the span before the first NUL. A zero
-  byte or code unit inside a control record can end the span early. The parser reports this
-  as a truncated control header and keeps the preceding text.
+- The parser scans the section region after the 32-byte file header for `LBL1` and `TXT2`,
+  and bounds each section body by the length declared in its own header. `LBL1` supplies
+  label names and indices into `TXT2`.
+- The decoder skips each `0x0E` control record as a whole (record type plus its declared
+  argument length), so a NUL inside a control header or payload does not end the string
+  early. A record that runs past the section end is reported as a truncated control header
+  and the preceding text is kept.
 
 ### 2. Dynamic Language Discovery (`romfs.rs`)
 
