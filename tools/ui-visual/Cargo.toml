@@ -1,0 +1,21 @@
+[package]
+name = "fefw-visual"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+fefw-ui = { path = "../../crates/fefw-ui" }
+fefw-core = { path = "../../crates/fefw-core" }
+fefw-assets = { path = "../../crates/fefw-assets" }
+nsh-core = { version = "0.7.0", features = ["svg"] }
+nsh-base = { version = "0.7.0", default-features = false }
+serde_json = "1.0.154"
+same-file = "1.0"
+tempfile = "3"

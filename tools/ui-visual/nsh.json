@@ -1,0 +1,23 @@
+{
+  "name": "FEFW Visual",
+  "id": "dev.fefw.visual",
+  "version": "0.1.0",
+  "build": 1,
+  "dependencies": {
+    "fefw-visual": { "path": "." }
+  },
+  "capabilities": {
+    "application": true,
+    "windows": true,
+    "process": {
+      "env": [
+        "FEFW_VISUAL_OUTPUT_DIR",
+        "FEFW_VISUAL_COPY_DIR",
+        "FEFW_VISUAL_LANG",
+        "FEFW_VISUAL_THEME",
+        "FEFW_VISUAL_WIDTH",
+        "FEFW_VISUAL_HEIGHT"
+      ]
+    }
+  }
+}
