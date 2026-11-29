@@ -1,0 +1,46 @@
+main:
+  push: &validation
+    - name: Linux CI
+      runner:
+        cpus: 8
+        tags: cnb:arch:amd64
+      docker:
+        build: .cnb/Dockerfile
+      env:
+        FEFW_CATALOG_SOURCE: cnb
+      stages:
+        - name: Fast checks, Linux tests, build, and MSRV
+          script: bash .github/ci/ci.sh linux --skip-actionlint
+  pull_request: *validation
+  web_trigger: *validation
+
+$:
+  api_trigger: *validation
+
+"v*.*.*":
+  tag_push:
+    - name: Linux Release
+      runner:
+        cpus: 8
+        tags: cnb:arch:amd64
+      docker:
+        build: .cnb/Dockerfile
+      env:
+        FEFW_CATALOG_SOURCE: cnb
+      stages:
+        - name: Verify and package Linux release
+          script: bash .github/ci/ci.sh release --tag "$CNB_BRANCH"
+        - name: Create release
+          type: git:release
+          options:
+            overlying: true
+            title: "$CNB_BRANCH"
+            descriptionFromFile: crates/fefw-extractor/README.md
+        - name: Upload release assets
+          image: cnbcool/attachments:latest
+          settings:
+            attachments:
+              - "./dist/fefw-editor-linux-x86_64.tar.gz"
+              - "./dist/fefw-editor-linux-x86_64.tar.gz.sha256"
+              - "./dist/fefw-assets-data.tar.zst"
+              - "./dist/fefw-assets-data.tar.zst.sha256"

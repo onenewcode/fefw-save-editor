@@ -1,0 +1,12 @@
+{
+  "toolchain": "stable",
+  "cnb_catalog": {
+    "commit": "25ef3b2059aec73be03ef08ba66068bae9430bfa",
+    "sha256": "369faf6fed131787a53dcbb388a844a3b23258578df8562747b5f9bbe4d17b92"
+  },
+  "catalog": {
+    "repository": "onenewcode/fefw-save-editor",
+    "tag": "data-v2",
+    "sha256": "ba0c4c0d0494831e20cb02b681e84c84b405cec1793f301155dd42ccc1219ae4"
+  }
+}

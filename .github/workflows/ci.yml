@@ -1,0 +1,154 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: Build and upload release packages after verification.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    name: Fast checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      catalog-repository: ${{ steps.fast.outputs.catalog-repository }}
+      catalog-tag: ${{ steps.fast.outputs.catalog-tag }}
+      catalog-sha256: ${{ steps.fast.outputs.catalog-sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker://rhysd/actionlint:1.7.7
+        with:
+          args: -shellcheck=
+      - name: Run shared fast checks
+        id: fast
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: .github/ci/ci.sh fast --skip-actionlint
+
+  build:
+    name: ${{ matrix.os }}
+    needs: checks
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      CATALOG_REPOSITORY: ${{ needs.checks.outputs.catalog-repository }}
+      CATALOG_TAG: ${{ needs.checks.outputs.catalog-tag }}
+      CATALOG_SHA256: ${{ needs.checks.outputs.catalog-sha256 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            archive: fefw-editor-linux-x86_64.tar.gz
+          - os: macos-latest
+            archive: fefw-editor-macos-arm64.tar.gz
+          - os: windows-latest
+            archive: fefw-editor-windows-x64.zip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Normal CI and release builds share the compatible dependency cache.
+          shared-key: ${{ runner.os }}-${{ runner.arch }}-test
+          save-if: ${{ github.event_name != 'pull_request' }}
+          cache-on-failure: true
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Cache catalog archive
+        id: catalog
+        uses: actions/cache@v4
+        with:
+          path: .cache/fefw-assets-data.tar.zst
+          key: catalog-archive-${{ env.CATALOG_SHA256 }}
+          enableCrossOsArchive: true
+      - name: Download pinned catalog
+        if: steps.catalog.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p .cache
+          gh release download "$CATALOG_TAG" --repo "$CATALOG_REPOSITORY" \
+            --pattern fefw-assets-data.tar.zst --dir .cache
+      - name: Verify and extract catalog
+        run: .github/ci/ci.sh catalog
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked --workspace --all-targets
+      - name: Documentation tests
+        if: runner.os == 'Linux'
+        run: cargo test --locked --workspace --doc
+      - name: Build release binaries
+        if: inputs.release
+        run: cargo build --locked --release --bin fefw-ui --bin fefw-editor
+      - name: Package release
+        if: inputs.release
+        env:
+          ARCHIVE_NAME: ${{ matrix.archive }}
+          COPYFILE_DISABLE: '1'
+        run: |
+          suffix=''
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix='.exe'; fi
+          mkdir -p dist/package
+          cp "target/release/fefw-ui$suffix" "target/release/fefw-editor$suffix" dist/package/
+          cp -R crates/fefw-assets/data crates/fefw-ui/locales dist/package/
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            (cd dist/package && 7z a -tzip "../$ARCHIVE_NAME" ./*)
+            7z t "dist/$ARCHIVE_NAME"
+          else
+            tar -czf "dist/$ARCHIVE_NAME" -C dist/package .
+            tar -tzf "dist/$ARCHIVE_NAME" > /dev/null
+          fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cp .cache/fefw-assets-data.tar.zst dist/
+          fi
+          cd dist
+          for archive in *.zip *.tar.gz *.tar.zst; do
+            [[ -f "$archive" ]] || continue
+            if command -v sha256sum > /dev/null; then
+              sha256sum "$archive" > "$archive.sha256"
+            else
+              shasum -a 256 "$archive" > "$archive.sha256"
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: inputs.release
+        with:
+          name: release-${{ runner.os }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.tar.zst
+            dist/*.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
