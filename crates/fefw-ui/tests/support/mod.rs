@@ -23,21 +23,22 @@ use nsh_engine::{EngineConfig, Points, Root, Size};
 use nsh_testing::{Headless, Screen};
 use tempfile::TempDir;
 
-/// Held only while an engine starts: an app reads `FEFW_APP_DIR` once, in the constructor the
-/// first frame runs, so the variable has to stay stable no longer than that.
+/// Held while an engine starts and installs its startup workspace.
 static ENVIRONMENT_LOCK: Mutex<()> = Mutex::new(());
 
 thread_local! {
     /// The app directory the test running on this thread built with [`IsolatedApp::new`].
     static CURRENT_APP_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     static CURRENT_CATALOG_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static CURRENT_AUTO_LOAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Starts `build`'s engine on this thread's isolated app directory.
 ///
-/// `FEFW_APP_DIR` is process-wide, so setting it is serialized; the app resolves it once, while
-/// its first frame mounts, and keeps that directory. Later tests may point the variable
-/// elsewhere while this engine keeps running, which is what lets the suite run in parallel.
+/// `FEFW_APP_DIR` is process-wide, so setting it is serialized. Its app resolves the directory
+/// during the first frame, then auto-loads the configured workspace on a background worker. Keep
+/// the variable stable until that worker installs the workspace so parallel tests cannot redirect
+/// startup to another test's fixture.
 fn with_isolated_app_dir(build: impl FnOnce() -> Headless) -> Headless {
     let app_dir = CURRENT_APP_DIR
         .with(|dir| dir.borrow().clone())
@@ -55,6 +56,11 @@ fn with_isolated_app_dir(build: impl FnOnce() -> Headless) -> Headless {
         .wait_for_within("id:app-root", std::time::Duration::from_secs(15))
         .expect("the app renders its shell before the startup lock is released");
     built.first_render().expect("the rendered app settles");
+    if CURRENT_AUTO_LOAD.with(std::cell::Cell::get) {
+        built
+            .wait_for_within("id:workspace-canvas", std::time::Duration::from_secs(30))
+            .expect("the isolated startup workspace installs before another test changes its app");
+    }
     drop(guard);
     built
 }
@@ -280,6 +286,12 @@ impl IsolatedApp {
 
         CURRENT_APP_DIR.with(|current| *current.borrow_mut() = Some(app_dir.clone()));
         CURRENT_CATALOG_DIR.with(|current| *current.borrow_mut() = None);
+        CURRENT_AUTO_LOAD.with(|current| {
+            current.set(matches!(
+                mode,
+                WorkspaceMode::AutoLoad | WorkspaceMode::EmptySave
+            ));
+        });
         Self {
             _directory: directory,
             app_dir,
