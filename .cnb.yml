@@ -9,7 +9,7 @@ main:
       env:
         FEFW_CATALOG_SOURCE: cnb
       stages:
-        - name: Fast checks, Linux tests, build, and MSRV
+        - name: Fast checks, Linux tests, and build
           script: bash .github/ci/ci.sh linux --skip-actionlint
   pull_request: *validation
   web_trigger: *validation

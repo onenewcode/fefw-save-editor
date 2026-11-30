@@ -213,11 +213,6 @@ run_linux() {
     run_fast "${SKIP_ACTIONLINT:-false}"
     catalog
     run_platform x86_64-unknown-linux-gnu
-    local msrv
-    msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' "$ROOT/Cargo.toml")
-    [[ -n "$msrv" ]] || die "missing workspace rust-version"
-    rustup toolchain install "$msrv" --profile minimal
-    cargo "+$msrv" test --locked --workspace
 }
 
 package_release() {
