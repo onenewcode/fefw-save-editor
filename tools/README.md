@@ -68,9 +68,10 @@ release and changing CI inputs are separate operations.
 
 `.github/ci/ci.sh config` prints and validates the shared inputs for local inspection.
 GitHub Actions runs `.github/ci/ci.sh fast --skip-actionlint`, which publishes the resolved catalog
-values as job outputs before its platform jobs. CNB runs `.github/ci/ci.sh linux`; both hosts
-share `fast`, `platform`, `catalog` and `package`. `linux` and `release` additionally run the
-declared MSRV tests. Release packaging produces `fefw-editor-linux-x86_64.tar.gz` and
+values as job outputs before its platform jobs. CNB runs `.github/ci/ci.sh linux` and tag releases
+run `.github/ci/ci.sh release --skip-actionlint`; both hosts share `fast`, `platform`, `catalog`
+and `package`. `linux` and non-GitHub `release` runs additionally verify the declared MSRV.
+Release packaging produces `fefw-editor-linux-x86_64.tar.gz` and
 `fefw-assets-data.tar.zst`, each with a detached SHA-256 file. CNB reads its fixed catalog from the
 `cnb_catalog.commit` asset; GitHub reads `catalog.repository` / `catalog.tag`.
 

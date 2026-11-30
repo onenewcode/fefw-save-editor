@@ -29,7 +29,7 @@ $:
         FEFW_CATALOG_SOURCE: cnb
       stages:
         - name: Verify and package Linux release
-          script: bash .github/ci/ci.sh release --tag "$CNB_BRANCH"
+          script: bash .github/ci/ci.sh release --tag "$CNB_BRANCH" --skip-actionlint
         - name: Create release
           type: git:release
           options:

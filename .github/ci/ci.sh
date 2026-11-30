@@ -259,12 +259,13 @@ package_release() {
 
 release() {
     local tag=${1:-}
+    local skip_actionlint=${2:-false}
     if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
         package_release "$tag"
         return
     fi
     [[ -n "${CNB_TOKEN:-}" ]] || die "CNB release requires the temporary build token"
-    run_linux
+    SKIP_ACTIONLINT="$skip_actionlint" run_linux
     package_release "$tag"
 }
 
@@ -322,7 +323,7 @@ main() {
             catalog
             ;;
         release)
-            release "$release_tag"
+            release "$release_tag" "$skip_actionlint"
             ;;
         package)
             package_release "$release_tag"
