@@ -80,13 +80,3 @@ flowchart TD
   does not grant edit permission.
 - **Extraction:** an explicit source-pinned profile drives bounded decoding and localization.
   Prepared archives and diagnostic reports are published for distribution and runtime loading.
-
-## Build and tool boundaries
-
-`Cargo.toml` owns the six-crate workspace and shared dependency versions. The production UI uses
-NSH 0.7 with the target-specific desktop backend and core `svg` feature. Default NSH features are
-disabled, excluding the JS engine, editors, terminal, math, plot, emoji-picker and shader stacks.
-
-Generated catalog data is fetched rather than committed. `crates/fefw-assets/build.rs` checks build
-inputs; `.ci/config.json` pins CI catalog inputs, and `.github/ci/ci.sh` owns shared check recipes.
-The independent `tools/ui-visual` workspace has its own development dependencies and lockfile.

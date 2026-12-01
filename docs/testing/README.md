@@ -1,9 +1,8 @@
 # Testing
 
-This guide owns verification strategy, risk coverage and evidence boundaries. Architecture
-contracts are defined through the [architecture index](../architecture/ARCHITECTURE.md); tests
-assert their observable consequences without repeating complete production admission tables.
-[Headless UI Automation](headless-ui-automation.md) owns UI measurement methods and the tested matrix.
+This guide owns verification strategy and evidence limits. Production contracts belong to
+[architecture](../architecture/ARCHITECTURE.md); UI measurement methods and the viewport matrix
+belong to [Headless UI Automation](headless-ui-automation.md).
 
 ## Required checks
 
@@ -15,78 +14,48 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
 
-Rust workspace tests cover domain, application, storage and headless UI behavior. Native screenshot
-scripts use the independent `tools/ui-visual` workspace and are outside these checks and CI.
+Workspace tests include headless UI tests. Native inspection uses the independent
+[`tools/ui-visual`](../../tools/ui-visual/README.md) workspace and stays outside these checks and CI.
 
 ## Risk and evidence map
 
 | Risk | Observable verification | Scope and limit |
 | --- | --- | --- |
-| Binary corruption | Codec/checksum, malformed-input, structural splice and read-back regressions | Synthetic and save fixtures exercise supported encodings; exact layouts and preservation rules belong to the save-format contract. |
-| Wrong or stale edit | Binding/target/capability rejection, candidate atomicity, no-op revisions and stable record identity | Application contracts include public-boundary/compile-fail checks; codec success alone does not establish application admission. |
-| Lost work | Baseline/working differences, scoped discard, retained drafts and stale confirmation rejection | Both application revisions and UI-owned raw drafts are observed under their respective contracts. |
-| Disk inconsistency | Capture hashes/lengths, external changes, transaction outcomes, history objects and recovery | Storage contracts distinguish per-file replacement, workspace recovery and durability guarantees. |
-| Incorrect catalog | Definition-backed identities, text/control preservation, provenance, classifications and report consistency | Generated fixtures establish their own layouts and fingerprints, not a production RomFS profile. |
-| Broken interaction or layout | Production mounting, input identity, focus, dialogs, geometry and mounted-node budgets | Headless tree/native style evidence does not establish pixels, frame time or platform screen-reader behavior. |
-| Platform rendering | Local native interaction, cold-start and selected language/theme/window captures | Optional visual evidence for the matching desktop; no screenshot baseline/comparison gate. |
+| Binary corruption | Checksums, malformed inputs, splice/read-back and opaque-byte preservation | Fixtures cover supported encodings, not every real save. |
+| Wrong or stale edit | Bound-command rejection, batch atomicity, no-op revisions and record identity | Codec success does not establish edit admission; public-boundary checks include compile-fail examples. |
+| Lost work | Scoped discard, retained drafts, file switching and stale confirmations | Observe application revisions and UI drafts; wait for restored state before asserting. |
+| Disk inconsistency | Capture bytes/lengths/hashes, external changes, save/restore and history recovery | Assert disk outcomes; isolate app paths and retain storage through worker teardown. |
+| Incorrect catalog | Bounded table/MSBT decoding, control preservation, identities, reports and deterministic pack/install | Synthetic layouts and fingerprints do not establish a production RomFS profile or complete identity set. |
+| Broken interaction or layout | Production mounting, focus, dialogs, geometry and mounted-node budgets | Headless evidence does not establish pixels, frame time or platform accessibility. |
+| Platform rendering | Optional native interaction, cold-start and language/theme/window captures | Evidence applies to the inspected desktop; no screenshot comparison gate. |
 
-## Save and workspace coverage
+Real-resource validation needs original inputs, measured regions and independent identity/reference
+comparison. Keep full game resources, complete game text and user saves out of committed fixtures.
 
-Domain regressions exercise supported field writes and structural edits, including preservation
-of neighboring records and opaque data. Application regressions exercise bound commands, collection
-roles, expected values, batch failure and no-op publication. Scoped discard verifies reconstructed
-candidates rather than command replay.
+## Optional real-save inspection
 
-Storage tests exercise capture and re-verification over chunk boundaries, including zero configured
-chunk size, and compare bytes, lengths and SHA-256. History/save/restore regressions observe disk
-outcomes and version state. Isolated app-directory tests retain native paths and host resources
-through worker teardown; injected path resolution avoids mutating process environment.
-
-Headless workflows observe slot switching, departing-file drafts, read-only inspection, directory
-change cancellation/failure, save/discard scope and version actions. Assertions wait for restored
-inputs, pane content, table order and layout before assessing the result. Context-lifetime checks
-observe disposal of replaced workspaces and retained controls during ordinary reactive updates.
-
-## Catalog and extraction coverage
-
-Bounded synthetic table/MSBT fixtures exercise profile validation, malformed regions, pointers,
-widths, Unicode, duplicate identities and resource limits. Message regressions check supported
-encodings, section/message bounds, shared offsets and lossless control/token re-encoding.
-
-Catalog tests observe compatibility acceptance/rejection, failed-load state preservation, native
-entity choices, classifications, text states and provenance. CLI extraction/pack/install regressions
-compare persisted reports, actual compressed input fingerprints and cross-language definitions.
-Repeated inputs and generator metadata produce deterministic archives/reports. Local validation
-does not publish release assets or change CI pins.
-
-Real-resource evidence requires the original table/message inputs, measured disk regions and
-fingerprints. Native identity sets, known name/help references and category mappings need independent
-resource comparison. Existing save holdings show observed identities, not a complete catalog. Keep
-full game resources, complete game text and user saves out of committed fixtures.
-
-## Local native and real-save inspection
-
-The [native visual tool](../../tools/ui-visual/README.md) mounts production Rust UI with disposable
-storage. Synthetic catalog fixtures isolate picker behavior from production catalog availability;
-other fixtures use their configured external data. Native scripts inspect actual window interaction
-and pixels, while platform accessibility behavior requires platform-specific evidence.
-
-An optional real-save smoke test opens an explicitly disposable copy and stays outside CI:
+Use an explicitly disposable save copy; this smoke test stays outside CI:
 
 ```bash
 FEFW_REAL_SAVE_DIR=/path/to/disposable-save-copy cargo test -p fefw-ui --test headless_editor_workflows real_save_roster_flow_smoke -- --ignored --nocapture
 ```
 
-Tool setup, focused commands and screenshot parameters are maintained in Tools and the visual
-tool README. Keep runnable test entry points current when suites are renamed or split; do not
-maintain a second exhaustive test-file inventory.
+Tests live in crate-local modules and `tests/`; shared headless helpers live in
+`crates/fefw-ui/tests/support/`. Keep entry points current without duplicating test inventories.
 
-## Implementation and CI navigation
+## CI and release
 
-Tests live under the owning crate's `tests/` directory and source-local test modules; headless UI
-fixtures/helpers live in `crates/fefw-ui/tests/support/`. Update these entry points and described
-coverage as implementation or test organization changes.
+[GitHub CI](../../.github/workflows/ci.yml) checks workflows, configuration and formatting, then
+runs Clippy and all-targets tests on Linux, macOS and Windows. It skips doctests and packaging.
+Shared preparation and workflow validation commands are documented in [Tools](../../tools/README.md).
 
-CI invokes shared recipes from `.github/ci/ci.sh` with catalog inputs in `.ci/config.json`.
-[Tools](../../tools/README.md) owns the host/job recipe description. CI results apply to their
-executed environments and fixtures; optional native and real-save inspection is separate evidence.
+[GitHub Release](../../.github/workflows/release.yml) requires a successful `main` push CI run for
+the tagged commit, then builds native UI packages for all three platforms. All six assets must pass
+the checksum gate before publication. Release does not repeat CI tests.
+
+CNB runs Linux gates and cross-compiles macOS/Windows on Linux using `.cnb/release.Dockerfile`.
+Manual/API builds do not publish. Readiness requires a successful image build and all three target
+builds; file review alone is insufficient.
+
+CI evidence covers executed environments and fixtures. Builds do not prove tests or native
+interaction ran; platform accessibility requires platform-specific inspection.

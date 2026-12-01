@@ -127,6 +127,7 @@ cargo run -p fefw-extractor -- data fetch --tag data-v1 --data /tmp/catalog
 cargo run -p fefw-extractor -- data pack --data /path/to/complete-data --out /path/to/bundles
 cargo run -p fefw-extractor -- data verify --data /path/to/complete-data
 cargo run -p fefw-extractor -- data verify --archive /path/to/bundles/fefw-assets-data.tar.zst
+cargo run -p fefw-extractor -- data install --archive /path/to/bundles/fefw-assets-data.tar.zst
 ```
 
 `data` defaults to `FEFW_DATA_DIR`, or `crates/fefw-assets/data` when unset. The archive contains
@@ -136,6 +137,11 @@ loading and require a report matching each current catalog's digest, language, p
 input provenance and coverage. Legacy archives need no report. Archive-only verification
 checks manifest declarations, required report presence, and archived file bytes; installation
 also validates report contents against the loaded catalogs.
+
+`data install --archive <PATH> [--data <DIR>]` verifies the archive, stages it beside the target,
+validates the staged catalogs, and only then replaces the installed directory. A failed install
+keeps the previous directory in place; it never publishes a half-written catalog. The optional
+`--data` overrides the same default described above.
 
 Fetch selects an explicit `--tag`, then `FEFW_DATA_RELEASE_TAG`, then the latest matching
 release. It verifies a detached checksum when present and warns when absent. It prepares

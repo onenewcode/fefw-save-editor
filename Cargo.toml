@@ -48,3 +48,11 @@ nsh-testing = { version = "0.7.0", default-features = false }
 nsh-platform-macos = { version = "0.7.0", default-features = false }
 nsh-platform-windows = { version = "0.7.0", default-features = false }
 nsh-platform-linux = { version = "0.7.0", default-features = false }
+
+[profile.release]
+# Favor executable size on every desktop release. Keep unwinding because worker failures are
+# reported after a panicking job ends.
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

@@ -40,9 +40,9 @@ FEFW Save Editor 用于读取、分析和编辑 Switch 平台及 Eden、Ryujinx�
 
 ## 运行
 
-生成的游戏目录数据（`crates/fefw-assets/data/`）不纳入 Git，作为 GitHub Release 资产
-`fefw-assets-data.tar.zst` 发布；缺少该目录时 `crates/fefw-assets/build.rs` 会让构建直接失败。
-每个检出先拉取一次：
+生成的游戏目录数据（`crates/fefw-assets/data/`）不纳入 Git，随 catalog 版本发布为
+`fefw-assets-data.tar.zst` 资产；应用版本 Release 只包含桌面安装包。缺少该目录时
+`crates/fefw-assets/build.rs` 会让构建直接失败，因此每个检出先拉取一次：
 
 ```bash
 tools/fetch_data.sh

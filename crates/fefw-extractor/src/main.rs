@@ -58,6 +58,12 @@ enum DataCommands {
         #[arg(long)]
         data: Option<PathBuf>,
     },
+    Install {
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
     Fetch {
         #[arg(long)]
         tag: Option<String>,
@@ -151,6 +157,18 @@ fn run_data(command: DataCommands) -> Result<()> {
                     ));
                 }
             }
+            Ok(())
+        }
+        DataCommands::Install { archive, data } => {
+            let data_dir = data.unwrap_or_else(data::default_data_dir);
+            let manifest = data::install_archive(&archive, &data_dir)?;
+            info!(
+                archive = %archive.display(),
+                path = %data_dir.display(),
+                languages = manifest.languages.len(),
+                files = manifest.files.len(),
+                "catalog data installed"
+            );
             Ok(())
         }
         DataCommands::Fetch { tag, data, repo } => {

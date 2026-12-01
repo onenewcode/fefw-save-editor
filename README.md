@@ -48,8 +48,9 @@ three adapters: a desktop app, a command-line tool, and a RomFS asset extractor.
 ## Run
 
 The generated game catalog (`crates/fefw-assets/data/`) is not tracked by Git. It ships as the
-`fefw-assets-data.tar.zst` GitHub Release asset and `crates/fefw-assets/build.rs` fails the
-build without it, so fetch it once per checkout:
+`fefw-assets-data.tar.zst` asset in catalog releases, while application releases contain only the
+desktop packages. `crates/fefw-assets/build.rs` fails the build without the catalog, so fetch it
+once per checkout:
 
 ```bash
 tools/fetch_data.sh

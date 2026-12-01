@@ -11,18 +11,107 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  CARGO_TERM_COLOR: always
+
 defaults:
   run:
     shell: bash
 
 jobs:
+  verification:
+    name: Require verified main commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require successful main CI for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          git fetch origin main --no-tags
+          git merge-base --is-ancestor "$RELEASE_SHA" origin/main
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+            --branch main --event push --commit "$RELEASE_SHA" --limit 1 \
+            --json status,conclusion,url)
+          status=$(jq -r '.[0].status // "missing"' <<< "$runs")
+          conclusion=$(jq -r '.[0].conclusion // ""' <<< "$runs")
+          url=$(jq -r '.[0].url // ""' <<< "$runs")
+          printf 'CI run: %s\nStatus: %s\nConclusion: %s\n' "$url" "$status" "$conclusion"
+          if [[ "$status" != completed || "$conclusion" != success ]]; then
+            printf 'The tagged commit needs a successful main CI run before release.\n' >&2
+            exit 1
+          fi
+
   build:
-    uses: ./.github/workflows/ci.yml
-    with:
-      release: true
+    name: Release ${{ matrix.platform }}
+    needs: verification
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            host: x86_64-unknown-linux-gnu
+          - platform: macos-arm64
+            runner: macos-15
+            host: aarch64-apple-darwin
+          - platform: windows-x64
+            runner: windows-2025
+            host: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare-rust
+        with:
+          expected-host: ${{ matrix.host }}
+      - name: Build release UI
+        run: cargo build --locked --release --bin fefw-ui
+      - name: Package UI release
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          COPYFILE_DISABLE: '1'
+        run: |
+          mkdir -p dist/package
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp target/release/fefw-ui.exe dist/package/
+          else
+            cp target/release/fefw-ui dist/package/
+          fi
+          cp -RL crates/fefw-assets/data crates/fefw-ui/locales dist/package/
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            archive="fefw-editor-$PLATFORM.zip"
+            (cd dist/package && 7z a -tzip "../$archive" ./*)
+          else
+            archive="fefw-editor-$PLATFORM.tar.gz"
+            tar -czf "dist/$archive" -C dist/package .
+          fi
+          cd dist
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            shasum -a 256 "$archive" > "$archive.sha256"
+          else
+            sha256sum "$archive" > "$archive.sha256"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: |
+            dist/fefw-editor-*.tar.gz
+            dist/fefw-editor-*.zip
+            dist/fefw-editor-*.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   publish:
-    needs: build
+    needs: [verification, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -33,24 +122,14 @@ jobs:
           pattern: release-*
           merge-multiple: true
           path: dist
-      - name: Verify complete release
+      - name: Verify checksums
         working-directory: dist
         run: |
-          expected=(
-            fefw-editor-windows-x64.zip
-            fefw-editor-macos-arm64.tar.gz
-            fefw-editor-linux-x86_64.tar.gz
-            fefw-assets-data.tar.zst
-          )
-          for archive in "${expected[@]}"; do
-            test -s "$archive"
-            test -s "$archive.sha256"
-          done
-          shopt -s nullglob dotglob
-          files=(*)
-          test "${#files[@]}" -eq 8
-          sha256sum --check --strict ./*.sha256
-      - name: Publish all assets together
+          sha256sum --check --strict \
+            fefw-editor-linux-x86_64.tar.gz.sha256 \
+            fefw-editor-macos-arm64.tar.gz.sha256 \
+            fefw-editor-windows-x64.zip.sha256
+      - name: Publish UI assets together
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -61,7 +140,12 @@ jobs:
           else
             gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes
           fi
-          assets=(dist/*)
-          gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
-          test "$(gh release view "$RELEASE_TAG" --json assets --jq '.assets | length')" -eq 8
+          gh release upload "$RELEASE_TAG" --clobber \
+            dist/fefw-editor-linux-x86_64.tar.gz \
+            dist/fefw-editor-linux-x86_64.tar.gz.sha256 \
+            dist/fefw-editor-macos-arm64.tar.gz \
+            dist/fefw-editor-macos-arm64.tar.gz.sha256 \
+            dist/fefw-editor-windows-x64.zip \
+            dist/fefw-editor-windows-x64.zip.sha256
+          test "$(gh release view "$RELEASE_TAG" --json assets --jq '.assets | length')" -eq 6
           gh release edit "$RELEASE_TAG" --draft=false

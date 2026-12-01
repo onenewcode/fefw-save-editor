@@ -1,0 +1,79 @@
+name: Prepare Rust environment
+description: Install platform dependencies, restore Rust caches and verify the pinned catalog.
+
+inputs:
+  components:
+    description: Additional Rust components required by the caller.
+    required: false
+    default: ''
+  expected-host:
+    description: Native Rust host triple required by the caller.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install Linux dependencies
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+    - name: Read build inputs
+      id: config
+      shell: bash
+      run: |
+        echo "toolchain=$(jq -er '.toolchain' .ci/config.json)" >> "$GITHUB_OUTPUT"
+        jq -r '
+          "CATALOG_REPOSITORY=\(.catalog.repository)",
+          "CATALOG_TAG=\(.catalog.tag)",
+          "CATALOG_SHA256=\(.catalog.sha256)"
+        ' .ci/config.json >> "$GITHUB_ENV"
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        toolchain: ${{ steps.config.outputs.toolchain }}
+        components: ${{ inputs.components }}
+    - name: Verify native Rust host
+      shell: bash
+      env:
+        EXPECTED_HOST: ${{ inputs.expected-host }}
+      run: |
+        version=$(rustc -vV)
+        printf '%s\n' "$version"
+        host=$(printf '%s\n' "$version" | sed -n 's/^host: //p')
+        if [[ "$host" != "$EXPECTED_HOST" ]]; then
+          printf 'Expected Rust host %s, got %s\n' "$EXPECTED_HOST" "$host" >&2
+          exit 1
+        fi
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ${{ runner.os }}-${{ runner.arch }}-test
+        save-if: ${{ github.event_name != 'pull_request' }}
+        cache-on-failure: true
+    - name: Cache catalog archive
+      id: catalog
+      uses: actions/cache@v4
+      with:
+        path: .cache/fefw-assets-data.tar.zst
+        key: catalog-archive-${{ env.CATALOG_SHA256 }}
+        enableCrossOsArchive: true
+    - name: Download pinned catalog
+      if: steps.catalog.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        mkdir -p .cache
+        gh release download --repo "$CATALOG_REPOSITORY" \
+          --pattern fefw-assets-data.tar.zst --dir .cache -- "$CATALOG_TAG"
+    - name: Verify and install catalog
+      shell: bash
+      run: |
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          printf '%s  %s\n' "$CATALOG_SHA256" .cache/fefw-assets-data.tar.zst | shasum -a 256 --check
+        else
+          printf '%s  %s\n' "$CATALOG_SHA256" .cache/fefw-assets-data.tar.zst | sha256sum --check --strict
+        fi
+        FEFW_DATA_BOOTSTRAP=1 cargo run --locked -p fefw-extractor -- \
+          data install --archive .cache/fefw-assets-data.tar.zst --data crates/fefw-assets/data

@@ -1,46 +1,137 @@
 main:
-  push: &validation
-    - name: Linux CI
+  push:
+    - &validation
+      name: Linux CI
       runner:
         cpus: 8
         tags: cnb:arch:amd64
       docker:
-        build: .cnb/Dockerfile
+        build:
+          dockerfile: .cnb/Dockerfile
+          by: .ci/config.json
       env:
-        FEFW_CATALOG_SOURCE: cnb
+        CARGO_TERM_COLOR: always
       stages:
-        - name: Fast checks, Linux tests, build, and MSRV
-          script: bash .github/ci/ci.sh linux --skip-actionlint
-  pull_request: *validation
-  web_trigger: *validation
+        - &format
+          name: Format
+          script: cargo fmt --check
+        - &catalog
+          name: Prepare catalog
+          script: |
+            set -eu
+            repository=$(jq -er '.catalog.repository' .ci/config.json)
+            commit=$(jq -er '.cnb_catalog.commit' .ci/config.json)
+            sha256=$(jq -er '.cnb_catalog.sha256' .ci/config.json)
+            mkdir -p .cache
+            curl --fail --silent --show-error --location --retry 3 --max-time 600 \
+              --header "Authorization: Bearer $CNB_TOKEN" \
+              --output .cache/fefw-assets-data.tar.zst \
+              "https://api.cnb.cool/$repository/-/commit-assets/download/$commit/fefw-assets-data.tar.zst"
+            printf '%s  %s\n' "$sha256" .cache/fefw-assets-data.tar.zst | sha256sum --check --strict -
+            FEFW_DATA_BOOTSTRAP=1 cargo run --locked -p fefw-extractor -- \
+              data install --archive .cache/fefw-assets-data.tar.zst --data crates/fefw-assets/data
+        - &clippy
+          name: Clippy
+          script: cargo clippy --locked --all-targets -- -D warnings
+        - &tests
+          name: Tests
+          script: cargo test --locked --workspace --all-targets
+  pull_request:
+    - *validation
+  web_trigger:
+    - &cross_build
+      <<: *validation
+      name: Cross-platform UI Build
+      timeout: 60m
+      docker:
+        build:
+          dockerfile: .cnb/release.Dockerfile
+          by: .ci/config.json
+      stages:
+        - *format
+        - *catalog
+        - *clippy
+        - *tests
+        - &linux_ui
+          name: Build Linux UI
+          script: cargo build --locked --release --bin fefw-ui
+        - &macos_ui
+          name: Build macOS UI
+          script: |
+            set -eu
+            target=$(/opt/osxcross/bin/osxcross-conf | sed -n 's/^export OSXCROSS_TARGET="\([^"]*\)"$/\1/p')
+            prefix="/opt/osxcross/bin/arm64-apple-$target"
+            export CC_aarch64_apple_darwin="$prefix-clang"
+            export CXX_aarch64_apple_darwin="$prefix-clang++"
+            export AR_aarch64_apple_darwin="$prefix-ar"
+            export RANLIB_aarch64_apple_darwin="$prefix-ranlib"
+            export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$prefix-clang"
+            export SDKROOT=/opt/osxcross/SDK/MacOSX.sdk
+            MACOSX_DEPLOYMENT_TARGET=$(jq -er '.cnb_release.macos_deployment_target' .ci/config.json)
+            export MACOSX_DEPLOYMENT_TARGET
+            cargo build --locked --release --target aarch64-apple-darwin --bin fefw-ui
+        - &windows_ui
+          name: Build Windows UI
+          script: cargo xwin build --locked --release --target x86_64-pc-windows-msvc --bin fefw-ui
+        - &package_ui
+          name: Package UI releases
+          script: |
+            set -eu
+            rm -rf dist
+            mkdir -p dist
+            package() {
+              platform=$1
+              binary=$2
+              directory="dist/package-$platform"
+              mkdir -p "$directory"
+              cp "$binary" "$directory/"
+              cp -RL crates/fefw-assets/data crates/fefw-ui/locales "$directory/"
+              case "$platform" in
+                windows-*)
+                  archive="fefw-editor-$platform.zip"
+                  (cd "$directory" && zip -qr "../$archive" .)
+                  ;;
+                *)
+                  archive="fefw-editor-$platform.tar.gz"
+                  tar -czf "dist/$archive" -C "$directory" .
+                  ;;
+              esac
+              (cd dist && sha256sum "$archive" > "$archive.sha256")
+            }
+            package linux-x86_64 target/release/fefw-ui
+            package macos-arm64 target/aarch64-apple-darwin/release/fefw-ui
+            package windows-x64 target/x86_64-pc-windows-msvc/release/fefw-ui.exe
 
 $:
-  api_trigger: *validation
+  api_trigger:
+    - *cross_build
 
 "v*.*.*":
   tag_push:
-    - name: Linux Release
-      runner:
-        cpus: 8
-        tags: cnb:arch:amd64
-      docker:
-        build: .cnb/Dockerfile
-      env:
-        FEFW_CATALOG_SOURCE: cnb
+    - <<: *cross_build
+      name: Cross-platform UI Release
       stages:
-        - name: Verify and package Linux release
-          script: bash .github/ci/ci.sh release --tag "$CNB_BRANCH"
+        - *format
+        - *catalog
+        - *clippy
+        - *tests
+        - *linux_ui
+        - *macos_ui
+        - *windows_ui
+        - *package_ui
         - name: Create release
           type: git:release
           options:
             overlying: true
             title: "$CNB_BRANCH"
-            descriptionFromFile: crates/fefw-extractor/README.md
-        - name: Upload release assets
+            descriptionFromFile: README.md
+        - name: Upload UI release assets
           image: cnbcool/attachments:latest
           settings:
             attachments:
               - "./dist/fefw-editor-linux-x86_64.tar.gz"
               - "./dist/fefw-editor-linux-x86_64.tar.gz.sha256"
-              - "./dist/fefw-assets-data.tar.zst"
-              - "./dist/fefw-assets-data.tar.zst.sha256"
+              - "./dist/fefw-editor-macos-arm64.tar.gz"
+              - "./dist/fefw-editor-macos-arm64.tar.gz.sha256"
+              - "./dist/fefw-editor-windows-x64.zip"
+              - "./dist/fefw-editor-windows-x64.zip.sha256"

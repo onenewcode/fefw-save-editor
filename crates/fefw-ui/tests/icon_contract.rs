@@ -103,7 +103,7 @@ fn presentation_scan_includes_nested_examples_and_preserves_locale_text() {
         fs::create_dir_all(root.path().join(directory))
             .expect("icon policy fixture directory must be created");
     }
-    let example = root.path().join("examples/nested/icon.rs");
+    let example = root.path().join("examples").join("nested").join("icon.rs");
     let placeholder = char::from_u32(0x2139).expect("information symbol must be valid Unicode");
     fs::write(&example, format!("text(\"{placeholder}\")"))
         .expect("icon policy example fixture must be written");
