@@ -235,6 +235,45 @@ fn assert_sidebar_layout(app: &Headless, width: f32, height: f32) -> Result<(), 
     Ok(())
 }
 
+fn assert_visible_panel_text_is_disjoint(
+    nodes: &[LayoutNode],
+    panel: &LayoutNode,
+    inside: &[NodeId],
+    context: &str,
+) {
+    let right = panel.bounds.right().0;
+    let bottom = panel.bounds.bottom().0;
+    let mut visible_text = Vec::new();
+    for node in nodes {
+        if !inside.contains(&node.id) || node.hidden {
+            continue;
+        }
+        let Some(layout_text) = node.text.as_ref() else {
+            continue;
+        };
+        let text = layout_text.text.visible_text().trim().to_owned();
+        if text.is_empty() {
+            continue;
+        }
+        let bounds = layout_text.content;
+        let text_right = bounds.right().0;
+        assert!(
+            bounds.origin.x.0 >= panel.bounds.origin.x.0 - 0.5 && text_right <= right + 0.5,
+            "{context}: {text:?} stays inside the scroll panel horizontally: {bounds:?} vs {:?}",
+            panel.bounds,
+        );
+        if bounds.origin.y.0 < panel.bounds.origin.y.0 - 0.5 || bounds.bottom().0 > bottom + 0.5 {
+            continue;
+        }
+        visible_text.push((text, bounds));
+    }
+    for (index, (first_label, first)) in visible_text.iter().enumerate() {
+        for (second_label, second) in &visible_text[index + 1..] {
+            assert_disjoint(first_label, first, second_label, second, context);
+        }
+    }
+}
+
 fn no_raw_locale_keys(app: &Headless, context: &str) {
     for value in app.screen().texts() {
         let value = value.trim();
@@ -560,12 +599,7 @@ fn preferences_reflow_at_larger_text_sizes_in_all_locales() -> Result<(), String
                     .iter()
                     .map(|node| node.id)
                     .collect();
-                support::assert_panel_text_is_contained_and_disjoint(
-                    &nodes,
-                    &panel,
-                    &inside,
-                    locale.locale,
-                );
+                assert_visible_panel_text_is_disjoint(&nodes, &panel, &inside, locale.locale);
                 assert_contained(
                     "preferences",
                     &panel.bounds,
@@ -607,6 +641,35 @@ fn preferences_reflow_at_larger_text_sizes_in_all_locales() -> Result<(), String
                     "{} {appearance}: preference Selects share a leading edge",
                     locale.locale,
                 );
+                if scale >= 2.0 {
+                    app.scroll("id:settings-panel", px(10_000.0))?;
+                    let panel = node(&app, "settings-panel");
+                    let footer = node(&app, "settings-footer");
+                    assert_contained(
+                        "settings footer",
+                        &footer.bounds,
+                        "scroll panel",
+                        &panel.bounds,
+                        locale.locale,
+                    );
+                    assert_visible_panel_text_is_disjoint(
+                        &app.screen().layout_nodes(),
+                        &panel,
+                        &row_descendants(&app.screen().layout_nodes(), panel.id)
+                            .iter()
+                            .map(|node| node.id)
+                            .collect::<Vec<_>>(),
+                        locale.locale,
+                    );
+                    app.scroll("id:settings-panel", px(-10_000.0))?;
+                    assert_contained(
+                        "appearance row",
+                        &node(&app, "settings-appearance").bounds,
+                        "scroll panel",
+                        &node(&app, "settings-panel").bounds,
+                        locale.locale,
+                    );
+                }
             }
         }
     }
@@ -839,7 +902,7 @@ fn roster_batch_sheet_keeps_its_preview_and_actions_inside_the_window() -> Resul
         app.press("role:button[Select]")?;
         app.press("id:roster-row-0 >> role:button")?;
         app.wait_for("text:1 selected")?;
-        app.press("role:button[Batch Edit…]")?;
+        app.press("role:button[Batch Edit]")?;
         app.wait_for("role:dialog[Batch Edit Levels]")?;
         let sheet = node(&app, "inspector-sheet");
         assert_contained(
@@ -890,7 +953,7 @@ fn roster_batch_sheet_keeps_its_preview_and_actions_inside_the_window() -> Resul
         app.press("id:inspector-sheet >> role:button[Cancel]")?;
         app.wait_for_gone("id:inspector-sheet", Duration::from_secs(2))?;
         app.wait_for("text:1 selected")?;
-        assert!(app.screen().enabled("role:button[Batch Edit…]")?);
+        assert!(app.screen().enabled("role:button[Batch Edit]")?);
     }
     Ok(())
 }

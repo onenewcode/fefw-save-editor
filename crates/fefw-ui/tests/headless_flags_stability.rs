@@ -24,7 +24,7 @@ fn flag_direction_changes_keep_the_focused_native_action() -> Result<(), String>
     let mut app = start_headless_desktop();
     app.wait_for("role:button[Flags]")?;
     app.press("role:button[Flags]")?;
-    app.type_text("Search flag name…", "0x00000010")?;
+    app.type_text("Search flag name", "0x00000010")?;
     app.wait_for("role:button[Set off]")?;
     let action = app
         .screen()
@@ -55,7 +55,7 @@ fn translating_flags_keeps_actions_and_metadata_triggers_mounted() -> Result<(),
     let mut app = start_headless_desktop();
     app.wait_for("role:button[Flags]")?;
     app.press("role:button[Flags]")?;
-    app.type_text("Search flag name…", "0x00000010")?;
+    app.type_text("Search flag name", "0x00000010")?;
     app.wait_for("role:button[Set off]")?;
     let action = app.screen().press_target("role:button[Set off]")?;
     let details = app.screen().press_target("role:button[Details]")?;

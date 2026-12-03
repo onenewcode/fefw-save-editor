@@ -179,7 +179,7 @@ fn welcome_five_long_recent_folders_remain_reachable_at_minimum_width() -> Resul
     .map_err(|error| error.to_string())?;
     let mut app = start_headless_desktop();
     app.set_viewport(Size::new(px(800.0), px(600.0)))?;
-    app.wait_for("role:button[Open Game Folder…]")?;
+    app.wait_for("role:button[Open Game Folder]")?;
     app.wait_for("text:/Review changes before saving/")?;
     app.wait_until(
         "all recent summaries are available",

@@ -235,11 +235,12 @@ fn scenario_catalog_picker_search_and_dismiss() -> Result<(), String> {
     let mut headless = start_headless();
 
     headless.wait_for("Character Roster")?;
+    headless.wait_for("id:workspace-canvas")?;
 
     // Open Combat Arts and open skill picker
     headless.press("role:tab[Skills]")?;
     headless.wait_for("Combat arts & skills")?;
-    headless.press("role:button[Add…] >> nth=0")?;
+    headless.press("id:unit-skills-arts >> role:button[Add]")?;
     support::open_skill_picker(&mut headless)?;
 
     // Filter skills using catalog search input

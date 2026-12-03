@@ -83,11 +83,15 @@ native Select owns keyboard navigation, selection, dismissal and focus return.
 
 ## Native preferences
 
-The labelled Settings dialog contains native appearance and language Selects, and secondary
-version/platform metadata with an external repository Link. Appearance offers System,
-Light and Dark. Each Select is one Tab stop; Enter opens its popup, arrows navigate and Enter
-confirms the choice. Both triggers use the shared 32pt desktop minimum and equal-width lanes.
-Increasing text scale reflows both label/control rows.
+Settings aligns Appearance, Language and Application log rows above version/platform metadata and
+the repository link. Appearance is a one-Tab-stop segmented radio group navigated with arrow keys;
+Language is a native Select opened and confirmed with Enter, with arrows to navigate. The rows
+share a control lane and stack labels above controls at larger text scales.
+
+"Open log" uses the system text handler; "Show log folder" uses the file manager. Both actions
+are named and keyboard accessible. A missing log disables only "Open log"; startup and launch
+errors appear inline, and the folder action remains available after a logging startup failure. The
+dialog does not expose the log path.
 Native dialog and Select boundaries own containment, topmost Escape dismissal and focus return.
 
 Both preferences apply immediately through the existing preference state owner. Language changes
@@ -95,11 +99,10 @@ validate the interface/catalog pair before publication; rejection keeps the prev
 shows an adjacent error. A configuration write failure retains the applied session value, replaces
 the header's automatic-save explanation and exposes inline retry. Successful retry clears the
 error. Ordinary successful preference changes emit no success toast, since selection and translated
-content already show the result. These transitions retain both Select and editor-input identities.
+content already show the result. These transitions retain the language Select and editor inputs.
 
-Settings composes the existing editor dialog, workspace Select and shared buttons. It uses the
-same card, text, border, selection, focus and overlay-radius tokens as the rest of the workbench;
-there is no separate settings palette or public control family.
+Settings composes the editor dialog, shared radio group, workspace Select and buttons, using the
+workbench's theme tokens rather than a separate palette.
 
 ## Theme and icon contract
 

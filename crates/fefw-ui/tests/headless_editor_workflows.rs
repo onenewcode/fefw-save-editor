@@ -92,9 +92,12 @@ fn unit_lifecycle_numeric_stats_and_mastery_actions_publish() -> Result<(), Stri
     // narrow the playable cast, pick a real character and a real class, then confirm.
     headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
-    headless.type_text("Search character name…", "Leda")?;
+    headless.type_text(
+        "role:dialog[Add Character] >> Search character name",
+        "Leda",
+    )?;
     headless.press("role:option[/^Leda /]")?;
-    headless.type_text("Search class name…", "Hunter")?;
+    headless.type_text("Search class name", "Hunter")?;
     headless.press("role:option[/^Hunter /]")?;
     headless.press("role:dialog[Add Character] >> role:button[Add Character]")?;
     headless.wait_for("text:/Added Leda to the roster/")?;
@@ -111,7 +114,10 @@ fn unit_lifecycle_numeric_stats_and_mastery_actions_publish() -> Result<(), Stri
     // A character identity is unique: once Leda exists, the picker no longer offers her.
     headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
-    headless.type_text("Search character name…", "Leda")?;
+    headless.type_text(
+        "role:dialog[Add Character] >> Search character name",
+        "Leda",
+    )?;
     assert!(
         !headless.screen().matches("role:option[/^Leda /]")?,
         "an identity already present in the file must not be offered again"
@@ -193,7 +199,7 @@ fn convoy_partitions_held_rows_search_and_read_only_plan_are_operational() -> Re
     headless.press("role:radio[Equipment & Items]")?;
     headless.wait_for("Page 1 of 2")?;
 
-    headless.type_text("Search item name, category or slot…", "#1")?;
+    headless.type_text("Search item name, category or slot", "#1")?;
     headless.wait_for("Page 1 of 1")?;
     headless.wait_for("text:/Showing 1-1 of 1 entries/")?;
     headless.press("role:radio[Swords]")?;
@@ -324,7 +330,7 @@ fn convoy_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), S
     headless.wait_for("Page 1 of 2")?;
 
     // Search and category survive the same round trip.
-    headless.type_text("Search item name, category or slot…", "#1")?;
+    headless.type_text("Search item name, category or slot", "#1")?;
     headless.wait_for("text:/Page 1 of/")?;
     headless.wait_for("text:/Showing/")?;
     headless.press("role:radio[Swords]")?;
@@ -339,7 +345,7 @@ fn convoy_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), S
     assert_eq!(
         headless
             .screen()
-            .input_text("Search item name, category or slot…")?,
+            .input_text("Search item name, category or slot")?,
         Some("#1"),
         "the convoy query must survive tab switches"
     );
@@ -356,7 +362,7 @@ fn convoy_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), S
     assert_eq!(
         headless
             .screen()
-            .input_text("Search item name, category or slot…")?,
+            .input_text("Search item name, category or slot")?,
         Some(""),
         "a file switch must start the convoy table with an empty query"
     );
@@ -372,7 +378,7 @@ fn convoy_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), S
     assert_eq!(
         headless
             .screen()
-            .input_text("Search item name, category or slot…")?,
+            .input_text("Search item name, category or slot")?,
         Some("#1"),
         "returning to a file must restore its convoy query"
     );
@@ -419,7 +425,7 @@ fn convoy_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), S
     // The selected physical slot is in the root per-file state as well. The detail panel is the
     // observable proof: it disappears on a different file and returns on this one without a click.
     headless.press("role:radio[All] >> nth=0")?;
-    headless.clear("Search item name, category or slot…")?;
+    headless.clear("Search item name, category or slot")?;
     headless.wait_for("Page 1 of 2")?;
     headless.press("role:button[/^#1 /]")?;
     headless.wait_for("Slot details")?;
@@ -720,13 +726,13 @@ fn supports_and_flags_expose_working_search_filters_and_actions() -> Result<(), 
     headless.wait_for("Character Roster")?;
     headless.press("role:button[Supports]")?;
     headless.wait_for("Relationship Matrix Operations")?;
-    headless.type_text("Search character names…", "Leda")?;
+    headless.type_text("Search character names", "Leda")?;
     headless.press("role:combobox[Rank]")?;
     headless.press("role:option[S Rank]")?;
     headless.wait_for("role:combobox[Rank] >> text:Rank: S Rank")?;
     headless.wait_for("text:/No support pairs match the current filter or search./")?;
     assert_eq!(
-        headless.screen().input_text("Search character names…")?,
+        headless.screen().input_text("Search character names")?,
         Some("Leda"),
         "the S filter must keep the query and return no achieved conversations"
     );
@@ -743,7 +749,7 @@ fn supports_and_flags_expose_working_search_filters_and_actions() -> Result<(), 
 
     headless.press("role:button[Flags]")?;
     headless.wait_for("Flag Registry Explorer")?;
-    headless.type_text("Search flag name…", "ABCD")?;
+    headless.type_text("Search flag name", "ABCD")?;
     headless.press("role:radio[Met] >> nth=0")?;
     support::wait_selected(
         &mut headless,
@@ -778,7 +784,7 @@ fn numeric_flags_stay_read_only_while_narrow_booleans_toggle() -> Result<(), Str
     headless.wait_for("text:Read-only")?;
     // The fixture also carries the narrow 0x00000010 flag, so the numeric check is scoped to
     // that flag's own row instead of the whole screen.
-    headless.type_text("Search flag name…", "ABCD")?;
+    headless.type_text("Search flag name", "ABCD")?;
     headless.wait_for("text:Unknown flag")?;
     assert!(
         !headless.screen().texts().contains(&"Set on")
@@ -786,8 +792,8 @@ fn numeric_flags_stay_read_only_while_narrow_booleans_toggle() -> Result<(), Str
         "a numeric flag must not expose a directional boolean writer"
     );
 
-    headless.clear("Search flag name…")?;
-    headless.type_text("Search flag name…", "0x00000010")?;
+    headless.clear("Search flag name")?;
+    headless.type_text("Search flag name", "0x00000010")?;
     headless.wait_for("text:Unknown flag")?;
     headless.wait_for("role:button[Set off]")?;
     assert!(
@@ -811,7 +817,7 @@ fn flag_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), Str
     headless.wait_for("Flag Registry Explorer")?;
     // The synthetic save has a single flag entry, so this fixture can prove query/category
     // retention but not page retention (there is no second page).
-    headless.type_text("Search flag name…", "ABCD")?;
+    headless.type_text("Search flag name", "ABCD")?;
     headless.wait_for("text:/Showing 1-1 of 1/")?;
     headless.press("role:radio[Met] >> nth=0")?;
     support::wait_selected(
@@ -824,7 +830,7 @@ fn flag_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), Str
     headless.wait_for("Character Roster")?;
     headless.press("role:button[Flags]")?;
     assert_eq!(
-        headless.screen().input_text("Search flag name…")?,
+        headless.screen().input_text("Search flag name")?,
         Some("ABCD"),
         "the flag query must survive tab switches"
     );
@@ -838,7 +844,7 @@ fn flag_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), Str
     headless.wait_for("text:/Chapter_One/")?;
     headless.press("role:button[Flags]")?;
     assert_eq!(
-        headless.screen().input_text("Search flag name…")?,
+        headless.screen().input_text("Search flag name")?,
         Some(""),
         "a file switch must start the flag table with an empty query"
     );
@@ -851,7 +857,7 @@ fn flag_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), Str
     support::select_auto_file(&mut headless)?;
     headless.wait_for("text:/Auto/")?;
     assert_eq!(
-        headless.screen().input_text("Search flag name…")?,
+        headless.screen().input_text("Search flag name")?,
         Some("ABCD"),
         "returning to a file must restore its flag query"
     );
@@ -957,7 +963,7 @@ fn support_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), 
 
     // The synthetic save has fewer than 50 support pairs, so this fixture proves query/rank
     // retention but cannot exercise a second page.
-    headless.type_text("Search character names…", "Leda")?;
+    headless.type_text("Search character names", "Leda")?;
     headless.press("role:combobox[Rank]")?;
     headless.press("role:option[S Rank]")?;
     headless.wait_for("role:combobox[Rank] >> text:Rank: S Rank")?;
@@ -966,7 +972,7 @@ fn support_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), 
     headless.wait_for("Character Roster")?;
     headless.press("role:button[Supports]")?;
     assert_eq!(
-        headless.screen().input_text("Search character names…")?,
+        headless.screen().input_text("Search character names")?,
         Some("Leda"),
         "the support query must survive tab switches"
     );
@@ -976,7 +982,7 @@ fn support_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), 
     headless.wait_for("text:/Chapter_One/")?;
     headless.press("role:button[Supports]")?;
     assert_eq!(
-        headless.screen().input_text("Search character names…")?,
+        headless.screen().input_text("Search character names")?,
         Some(""),
         "a file switch must start the support matrix with an empty query"
     );
@@ -985,7 +991,7 @@ fn support_table_state_survives_tab_switch_and_is_kept_per_file() -> Result<(), 
     support::select_auto_file(&mut headless)?;
     headless.wait_for("text:/Auto/")?;
     assert_eq!(
-        headless.screen().input_text("Search character names…")?,
+        headless.screen().input_text("Search character names")?,
         Some("Leda"),
         "returning to a file must restore its support query"
     );
@@ -1205,8 +1211,8 @@ fn support_bond_titles_use_the_active_interface_language() -> Result<(), String>
     // Support ids are language-free canonical English identifiers; the character list and the
     // partner rows must use the active language's character names.
     for expected in ["嘉丝敏", "茱拉"] {
-        headless.clear("按角色名检索…")?;
-        headless.type_text("按角色名检索…", expected)?;
+        headless.clear("按角色名检索")?;
+        headless.type_text("按角色名检索", expected)?;
         let character = format!("role:button[{expected}]");
         headless.wait_for(&character)?;
         headless.press(&character)?;
@@ -1290,7 +1296,7 @@ fn learned_skill_add_is_preview_only_and_unknown_categories_cannot_confirm() -> 
     headless.press("role:tab[Skills]")?;
     headless.wait_for("Combat arts & skills")?;
     headless.wait_for("Equipped arts")?;
-    headless.press("role:button[Add…] >> nth=0")?;
+    headless.press("id:unit-skills-arts >> role:button[Add]")?;
     support::open_skill_picker(&mut headless)?;
 
     headless.type_text("label:Search skill name", "Battle Blow")?;
@@ -1369,7 +1375,7 @@ fn skill_entry_edit_previews_without_persisting() -> Result<(), String> {
     headless.press("role:button[Edit] >> nth=0")?;
     support::open_skill_picker(&mut headless)?;
 
-    // A blank picker lists named skills only; raw "Skill 0x…" placeholder rows are hidden.
+    // A blank picker lists named skills only; raw "Skill 0x" placeholder rows are hidden.
     assert!(
         !headless
             .screen()
@@ -1513,7 +1519,7 @@ fn skill_picker_result_rows_are_not_tab_stops() -> Result<(), String> {
     headless.press("role:tab[Skills]")?;
     headless.wait_for("Combat arts & skills")?;
 
-    headless.press("role:button[Add…] >> nth=0")?;
+    headless.press("id:unit-skills-arts >> role:button[Add]")?;
     support::open_skill_picker(&mut headless)?;
     headless.type_text("label:Search skill name", "0xCD7E6704")?;
     headless.wait_for("id:skill-option-0")?;
@@ -1548,7 +1554,7 @@ fn skill_picker_supports_keyboard_selection_and_escape() -> Result<(), String> {
 
     headless.press("role:tab[Skills]")?;
     headless.wait_for("Combat arts & skills")?;
-    headless.press("role:button[Add…] >> nth=0")?;
+    headless.press("id:unit-skills-arts >> role:button[Add]")?;
     support::open_skill_picker(&mut headless)?;
     // The search field autofocuses; the keyboard path is live before any click.
 
@@ -1586,7 +1592,7 @@ fn skill_picker_supports_keyboard_selection_and_escape() -> Result<(), String> {
         !headless.screen().matches("label:Search skill name")?,
         "picker key bindings must not leak after Escape"
     );
-    headless.press("role:button[Add…] >> nth=0")?;
+    headless.press("id:unit-skills-arts >> role:button[Add]")?;
     support::open_skill_picker(&mut headless)?;
     assert_eq!(
         headless.screen().input_text("label:Search skill name")?,
@@ -1620,7 +1626,7 @@ fn skill_picker_cancel_keeps_its_trigger_reachable() -> Result<(), String> {
 
     headless.press("role:tab[Skills]")?;
     headless.wait_for("Equipped arts")?;
-    headless.press("role:button[Add…] >> nth=0")?;
+    headless.press("id:unit-skills-arts >> role:button[Add]")?;
     support::open_skill_picker(&mut headless)?;
     headless.type_text("label:Search skill name", "0xCD7E6704")?;
     headless.wait_for("id:skill-option-0")?;
@@ -1632,7 +1638,7 @@ fn skill_picker_cancel_keeps_its_trigger_reachable() -> Result<(), String> {
     // The in-row Cancel button closes the picker and keeps focus for Return to reopen it.
     headless.press("role:button[Cancel] >> nth=0")?;
     headless.wait_for_gone("Search skill name", Duration::from_secs(3))?;
-    headless.press("role:button[Add…] >> nth=0")?;
+    headless.press("id:unit-skills-arts >> role:button[Add]")?;
     support::open_skill_picker(&mut headless)?;
     assert_eq!(
         headless.screen().input_text("label:Search skill name")?,
@@ -1643,7 +1649,7 @@ fn skill_picker_cancel_keeps_its_trigger_reachable() -> Result<(), String> {
     // Escape closes the reopened picker; the trigger remains reachable.
     headless.press_key("escape")?;
     headless.wait_for_gone("Search skill name", Duration::from_secs(3))?;
-    headless.press("role:button[Add…] >> nth=0")?;
+    headless.press("id:unit-skills-arts >> role:button[Add]")?;
     support::open_skill_picker(&mut headless)?;
     headless.press_key("escape")?;
     headless.wait_for_gone("Search skill name", Duration::from_secs(3))?;
@@ -1657,7 +1663,7 @@ fn skill_picker_autofocuses_its_search_field() -> Result<(), String> {
 
     headless.press("role:tab[Skills]")?;
     headless.wait_for("Combat arts & skills")?;
-    headless.press("role:button[Add…] >> nth=0")?;
+    headless.press("id:unit-skills-arts >> role:button[Add]")?;
     support::open_skill_picker(&mut headless)?;
 
     // No click: the picker's search field takes focus when it opens, so typing filters,
@@ -2136,7 +2142,7 @@ fn leaving_the_folder_protects_inactive_file_drafts() -> Result<(), String> {
 
     // Confirming "switch folder" must continue into the folder picker, not stop at close.
     headless.press("id:workspace-open-folder >> role:button")?;
-    support::answer_confirmation(&mut headless, "Change Save Folder?", "Choose Folder…")?;
+    support::answer_confirmation(&mut headless, "Change Save Folder?", "Choose Folder")?;
     headless.wait_for("Open Save Folder")?;
     headless.press("role:dialog[Open Save Folder] >> role:button[Cancel] >> nth=0")?;
     Ok(())
@@ -2162,7 +2168,7 @@ fn opening_another_folder_clears_roster_and_convoy_table_state() -> Result<(), S
     headless.wait_for("Page 1 of 2")?;
     headless.press("role:button[Next]")?;
     headless.wait_for("Page 2 of 2")?;
-    headless.type_text("Search item name, category or slot…", "Item")?;
+    headless.type_text("Search item name, category or slot", "Item")?;
     headless.wait_for("text:/Page 1 of 2/")?;
     headless.press("role:button[Next]")?;
     headless.wait_for("Page 2 of 2")?;
@@ -2207,7 +2213,7 @@ fn opening_another_folder_clears_roster_and_convoy_table_state() -> Result<(), S
     assert_eq!(
         headless
             .screen()
-            .input_text("Search item name, category or slot…")?,
+            .input_text("Search item name, category or slot")?,
         Some(""),
         "a new folder must not inherit the previous folder's convoy query"
     );
@@ -2472,7 +2478,7 @@ fn empty_character_file_shows_an_empty_roster_instead_of_placeholders() -> Resul
     // Both lifecycle actions explain why they cannot run instead of failing generically later.
     assert!(!headless.screen().enabled("id:roster-add >> role:button")?);
     assert!(
-        !headless.screen().matches("label:Search character name…")?,
+        !headless.screen().matches("label:Search character name")?,
         "the add dialog must not open for a file with no template record"
     );
     assert!(
@@ -2656,7 +2662,10 @@ fn new_unit_dialog_supports_keyboard_choice_navigation() -> Result<(), String> {
     headless.wait_for("Character Roster")?;
     headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
-    headless.type_text("Search character name…", "Leda")?;
+    headless.type_text(
+        "role:dialog[Add Character] >> Search character name",
+        "Leda",
+    )?;
 
     // Return without moving the highlight must not choose anything.
     headless.press_key("return")?;
@@ -2670,7 +2679,7 @@ fn new_unit_dialog_supports_keyboard_choice_navigation() -> Result<(), String> {
     headless.press_key("return")?;
     headless.wait_for("text:/Character · Leda/")?;
 
-    headless.type_text("Search class name…", "Hunter")?;
+    headless.type_text("Search class name", "Hunter")?;
     headless.press_key("down")?;
     headless.press_key("return")?;
     headless.wait_for("text:/Class · Hunter/")?;
@@ -2697,7 +2706,7 @@ fn batch_sheet_native_scope_and_keyboard_actions_preserve_the_background() -> Re
     headless.press("role:button[Select]")?;
     headless.press("id:roster-row-1 >> role:button")?;
     headless.wait_for("text:/1 selected/")?;
-    headless.press("role:button[Batch Edit…]")?;
+    headless.press("role:button[Batch Edit]")?;
     headless.wait_for("role:dialog[Batch Edit Levels]")?;
 
     let nodes = headless.screen().layout_nodes();
@@ -2747,7 +2756,7 @@ fn batch_sheet_native_scope_and_keyboard_actions_preserve_the_background() -> Re
     assert_eq!(headless.screen().input_text("label:Level")?, Some("1"));
     assert!(!headless.screen().matches("id:commit-dock")?);
     let before_reopen = headless.screen().commands().len();
-    headless.press("role:button[Batch Edit…]")?;
+    headless.press("role:button[Batch Edit]")?;
     headless.wait_for("role:dialog[Batch Edit Levels]")?;
     let reopened = &headless.screen().commands()[before_reopen..];
     let reopened_level = reopened
@@ -2815,7 +2824,7 @@ fn batch_dialog_refocus_selects_the_whole_draft() -> Result<(), String> {
     headless.press("role:button[Select]")?;
     headless.press("id:roster-row-1 >> role:button")?;
     headless.wait_for("text:/1 selected/")?;
-    headless.press("role:button[Batch Edit…]")?;
+    headless.press("role:button[Batch Edit]")?;
     headless.wait_for("role:dialog[Batch Edit Levels]")?;
     let initial_target = headless
         .screen()
@@ -2937,9 +2946,12 @@ fn roster_multi_select_clears_when_the_roster_changes() -> Result<(), String> {
 
     headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
-    headless.type_text("Search character name…", "Leda")?;
+    headless.type_text(
+        "role:dialog[Add Character] >> Search character name",
+        "Leda",
+    )?;
     headless.press("role:option[/^Leda /]")?;
-    headless.type_text("Search class name…", "Hunter")?;
+    headless.type_text("Search class name", "Hunter")?;
     headless.press("role:option[/^Hunter /]")?;
     headless.press("role:dialog[Add Character] >> role:button[Add Character]")?;
     headless.wait_for("3 units")?;
@@ -2950,13 +2962,13 @@ fn roster_multi_select_clears_when_the_roster_changes() -> Result<(), String> {
     headless.press("role:button[Select]")?;
     headless.press("id:roster-row-0 >> role:button")?;
     headless.wait_for("text:/1 selected/")?;
-    headless.wait_for("role:button[Delete #03…]")?;
+    headless.wait_for("role:button[Delete #03]")?;
     let delete_target = headless
         .screen()
-        .press_target("role:button[Delete #03…]")?
+        .press_target("role:button[Delete #03]")?
         .ok_or_else(|| "batch delete trigger has no press target".to_owned())?;
 
-    headless.press("role:button[Delete #03…]")?;
+    headless.press("role:button[Delete #03]")?;
     headless.wait_until(
         "delete inspected native confirmation",
         Duration::from_secs(3),
@@ -2985,7 +2997,7 @@ fn roster_multi_select_clears_when_the_roster_changes() -> Result<(), String> {
     headless.wait_for("id:roster-row-0")?;
 
     // The stale selection must not let a batch open; the user has to select again.
-    assert!(!headless.screen().enabled("role:button[Batch Edit…]")?);
+    assert!(!headless.screen().enabled("role:button[Batch Edit]")?);
     assert!(
         !headless
             .screen()
@@ -3024,7 +3036,7 @@ fn roster_multi_select_applies_level_to_every_selected_record() -> Result<(), St
     headless.wait_for("text:/2 selected/")?;
 
     let before_open = headless.screen().commands().len();
-    headless.press("role:button[Batch Edit…]")?;
+    headless.press("role:button[Batch Edit]")?;
     headless.wait_for("role:dialog[Batch Edit Levels]")?;
     let after_open = &headless.screen().commands()[before_open..];
     let selection_target = after_open
@@ -3444,10 +3456,13 @@ fn new_unit_reveals_the_created_row() -> Result<(), String> {
     headless.wait_for("14 units")?;
     headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
-    headless.type_text("Search character name…", "Leda")?;
+    headless.type_text(
+        "role:dialog[Add Character] >> Search character name",
+        "Leda",
+    )?;
     headless.press("role:option[/^Leda /]")?;
     headless.wait_for("Character · Leda")?;
-    headless.type_text("Search class name…", "Hunter")?;
+    headless.type_text("Search class name", "Hunter")?;
     headless.press("role:option[/^Hunter /]")?;
     headless.wait_for("Class · Hunter")?;
     headless.press("role:dialog[Add Character] >> role:button[Add Character]")?;
@@ -3480,10 +3495,13 @@ fn filtered_creation_reveals_when_its_filter_clears() -> Result<(), String> {
     headless.type_text("label:Search character name", "Unit #")?;
     headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
-    headless.type_text("Search character name…", "Leda")?;
+    headless.type_text(
+        "role:dialog[Add Character] >> Search character name",
+        "Leda",
+    )?;
     headless.press("role:option[/^Leda /]")?;
     headless.wait_for("Character · Leda")?;
-    headless.type_text("Search class name…", "Hunter")?;
+    headless.type_text("Search class name", "Hunter")?;
     headless.press("role:option[/^Hunter /]")?;
     headless.wait_for("Class · Hunter")?;
     headless.press("role:dialog[Add Character] >> role:button[Add Character]")?;
@@ -3520,10 +3538,13 @@ fn stale_reveal_request_does_not_scroll_a_later_selected_row() -> Result<(), Str
     headless.type_text("label:Search character name", "Unit #")?;
     headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
-    headless.type_text("Search character name…", "Leda")?;
+    headless.type_text(
+        "role:dialog[Add Character] >> Search character name",
+        "Leda",
+    )?;
     headless.press("role:option[/^Leda /]")?;
     headless.wait_for("Character · Leda")?;
-    headless.type_text("Search class name…", "Hunter")?;
+    headless.type_text("Search class name", "Hunter")?;
     headless.press("role:option[/^Hunter /]")?;
     headless.wait_for("Class · Hunter")?;
     headless.press("role:dialog[Add Character] >> role:button[Add Character]")?;
@@ -3646,7 +3667,7 @@ fn real_save_roster_flow_smoke() -> Result<(), String> {
     headless.press("id:roster-row-1 >> role:button")?;
     headless.press("id:roster-row-2 >> role:button")?;
     headless.wait_for("text:/2 selected/")?;
-    headless.press("role:button[Batch Edit…]")?;
+    headless.press("role:button[Batch Edit]")?;
     headless.wait_for("role:dialog[Batch Edit Levels]")?;
     headless.clear("role:dialog[Batch Edit Levels] >> label:Level")?;
     headless.type_text("role:dialog[Batch Edit Levels] >> label:Level", "43")?;
@@ -3713,7 +3734,7 @@ fn settings_and_folder_dialogs_close_on_escape() -> Result<(), String> {
     headless.type_text("label:Level", "150")?;
     headless.answer_dialogs_myself();
     headless.press("id:workspace-open-folder >> role:button")?;
-    support::answer_confirmation(&mut headless, "Change Save Folder?", "Choose Folder…")?;
+    support::answer_confirmation(&mut headless, "Change Save Folder?", "Choose Folder")?;
     headless.wait_for("Open Save Folder")?;
     let before = headless.screen().commands().len();
     headless.press_key("escape")?;
@@ -3724,7 +3745,7 @@ fn settings_and_folder_dialogs_close_on_escape() -> Result<(), String> {
         before,
     )?;
     headless.press("id:workspace-open-folder >> role:button")?;
-    support::answer_confirmation(&mut headless, "Change Save Folder?", "Choose Folder…")?;
+    support::answer_confirmation(&mut headless, "Change Save Folder?", "Choose Folder")?;
     headless.wait_for("Open Save Folder")?;
     headless.press("role:dialog[Open Save Folder] >> role:button[Cancel] >> nth=0")?;
     Ok(())
@@ -3790,11 +3811,14 @@ fn new_unit_keyboard_tab_scopes_return_to_the_focused_button() -> Result<(), Str
     let select_keyboard_choices = |headless: &mut nsh_testing::Headless| -> Result<(), String> {
         headless.press("id:roster-add >> role:button")?;
         headless.wait_for("role:dialog[Add Character]")?;
-        headless.type_text("Search character name…", "Leda")?;
+        headless.type_text(
+            "role:dialog[Add Character] >> Search character name",
+            "Leda",
+        )?;
         headless.press_key("down")?;
         headless.press_key("return")?;
         headless.wait_for("text:/Character · Leda/")?;
-        headless.type_text("Search class name…", "Hunter")?;
+        headless.type_text("Search class name", "Hunter")?;
         headless.press_key("down")?;
         headless.press_key("return")?;
         headless.wait_for("text:/Class · Hunter/")?;
@@ -3854,10 +3878,13 @@ fn new_unit_keyboard_tab_wraps_inside_the_native_sheet() -> Result<(), String> {
     headless.wait_for("Character Roster")?;
     headless.press("id:roster-add >> role:button")?;
     headless.wait_for("role:dialog[Add Character]")?;
-    headless.type_text("Search character name…", "Leda")?;
+    headless.type_text(
+        "role:dialog[Add Character] >> Search character name",
+        "Leda",
+    )?;
     headless.press_key("down")?;
     headless.press_key("return")?;
-    headless.type_text("Search class name…", "Hunter")?;
+    headless.type_text("Search class name", "Hunter")?;
     headless.press_key("down")?;
     headless.press_key("return")?;
     headless.wait_for("text:/Class · Hunter/")?;
@@ -3903,13 +3930,22 @@ fn new_unit_dialog_offers_only_real_catalog_characters() -> Result<(), String> {
 
     // The playable cast comes from the catalog: real characters, not invented sample ids and
     // not catalog rows for generic enemies.
-    headless.type_text("Search character name…", "Leda")?;
+    headless.type_text(
+        "role:dialog[Add Character] >> Search character name",
+        "Leda",
+    )?;
     headless.wait_for("role:option[/^Leda /]")?;
-    headless.clear("Search character name…")?;
-    headless.type_text("Search character name…", "Sofia")?;
+    headless.clear("role:dialog[Add Character] >> Search character name")?;
+    headless.type_text(
+        "role:dialog[Add Character] >> Search character name",
+        "Sofia",
+    )?;
     headless.wait_for("role:option[/^Sofia /]")?;
-    headless.clear("Search character name…")?;
-    headless.type_text("Search character name…", "Bandit")?;
+    headless.clear("role:dialog[Add Character] >> Search character name")?;
+    headless.type_text(
+        "role:dialog[Add Character] >> Search character name",
+        "Bandit",
+    )?;
     let _ = headless.settle();
     assert!(
         !headless.screen().matches("role:option[/^Bandit /]")?,
@@ -3917,8 +3953,11 @@ fn new_unit_dialog_offers_only_real_catalog_characters() -> Result<(), String> {
     );
 
     // The search narrows the cast by name.
-    headless.clear("Search character name…")?;
-    headless.type_text("Search character name…", "Mikaela")?;
+    headless.clear("role:dialog[Add Character] >> Search character name")?;
+    headless.type_text(
+        "role:dialog[Add Character] >> Search character name",
+        "Mikaela",
+    )?;
     headless.wait_for("role:option[/^Mikaela /]")?;
     assert!(
         !headless.screen().matches("role:option[/^Leda /]")?,
@@ -4414,7 +4453,7 @@ fn support_points_order_lists_the_selected_characters_strongest_partner_first() 
     headless.wait_for("Relationship Matrix Operations")?;
 
     // Alexandra has several partners; narrow the character list to her.
-    headless.type_text("Search character names…", "Alexandra")?;
+    headless.type_text("Search character names", "Alexandra")?;
     headless.wait_for("id:support-partners >> text:Alexandra")?;
     let partner_rows = |screen: &nsh_testing::Screen| -> Vec<String> {
         let mut rows: Vec<(f32, String)> = screen

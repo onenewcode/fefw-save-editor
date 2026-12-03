@@ -147,7 +147,7 @@ fn switching_folders_with_unsaved_work_confirms_then_opens_the_picker() -> Resul
     headless.on_pick_paths(vec![workspace.clone()])?;
     headless.answer_dialogs_myself();
     headless.press("id:workspace-open-folder >> role:button")?;
-    support::answer_confirmation(&mut headless, "Change Save Folder?", "Choose Folder…")?;
+    support::answer_confirmation(&mut headless, "Change Save Folder?", "Choose Folder")?;
     support::wait_slot(&mut headless, "Auto")?;
     let dialog = headless
         .screen()
@@ -240,7 +240,7 @@ fn cancelling_a_confirmed_folder_change_keeps_the_old_draft() -> Result<(), Stri
     headless.type_text("label:Level", "150")?;
     headless.answer_dialogs_myself();
     headless.press("id:workspace-open-folder >> role:button")?;
-    support::answer_confirmation(&mut headless, "Change Save Folder?", "Choose Folder…")?;
+    support::answer_confirmation(&mut headless, "Change Save Folder?", "Choose Folder")?;
     headless.wait_for("role:dialog[Open Save Folder]")?;
     headless.press("role:dialog[Open Save Folder] >> role:button[Cancel]")?;
     headless.wait_for("label:Level")?;
@@ -276,7 +276,7 @@ fn failed_folder_replacement_retains_the_session_and_drafts() -> Result<(), Stri
     headless.type_text("label:Level", "150")?;
     headless.answer_dialogs_myself();
     headless.press("id:workspace-open-folder >> role:button")?;
-    support::answer_confirmation(&mut headless, "Change Save Folder?", "Choose Folder…")?;
+    support::answer_confirmation(&mut headless, "Change Save Folder?", "Choose Folder")?;
     headless.wait_for("role:dialog[Open Save Folder]")?;
     headless.clear("label:Folder path")?;
     headless.type_text("label:Folder path", &invalid.display().to_string())?;

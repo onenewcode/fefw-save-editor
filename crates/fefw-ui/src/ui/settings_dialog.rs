@@ -1,4 +1,6 @@
-//! Native preference Selects using the shared workbench theme and controls.
+//! Native preferences using the shared workbench theme and controls.
+
+use std::path::PathBuf;
 
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
@@ -11,7 +13,8 @@ use super::icons::{icon_chevron_down, icon_close};
 use super::language_switcher::AVAILABLE_LOCALES;
 use super::theme_switcher::AVAILABLE_THEMES;
 use super::{
-    ButtonSize, ButtonVariant, SelectItem, ui_button, ui_icon_button, workspace_slot_select,
+    ButtonSize, ButtonVariant, SegmentedRadioVariant, SelectItem, segmented_radio_group,
+    segmented_radio_with_variant, ui_button, ui_icon_button, workspace_slot_select,
 };
 
 /// Canonical repository URL for the project.
@@ -37,66 +40,92 @@ pub fn render_settings_dialog(
             .close_on_backdrop_press(true)
             .on_open(move |_: &()| close_button.focus())
             .child(
-                view()
+                scroll()
                     .test_id("settings-panel")
                     .w_full()
                     .max_w(px(layout::PREFERENCES_WIDTH))
-                    .p_6()
-                    .gap_4()
+                    .max_h(px(568.0))
+                    .min_h(px(0.0))
+                    .p(move || panel_padding(font_scale()))
                     .rounded(move || px(nsh_base::theme().number("radius-overlay").unwrap_or(10.0)))
                     .border_1()
                     .border_color(colors::BORDER_DEFAULT)
                     .bg(colors::BG_CARD)
                     .text_color(colors::TEXT_PRIMARY)
                     .child(
-                        view()
-                            .flex_row()
-                            .items_start()
-                            .gap_4()
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .gap_1()
-                                    .child(
-                                        text(localized_label(lang_signal, state, "settings.title"))
+                        view().w_full().min_w(px(0.0)).flex_col().child(
+                            view()
+                                .flex_row()
+                                .items_start()
+                                .gap_4()
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .gap_1()
+                                        .child(
+                                            text(localized_label(
+                                                lang_signal,
+                                                state,
+                                                "settings.title",
+                                            ))
                                             .text_lg()
                                             .font_weight(FontWeight::SEMIBOLD),
-                                    )
-                                    .child(
-                                        text(move || {
-                                            let _ = feedback_rev.get();
-                                            let _ = lang_signal.get();
-                                            state.with(|s| {
-                                                s.t(if s.config_save_error.is_some() {
-                                                    "settings.session_description"
-                                                } else {
-                                                    "settings.description"
+                                        )
+                                        .child(
+                                            text(move || {
+                                                let _ = feedback_rev.get();
+                                                let _ = lang_signal.get();
+                                                state.with(|s| {
+                                                    s.t(if s.config_save_error.is_some() {
+                                                        "settings.session_description"
+                                                    } else {
+                                                        "settings.description"
+                                                    })
                                                 })
                                             })
-                                        })
-                                        .text_xs()
-                                        .text_color(colors::TEXT_MUTED),
-                                    ),
-                            )
-                            .child(
-                                ui_icon_button(
-                                    localized_label(lang_signal, state, "settings.close_dialog"),
-                                    icon_close(16.0),
-                                    move || is_open.set(false),
+                                            .text_xs()
+                                            .text_color(colors::TEXT_MUTED),
+                                        ),
                                 )
-                                .test_id("settings-close")
-                                .element_ref(&close_button),
-                            ),
+                                .child(
+                                    ui_icon_button(
+                                        localized_label(
+                                            lang_signal,
+                                            state,
+                                            "settings.close_dialog",
+                                        ),
+                                        icon_close(16.0),
+                                        move || is_open.set(false),
+                                    )
+                                    .test_id("settings-close")
+                                    .element_ref(&close_button),
+                                ),
+                        ),
                     )
-                    .child(render_appearance(
-                        theme_signal,
-                        lang_signal,
-                        state,
-                        feedback_rev,
-                    ))
-                    .child(render_language(lang_signal, state, feedback_rev))
-                    .child(config_save_feedback(lang_signal, state, feedback_rev))
+                    .child(
+                        view()
+                            .test_id("settings-content")
+                            .flex_col()
+                            .gap_4()
+                            .mt_5()
+                            .child(
+                                view()
+                                    .test_id("settings-general")
+                                    .flex_col()
+                                    .border_t_1()
+                                    .border_color(colors::BORDER_SUBTLE)
+                                    .child(render_appearance(
+                                        theme_signal,
+                                        lang_signal,
+                                        state,
+                                        feedback_rev,
+                                    ))
+                                    .child(render_language(lang_signal, state, feedback_rev)),
+                            )
+                            .child(config_save_feedback(lang_signal, state, feedback_rev))
+                            .child(render_logging(lang_signal, state)),
+                    )
                     .child(
                         view()
                             .test_id("settings-footer")
@@ -105,6 +134,7 @@ pub fn render_settings_dialog(
                             .items_center()
                             .gap_3()
                             .pt_4()
+                            .mt_4()
                             .border_t_1()
                             .border_color(colors::BORDER_SUBTLE)
                             .child(
@@ -133,6 +163,144 @@ pub fn render_settings_dialog(
     )
 }
 
+fn render_logging(lang_signal: Signal<String>, state: Stored<AppState>) -> impl IntoElement {
+    let log_error = state.with(|app| app.log_error.clone());
+    let has_error = log_error.is_some();
+    let log_path = absolute_log_path(state.with(|app| app.log_file()));
+    let missing = !log_path.exists();
+    let action_error = signal(None::<&'static str>);
+    let file_to_open = log_path.clone();
+    let directory = log_path.parent().map(PathBuf::from);
+    let open_label = localized_label(lang_signal, state, "settings.log_open");
+    let reveal_label = localized_label(lang_signal, state, "settings.log_reveal");
+    let write_failed = localized_label(lang_signal, state, "settings.log_write_failed");
+
+    view()
+        .test_id("settings-logging")
+        .flex_col()
+        .flex_none()
+        .gap_2()
+        .child(setting_row(
+            "settings-log-row",
+            localized_label(lang_signal, state, "settings.log_app"),
+            view()
+                .test_id("settings-log-actions")
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap_1()
+                .child(
+                    ui_button(
+                        open_label,
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        move || {
+                            let path = file_to_open.clone();
+                            action_error.set(None);
+                            spawn(async move {
+                                if let Err(error) = open_path(path).await {
+                                    tracing::warn!(%error, "opening the log file failed");
+                                    action_error.set(Some("settings.log_open_failed"));
+                                }
+                            });
+                        },
+                    )
+                    .test_id("settings-log-open")
+                    .disabled(move || missing),
+                )
+                .child(
+                    ui_button(
+                        reveal_label,
+                        ButtonVariant::Ghost,
+                        ButtonSize::Sm,
+                        move || {
+                            if let Some(path) = directory.clone() {
+                                action_error.set(None);
+                                spawn(async move {
+                                    if let Err(error) = reveal_path(path).await {
+                                        tracing::warn!(%error, "showing the log folder failed");
+                                        action_error.set(Some("settings.log_reveal_failed"));
+                                    }
+                                });
+                            }
+                        },
+                    )
+                    .test_id("settings-log-reveal"),
+                ),
+        ))
+        .child(when(
+            move || missing && !has_error,
+            move || {
+                view()
+                    .test_id("settings-log-missing")
+                    .bg(colors::TRANSPARENT)
+                    .child(
+                        text(localized_label(lang_signal, state, "settings.log_missing"))
+                            .text_xs()
+                            .text_color(colors::TEXT_MUTED),
+                    )
+            },
+        ))
+        .child(when(
+            move || has_error,
+            move || {
+                view()
+                    .test_id("settings-log-error")
+                    .role(AccessibilityRole::Alert)
+                    .gap_1()
+                    .child(
+                        text(write_failed)
+                            .text_xs()
+                            .text_color(colors::STATUS_ERROR),
+                    )
+                    .child(
+                        text(log_error.clone().unwrap_or_default())
+                            .text_xs()
+                            .text_color(colors::TEXT_MUTED),
+                    )
+            },
+        ))
+        .child(when(
+            move || action_error.with(Option::is_some),
+            move || {
+                view()
+                    .test_id("settings-log-action-error")
+                    .role(AccessibilityRole::Alert)
+                    .child(
+                        text(move || {
+                            let _ = lang_signal.get();
+                            action_error.with(|key| {
+                                key.map(|key| state.with(|app| app.t(key)))
+                                    .unwrap_or_default()
+                            })
+                        })
+                        .text_xs()
+                        .text_color(colors::STATUS_ERROR),
+                    )
+            },
+        ))
+}
+
+fn absolute_log_path(path: PathBuf) -> PathBuf {
+    if path.is_relative()
+        && let Ok(current_directory) = std::env::current_dir()
+    {
+        return current_directory.join(path);
+    }
+    path
+}
+
+fn panel_padding(scale: f32) -> Points {
+    if scale >= 2.0 {
+        px(12.0)
+    } else if scale > 1.2 {
+        px(16.0)
+    } else {
+        px(24.0)
+    }
+}
+
 fn render_appearance(
     theme_signal: Signal<ThemeMode>,
     lang_signal: Signal<String>,
@@ -140,43 +308,39 @@ fn render_appearance(
     feedback_rev: Signal<u64>,
 ) -> impl IntoElement {
     let label = localized_label(lang_signal, state, "settings.appearance");
-    let option_label = move |mode| {
-        let key = AVAILABLE_THEMES
-            .iter()
-            .find(|(candidate, _)| *candidate == mode)
-            .map_or("theme.system", |(_, key)| *key);
-        localized_label(lang_signal, state, key)()
-    };
-    setting_row(
-        "settings-appearance",
-        label,
-        workspace_slot_select(
-            move || Some(label().into()),
+    let mut group = segmented_radio_group()
+        .test_id("settings-appearance-options")
+        .accessibility_label(move || Some(label().into()))
+        .w_full();
+    for (mode, key) in AVAILABLE_THEMES {
+        let selected = move || theme_signal.get() == mode;
+        let choice_label = localized_label(lang_signal, state, key);
+        group = group.child(segmented_radio_with_variant(
+            selected,
+            SegmentedRadioVariant::Surface,
+            text(choice_label)
+                .w_full()
+                .min_w(px(0.0))
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_center()
+                .text_color(move || {
+                    if selected() {
+                        colors::TEXT_PRIMARY
+                    } else {
+                        colors::TEXT_SECONDARY
+                    }
+                }),
             move || {
-                let _ = lang_signal.get();
-                AVAILABLE_THEMES
-                    .iter()
-                    .map(|(mode, key)| {
-                        SelectItem::new(mode.config_value(), state.with(|s| s.t(key)))
-                    })
-                    .collect()
-            },
-            move || Some(theme_signal.get().config_value().into()),
-            select_content(move || option_label(theme_signal.get())),
-            || false,
-            move |value| {
-                if let Some(mode) = value
-                    .as_ref()
-                    .and_then(|value| ThemeMode::from_config(value.as_str()))
-                    && theme_signal.get_untracked() != mode
-                {
+                if theme_signal.get_untracked() != mode {
                     theme_signal.set(mode);
                     state.with(|s| s.set_theme_mode(mode));
                     feedback_rev.update(|revision| *revision = revision.wrapping_add(1));
                 }
             },
-        ),
-    )
+        ));
+    }
+    setting_row("settings-appearance", label, group)
 }
 
 fn render_language(
@@ -249,7 +413,11 @@ fn setting_row(
     view()
         .flex_row()
         .items_center()
+        .min_h(px(54.0))
+        .py_2()
         .gap_4()
+        .border_b_1()
+        .border_color(colors::BORDER_SUBTLE)
         .style_when(move || font_scale() > 1.2, |s| s.flex_col().items_stretch())
         .child(
             text(label)
@@ -260,7 +428,7 @@ fn setting_row(
         .child(
             view()
                 .test_id(id)
-                .w(px(layout::PREFERENCES_SELECT_WIDTH))
+                .w(px(layout::PREFERENCES_CONTROL_WIDTH))
                 .flex_none()
                 .style_when(move || font_scale() > 1.2, |s| s.w_full())
                 .child(control),

@@ -407,6 +407,10 @@ pub fn open_skill_picker(headless: &mut Headless) -> Result<(), String> {
 
 /// Chooses an option in a native preference Select.
 pub fn select_setting(headless: &mut Headless, field: &str, option: &str) -> Result<(), String> {
+    if field == "appearance" {
+        headless.press(&format!("id:settings-appearance >> role:radio[{option}]"))?;
+        return headless.wait_for(&format!("id:settings-appearance >> text:{option}"));
+    }
     headless.press(&format!("id:settings-{field} >> role:combobox"))?;
     headless.wait_for("role:listbox")?;
     headless.press(&format!("role:option[{option}]"))?;
@@ -644,5 +648,6 @@ fn isolated_root() -> Root {
                 nsh_core::prelude::SharedString::from(directory.to_string_lossy().into_owned())
             })
             .into(),
+        log_error: None.into(),
     })
 }

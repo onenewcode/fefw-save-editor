@@ -69,8 +69,8 @@ pub use readonly_state::{
 };
 pub use resizable::{ui_resizable, ui_resizable_panel};
 pub use segmented::{
-    NavPillVariant, choice_chip, nav_pill, segmented_container, segmented_item, segmented_radio,
-    segmented_radio_group,
+    NavPillVariant, SegmentedRadioVariant, choice_chip, nav_pill, segmented_container,
+    segmented_item, segmented_radio, segmented_radio_group, segmented_radio_with_variant,
 };
 pub use settings_dialog::render_settings_dialog;
 pub use sheet::ui_sheet;

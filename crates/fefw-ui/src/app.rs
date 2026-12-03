@@ -25,6 +25,9 @@ pub struct FefwSaveEditorAppProps {
     pub app_dir: Prop<Option<SharedString>>,
     /// Optional game-catalog root, fixed before mounting the editor surface.
     pub catalog_dir: Prop<Option<SharedString>>,
+    /// Why file logging is unavailable, when the desktop entry point failed to start it.
+    #[prop(default)]
+    pub log_error: Prop<Option<SharedString>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Event)]
@@ -39,6 +42,9 @@ pub struct FefwEditorSurfaceProps {
     pub app_dir: Prop<Option<SharedString>>,
     /// Optional game-catalog root reused for subsequent language changes.
     pub catalog_dir: Prop<Option<SharedString>>,
+    /// Why file logging is unavailable, when the desktop entry point failed to start it.
+    #[prop(default)]
+    pub log_error: Prop<Option<SharedString>>,
     /// Incremented by a host that forwards native close requests.
     #[prop(default)]
     pub close_request: Prop<u32>,
@@ -61,6 +67,7 @@ pub fn FefwSaveEditorApp(
             fefw_editor_surface()
                 .app_dir(props.app_dir.get())
                 .catalog_dir(props.catalog_dir.get())
+                .log_error(props.log_error.get())
         })
 }
 
@@ -77,6 +84,10 @@ pub fn FefwEditorSurface(props: FefwEditorSurfaceProps) -> impl IntoElement {
             .get()
             .map(|directory| PathBuf::from(directory.as_str()));
         let mut state = AppState::new_in_with_catalog(app_dir, catalog_dir);
+        state.log_error = props
+            .log_error
+            .get()
+            .map(|error| error.as_str().to_string());
         state.lifetime_guard = use_context::<AppLifetimeGuard>();
         state
     });

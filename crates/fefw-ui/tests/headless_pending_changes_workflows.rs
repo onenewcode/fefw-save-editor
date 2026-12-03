@@ -68,7 +68,7 @@ fn skill_preview_does_not_enter_pending_changes() -> Result<(), String> {
     let mut headless = start_headless();
     headless.press("role:tab[Skills]")?;
     headless.wait_for("Combat arts & skills")?;
-    headless.press("role:button[Add…] >> nth=0")?;
+    headless.press("id:unit-skills-arts >> role:button[Add]")?;
     support::open_skill_picker(&mut headless)?;
     headless.type_text("label:Search skill name", "0xCD7E6704")?;
     headless.wait_for("id:skill-option-0")?;

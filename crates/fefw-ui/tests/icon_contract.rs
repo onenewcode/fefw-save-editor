@@ -79,7 +79,7 @@ fn presentation_uses_svg_icons_instead_of_unicode_placeholders() {
 #[test]
 fn icon_policy_keeps_localized_text_and_punctuation() {
     assert!(
-        "角色阵容、ユニット一覧 · 0x01 — 12…"
+        "角色阵容、ユニット一覧 · 0x01 — 12"
             .chars()
             .all(|character| !icon_placeholder(character))
     );
@@ -109,7 +109,7 @@ fn presentation_scan_includes_nested_examples_and_preserves_locale_text() {
         .expect("icon policy example fixture must be written");
     fs::write(
         root.path().join("locales/zh-CN.yml"),
-        "title: 角色阵容、ユニット一覧 · 0x01 — 12…",
+        "title: 角色阵容、ユニット一覧 · 0x01 — 12",
     )
     .expect("icon policy locale fixture must be written");
 

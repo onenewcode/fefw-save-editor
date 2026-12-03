@@ -54,6 +54,8 @@ pub struct AppState {
     pub config: AppConfig,
     pub config_save_error: Option<String>,
     pub language_pair_error: Option<String>,
+    /// Why file logging is unavailable, when initialization failed.
+    pub log_error: Option<String>,
     pub pending_locate: Option<DraftLocateTarget>,
     /// Where this app keeps its configuration and history.
     ///
@@ -206,6 +208,7 @@ impl AppState {
             config,
             config_save_error: None,
             language_pair_error: None,
+            log_error: None,
             pending_locate: None,
             paths,
 
@@ -216,6 +219,11 @@ impl AppState {
 
     pub(super) fn history_dir(&self) -> PathBuf {
         self.paths.history_dir()
+    }
+
+    /// The active log file, always derived from this app's own root.
+    pub fn log_file(&self) -> PathBuf {
+        self.paths.log_file()
     }
 
     /// Persists the current preferences into the app's own directory.

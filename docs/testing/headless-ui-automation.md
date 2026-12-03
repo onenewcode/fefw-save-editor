@@ -23,7 +23,7 @@ tested for disposal of the previous per-file contexts.
 | --- | --- |
 | Main layout and locale | 800×600, 1000×720, 1180×740 and 1280×800; all three shipped UI locales |
 | Appearance | Light/Dark resolved native theme values, classes and retained controls |
-| Preference text scaling | 100%, 140% and 200% at 800×600 in all three UI locales and both appearances; text remains inside the panel and Select triggers |
+| Preference text scaling | 100%, 140% and 200% at 800×600 across all locales and appearances; text stays in-panel and rows reflow |
 | Desktop chrome | Representative title-bar/safe-area events and scaling factors injected into the editor Window |
 | Cold startup | Initial and saved placement before a test resize or appearance change |
 | Dense data | Virtual tables/lists with bounded mounted nodes, including a 10,000-row table source |
@@ -42,7 +42,7 @@ Measurements use the actual layout tree rather than OCR:
 | Panel containment | Targeted Sheet, form, row and navigation checks compare measured child/panel bounds. Horizontal edges allow 0.5 logical-point tolerance. |
 | Disjoint controls | Adjacent tabs and commit controls have at most 0.5 logical-point overlap on at least one axis. |
 | Pinned versus scrolling regions | Navigation/actions remain in their required viewport region; scrollable content is assessed according to its own panel. |
-| Shared Select popups | Slot/appearance/language lists match their trigger width and open below when room permits; long filenames stay on one line with full accessible names, hover text and selection preserved. |
+| Shared Select popups | Slot/language lists match trigger width and open below when possible; long filenames stay on one line with full accessible names, hover text and selection preserved. |
 | Platform safety | Input and button/action test-ID nodes are checked against reserved chrome, with additional sidebar/pinned-control geometry checks. This is not an exhaustive action scan. |
 
 The common helpers include `assert_no_overflow`, `assert_contained`,
@@ -67,7 +67,7 @@ frame time, guarantee all-save performance or provide a bound independent of vie
 | Modal boundary | Rendered Sheet ancestry, forward/reverse Tab wrapping, dismissal and unchanged background data |
 | History and workspace actions | Real history repository state, selected-version actions, cancellation, restore blockers and operation completion |
 | Catalog presentation | Duplicate-name disambiguation, locale-reordered identity, bounded descriptions and typed missing/control states |
-| Reactive feedback | Theme/label changes without remounting controls, keyboard appearance/language Select navigation and popup dismissal, preference persistence failure/retry with retained selection, typed error presentation and toast timing/hover behavior |
+| Reactive feedback | Theme/label updates without remounting; appearance-radio arrows and language-Select navigation/dismissal; preference failure/retry with selection retained; typed errors and toast timing/hover |
 
 Native confirmations use manual dialog answering when needed. They are not assumed to appear as
 an ordinary rendered modal. Source-boundary checks separately enforce shared-control composition,

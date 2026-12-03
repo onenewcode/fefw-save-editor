@@ -420,14 +420,7 @@ pub fn item_focus_matches(
 /// Items display the game identifier without its `IID_` namespace prefix.
 fn display_item_name(name: &str) -> String {
     let name = name.strip_prefix("IID_").unwrap_or(name);
-    let flat = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() > 48 {
-        let mut shortened: String = flat.chars().take(48).collect();
-        shortened.push('…');
-        shortened
-    } else {
-        flat
-    }
+    name.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Renders the six-slot carried items panel for `unit_idx`.

@@ -61,7 +61,7 @@ FEFW_VISUAL_LANG=ja-JP FEFW_VISUAL_THEME=dark \
 | --- | --- |
 | `visual.test.tsx` | Cold-start labels, all five domains, three unit tabs, history comparison, file details, and settings for the selected combination |
 | `interactive.test.tsx` | Slot popups and read-only files, drafts and save tooltips, close/folder confirmations, catalog pickers, convoy stack-row geometry/previews, and history delete/compare |
-| `preferences.test.tsx` | Slot popup, selected appearance and popup in all three modes, language popup, semantic controls and topmost Escape dismissal using the isolated synthetic catalog |
+| `preferences.test.tsx` | Slot popup, segmented appearance selection in all three modes, language popup, semantic controls and topmost Escape dismissal using the isolated synthetic catalog |
 | `copy.test.tsx` | A disposable real save: every domain and a retained draft for the selected combination |
 
 Screenshots go to `FEFW_VISUAL_OUTPUT_DIR` when set, otherwise to a fresh run under

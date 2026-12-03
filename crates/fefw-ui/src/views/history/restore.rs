@@ -469,7 +469,7 @@ pub fn history_restore_pane(
                     )
                     .child(
                         text(format!(
-                            "{}: #{} · {}…",
+                            "{}: #{} · {}",
                             state.with(|s| s.t("history.manifest_label")),
                             display_number,
                             short_hex(&version.manifest_hash)

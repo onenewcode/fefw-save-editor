@@ -18,23 +18,19 @@ test(`native preferences ${visualSuffix}`, async () => {
   await app.waitFor("id:open-settings");
   await workspaceAction(app, "Settings");
   await app.waitFor("id:settings-panel");
-  expect(app.shows("id:settings-appearance >> role:combobox")).toBe(true);
+  expect(app.shows("id:settings-appearance-options")).toBe(true);
   expect(app.shows("id:settings-language >> role:combobox")).toBe(true);
   expect(app.shows("role:link")).toBe(true);
 
   for (const mode of ["light", "dark", "system"] as const) {
     const label = appearanceLabels[visual.lang][mode];
-    await app.press("id:settings-appearance >> role:combobox");
-    await app.waitFor("role:listbox");
-    await app.press(`role:option[${label}]`);
+    await app.press(`id:settings-appearance-options >> role:radio[${label}]`);
     await app.waitFor(`id:settings-appearance >> text:${label}`);
     await snap(app, shot(`preferences-${mode}`));
-    await app.press("id:settings-appearance >> role:combobox");
-    await app.waitFor("role:listbox");
-    expect(app.accessibility(`role:option[${label}]`)?.selected).toBe(true);
-    await snap(app, shot(`preferences-appearance-popup-${mode}`));
-    await app.keyboard.press("escape");
-    await app.waitFor("role:listbox", { state: "gone" });
+    expect(
+      app.accessibility(`id:settings-appearance-options >> role:radio[${label}]`)
+        ?.selected,
+    ).toBe(true);
     expect(app.shows("id:settings-panel")).toBe(true);
   }
 

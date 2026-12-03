@@ -50,14 +50,14 @@ fn filtered_character_highlight_matches_the_displayed_partner_list() -> Result<(
     let original = &names[1];
     let filtered = &names[0];
     app.press(&format!("id:support-characters >> role:button[{original}]"))?;
-    app.type_text("label:Search character names…", filtered)?;
+    app.type_text("label:Search character names", filtered)?;
     app.wait_for(&format!("id:support-partners >> text:{filtered}"))?;
     assert!(
         app.screen()
             .selected(&format!("id:support-characters >> role:button[{filtered}]"))?,
         "the filtered fallback must be highlighted while its partners are displayed"
     );
-    app.clear("label:Search character names…")?;
+    app.clear("label:Search character names")?;
     app.wait_for(&format!("id:support-partners >> text:{original}"))?;
     assert!(
         app.screen()

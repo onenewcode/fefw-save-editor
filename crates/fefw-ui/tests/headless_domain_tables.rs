@@ -288,7 +288,7 @@ fn convoy_add_quantity_keeps_its_input_mounted_when_preview_changes() -> Result<
     })
     .map_err(|error| error.to_string())?;
     app.wait_for("Storage Warehouse Operations")?;
-    app.press("role:button[Add Item…]")?;
+    app.press("role:button[Add Item]")?;
     app.wait_for("id:convoy-option-0")?;
     app.press("role:option >> nth=0")?;
     app.wait_for("label:Copies to add")?;
@@ -380,7 +380,7 @@ fn convoy_plan_commit_retains_editors_and_builds_against_current_revision() -> R
     })
     .map_err(|error| error.to_string())?;
     app.wait_for("Storage Warehouse Operations")?;
-    app.press("role:button[Add Item…]")?;
+    app.press("role:button[Add Item]")?;
     app.wait_for("id:convoy-option-0")?;
     app.press("role:option >> nth=0")?;
     app.wait_for("text:/Ready for.*#61/")?;

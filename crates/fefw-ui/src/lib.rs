@@ -6,6 +6,7 @@ pub mod application;
 pub mod components;
 pub mod config;
 pub mod i18n;
+pub mod logging;
 pub mod paths;
 pub mod search;
 pub mod state;

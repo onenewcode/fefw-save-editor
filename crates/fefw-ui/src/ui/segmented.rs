@@ -56,10 +56,78 @@ pub fn segmented_radio(
     content: impl IntoElement + 'static,
     on_select: impl Fn() + 'static,
 ) -> impl IntoElement {
+    segmented_radio_with_variant(
+        is_selected,
+        SegmentedRadioVariant::Filled,
+        content,
+        on_select,
+    )
+}
+
+/// How the selected segment reads at rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SegmentedRadioVariant {
+    /// The filled primary selection used by navigation-like controls.
+    #[default]
+    Filled,
+    /// A raised neutral surface for a preference choice that is not a primary action.
+    Surface,
+}
+
+/// A styled native radio with the selected state's surface chosen by the caller.
+pub fn segmented_radio_with_variant(
+    is_selected: impl Fn() -> bool + 'static + Copy,
+    variant: SegmentedRadioVariant,
+    content: impl IntoElement + 'static,
+    on_select: impl Fn() + 'static,
+) -> impl IntoElement {
     segment_chrome(radio().checked(is_selected), is_selected)
         .flex_1()
         .on_change(move |_: &bool| on_select())
         .child(view().flex_1().min_w(px(0.0)).child(content))
+        .style_when(
+            move || matches!(variant, SegmentedRadioVariant::Surface) && is_selected(),
+            |style| style.border_color(colors::BORDER_DEFAULT).shadow_sm(),
+        )
+        .bg(move || {
+            if is_selected() {
+                segment_background(variant)
+            } else {
+                colors::TRANSPARENT
+            }
+        })
+        .hover(move |style| {
+            style.bg(move || {
+                if is_selected() {
+                    segment_background(variant)
+                } else {
+                    colors::BG_CONTROL_HOVER
+                }
+            })
+        })
+        .active(move |style| {
+            style.bg(move || {
+                if is_selected() {
+                    segment_active_background(variant)
+                } else {
+                    colors::BG_CONTROL_HOVER
+                }
+            })
+        })
+}
+
+fn segment_background(variant: SegmentedRadioVariant) -> nsh_core::element::AdaptiveColor {
+    match variant {
+        SegmentedRadioVariant::Filled => colors::BG_BTN_ACTIVE,
+        SegmentedRadioVariant::Surface => colors::BG_POPOVER,
+    }
+}
+
+fn segment_active_background(variant: SegmentedRadioVariant) -> nsh_core::element::AdaptiveColor {
+    match variant {
+        SegmentedRadioVariant::Filled => colors::BG_BTN_PRIMARY_ACTIVE,
+        SegmentedRadioVariant::Surface => colors::BG_POPOVER,
+    }
 }
 
 fn segment_chrome<E: Styled + ComponentBuilder>(

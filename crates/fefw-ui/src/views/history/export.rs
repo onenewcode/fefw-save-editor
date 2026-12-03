@@ -163,7 +163,7 @@ pub fn history_export_pane(
                 )
                 .child(
                     text(move || format!(
-                        "{}: {}…",
+                        "{}: {}",
                         preferences.text("history.manifest_label"),
                         short_hex(&version.manifest_hash)
                     ))

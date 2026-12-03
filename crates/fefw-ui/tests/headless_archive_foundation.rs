@@ -263,7 +263,7 @@ fn history_virtualizes_large_catalogs_and_recycles_the_last_row() -> Result<(), 
     app.wait_for("role:button[/Version #1 · /]")?;
     app.press("role:button[/Version #1 · /]")?;
     assert!(
-        !app.screen().enabled("role:button[Delete…]")?,
+        !app.screen().enabled("role:button[Delete]")?,
         "the recycled baseline row preserves delete protection"
     );
     assert!(app.screen().layout_nodes().len() < 350);

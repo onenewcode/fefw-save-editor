@@ -262,17 +262,10 @@ fn is_unresolved_skill_name(name: &str) -> bool {
 }
 
 fn display_skill_name(name: &str) -> String {
-    let flat = clean_skill_name(name)
+    clean_skill_name(name)
         .split_whitespace()
         .collect::<Vec<_>>()
-        .join(" ");
-    if flat.chars().count() > 48 {
-        let mut shortened: String = flat.chars().take(48).collect();
-        shortened.push('…');
-        shortened
-    } else {
-        flat
-    }
+        .join(" ")
 }
 
 /// Collects the unit's raw skill lists with their verified role and localized names.
@@ -1111,6 +1104,11 @@ fn render_destination(
         .flex_col()
         .min_w(px(0.0))
         .gap_2()
+        .p_2()
+        .rounded_md()
+        .bg(colors::BG_CARD_SUBTLE)
+        .border(px(1.0))
+        .border_color(colors::BORDER_SUBTLE)
         .child(
             view()
                 .flex_row()
@@ -1524,6 +1522,9 @@ fn render_skill_row(
         .min_h(px(SKILL_ROW_HEIGHT))
         .justify_center()
         .gap_1()
+        .border_b_1()
+        .border_color(colors::BORDER_SUBTLE)
+        .pb_1()
         .child(
             view()
                 .flex_row()
@@ -1749,7 +1750,7 @@ fn render_picker_preview(
     })
 }
 
-/// Modal skill search used by both `Change…` and the shared learned `Add…` action.
+/// Modal skill search used by both Change and the shared learned Add actions.
 #[allow(clippy::too_many_arguments)]
 fn render_skill_picker_modal(
     state: Stored<AppState>,

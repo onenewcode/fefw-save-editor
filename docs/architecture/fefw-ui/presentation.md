@@ -65,6 +65,14 @@ Configuration is `<app_dir>/config.json`, history `<app_dir>/history/<workspace_
 logs `<app_dir>/logs/fefw-editor.log`. Entry point and surface share this resolver and recent-folder
 persistence. Native paths are retained without lossy Unix conversion.
 
+Standalone startup installs a non-blocking logger before the first frame at
+`<app_dir>/logs/fefw-editor.log`. It rotates at 4 MiB and retains four archives; its worker flushes
+buffered lines on normal exit. A non-blocking exclusive lock on the stable sibling
+`fefw-editor.lock` protects the active file and rotations for the writer's lifetime. Another
+instance using the same application directory falls back to stderr while the first writer owns
+the lock. If the directory, lock or log cannot be created or opened, logging also falls back to
+stderr and Settings shows the failure reason.
+
 ## Workbench and window policy
 
 One 204pt sidebar retains slot selection/Open at the top and independently scrolling editing and

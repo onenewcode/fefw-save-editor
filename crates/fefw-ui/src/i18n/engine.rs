@@ -635,7 +635,7 @@ mod tests {
         assert_eq!(engine.t("units.title").as_ref(), "Units & Stats");
         assert_eq!(
             engine.t("status.save_in_progress").as_ref(),
-            "Saving… the file is written on a background thread."
+            "Saving. The file is written on a background thread."
         );
 
         assert!(engine.set_locale("zh-CN"));
@@ -643,7 +643,7 @@ mod tests {
         assert_eq!(engine.t("units.title").as_ref(), "角色与属性");
         assert_eq!(
             engine.t("status.save_in_progress").as_ref(),
-            "正在保存…文件在后台线程写入。"
+            "正在保存，文件在后台线程写入。"
         );
 
         assert!(engine.set_locale("ja-JP"));

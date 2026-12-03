@@ -27,6 +27,7 @@ Workspace tests include headless UI tests. Native inspection uses the independen
 | Disk inconsistency | Capture bytes/lengths/hashes, external changes, save/restore and history recovery | Assert disk outcomes; isolate app paths and retain storage through worker teardown. |
 | Incorrect catalog | Bounded table/MSBT decoding, control preservation, identities, reports and deterministic pack/install | Synthetic layouts and fingerprints do not establish a production RomFS profile or complete identity set. |
 | Broken interaction or layout | Production mounting, focus, dialogs, geometry and mounted-node budgets | Headless evidence does not establish pixels, frame time or platform accessibility. |
+| Log diagnostics | Rotation, exclusive writer ownership, shutdown flushing, localized startup failures and open/reveal requests | A child process exercises writer exclusion; headless tests record requests without proving the platform opened the file. |
 | Platform rendering | Optional native interaction, cold-start and language/theme/window captures | Evidence applies to the inspected desktop; no screenshot comparison gate. |
 
 Real-resource validation needs original inputs, measured regions and independent identity/reference

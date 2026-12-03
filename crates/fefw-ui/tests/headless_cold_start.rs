@@ -91,6 +91,7 @@ fn standalone_cold_start_renders_eager_roster_and_tab_labels_before_resize() -> 
                 FefwSaveEditorAppProps {
                     app_dir: Some(app_dir.clone()).into(),
                     catalog_dir: None.into(),
+                    ..Default::default()
                 }
             }))
         })

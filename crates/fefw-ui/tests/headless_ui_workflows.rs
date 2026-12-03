@@ -8,6 +8,19 @@ fn visible_text(headless: &nsh_testing::Headless) -> String {
     headless.screen().texts().join("\n")
 }
 
+fn mounted_view_id(
+    headless: &nsh_testing::Headless,
+    test_id: &str,
+) -> Result<nsh_core::NodeId, String> {
+    headless
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|node| node.test_id.as_deref() == Some(test_id))
+        .map(|node| node.id)
+        .ok_or_else(|| format!("view {test_id:?} is mounted"))
+}
+
 #[test]
 fn welcome_screen_is_rendered_headlessly() -> Result<(), String> {
     let app = IsolatedApp::new("en-US", "dark", WorkspaceMode::Available);
@@ -92,41 +105,58 @@ fn shared_select_popups_match_the_trigger_without_covering_it() -> Result<(), St
     let _fixture = IsolatedApp::new("en-US", "dark", WorkspaceMode::AutoLoad);
     let mut app = start_headless_desktop();
     app.wait_for("Character Roster")?;
-    for field in [
-        "workspace-slot-select",
-        "settings-appearance",
-        "settings-language",
-    ] {
-        if field == "settings-appearance" {
-            support::press_recovery_action(&mut app, "Settings")?;
-            app.wait_for("role:dialog[Settings]")?;
-        }
-        let selector = format!("id:{field} >> role:combobox");
-        app.press(&selector)?;
-        app.wait_for("role:listbox")?;
-        assert!(app.settle(), "{field}: popup layout settles");
-        let trigger = app
-            .screen()
-            .layout(&selector)?
-            .expect("Select trigger")
-            .bounds;
-        let list = app
-            .screen()
-            .layout("role:listbox")?
-            .expect("Select list")
-            .bounds;
-        assert!(
-            list.size.width.0 <= trigger.size.width.0 + 0.5
-                && list.size.width.0 >= trigger.size.width.0 - 12.5,
-            "{field}: popup content must fit the trigger width, allowing for popup insets: {list:?} vs {trigger:?}",
-        );
-        assert!(
-            list.origin.y.0 >= trigger.origin.y.0 + trigger.size.height.0,
-            "{field}: popup must open below the trigger rather than covering it: {list:?} vs {trigger:?}",
-        );
-        app.press_key("escape")?;
-        app.wait_for_gone("role:listbox", std::time::Duration::from_secs(1))?;
-    }
+    let selector = "id:workspace-slot-select >> role:combobox";
+    app.press(selector)?;
+    app.wait_for("role:listbox")?;
+    assert!(app.settle(), "slot popup layout settles");
+    let trigger = app
+        .screen()
+        .layout(selector)?
+        .expect("slot Select trigger")
+        .bounds;
+    let list = app
+        .screen()
+        .layout("role:listbox")?
+        .expect("slot Select list")
+        .bounds;
+    assert!(
+        list.size.width.0 <= trigger.size.width.0 + 0.5
+            && list.size.width.0 >= trigger.size.width.0 - 12.5,
+        "slot popup content must fit the trigger width, allowing for popup insets: {list:?} vs {trigger:?}",
+    );
+    assert!(
+        list.origin.y.0 >= trigger.origin.y.0 + trigger.size.height.0,
+        "slot popup must open below the trigger rather than covering it: {list:?} vs {trigger:?}",
+    );
+    app.press_key("escape")?;
+    app.wait_for_gone("role:listbox", std::time::Duration::from_secs(1))?;
+    support::press_recovery_action(&mut app, "Settings")?;
+    app.wait_for("role:dialog[Settings]")?;
+    let selector = "id:settings-language >> role:combobox";
+    app.press(selector)?;
+    app.wait_for("role:listbox")?;
+    assert!(app.settle(), "language popup layout settles");
+    let trigger = app
+        .screen()
+        .layout(selector)?
+        .expect("language Select trigger")
+        .bounds;
+    let list = app
+        .screen()
+        .layout("role:listbox")?
+        .expect("language Select list")
+        .bounds;
+    assert!(
+        list.size.width.0 <= trigger.size.width.0 + 0.5
+            && list.size.width.0 >= trigger.size.width.0 - 12.5,
+        "language popup content must fit its trigger: {list:?} vs {trigger:?}",
+    );
+    assert!(
+        list.origin.y.0 >= trigger.origin.y.0 + trigger.size.height.0,
+        "language popup must open below its trigger: {list:?} vs {trigger:?}",
+    );
+    app.press_key("escape")?;
+    app.wait_for_gone("role:listbox", std::time::Duration::from_secs(1))?;
     Ok(())
 }
 
@@ -176,7 +206,8 @@ fn long_slot_names_fit_the_popup_and_keep_their_full_accessible_name() -> Result
 }
 
 #[test]
-fn settings_selects_keep_keyboard_focus_when_preferences_change() -> Result<(), String> {
+fn settings_radio_and_language_controls_keep_keyboard_behavior_when_preferences_change()
+-> Result<(), String> {
     let _app = IsolatedApp::new("en-US", "dark", WorkspaceMode::Available);
     let mut headless = start_headless_desktop();
     headless.wait_for("No Save File Loaded")?;
@@ -194,33 +225,25 @@ fn settings_selects_keep_keyboard_focus_when_preferences_change() -> Result<(), 
     support::press_recovery_action(&mut headless, "Settings")?;
     headless.wait_for("role:dialog[Settings]")?;
 
-    let appearance_trigger = headless
-        .screen()
-        .press_target("id:settings-appearance >> role:combobox")?
-        .expect("appearance select has a native trigger");
+    let appearance_group = mounted_view_id(&headless, "settings-appearance-options")?;
     let language_trigger = headless
         .screen()
         .press_target("id:settings-language >> role:combobox")?
         .expect("language select has a native trigger");
     headless.press_key("tab")?;
-    headless.press_key("enter")?;
-    headless.wait_for("role:listbox")?;
-    assert!(headless.screen().selected("role:option[Dark]")?);
-    headless.press_key("down")?;
-    headless.press_key("enter")?;
-    headless.wait_for("id:settings-appearance >> text:System")?;
-    headless.press_key("enter")?;
-    headless.wait_for("role:listbox")?;
-    assert!(headless.screen().selected("role:option[System]")?);
-    headless.press_key("down")?;
-    headless.press_key("enter")?;
+    headless.press_key("right")?;
+    headless.wait_for("id:settings-appearance-options >> role:radio[System]")?;
+    headless.press_key("right")?;
     headless.wait_for("id:settings-appearance >> text:Light")?;
-    assert_eq!(
+    assert!(
         headless
             .screen()
-            .press_target("id:settings-appearance >> role:combobox")?,
-        Some(appearance_trigger),
-        "appearance changes preserve the focused native trigger"
+            .selected("id:settings-appearance-options >> role:radio[Light]")?
+    );
+    assert_eq!(
+        mounted_view_id(&headless, "settings-appearance-options")?,
+        appearance_group,
+        "appearance changes preserve the mounted radio group"
     );
 
     headless.press_key("tab")?;
@@ -232,11 +255,9 @@ fn settings_selects_keep_keyboard_focus_when_preferences_change() -> Result<(), 
     headless.wait_for("id:settings-language >> text:简体中文")?;
     headless.wait_for("id:settings-appearance >> text:浅色")?;
     assert_eq!(
-        headless
-            .screen()
-            .press_target("id:settings-appearance >> role:combobox")?,
-        Some(appearance_trigger),
-        "locale changes translate the selected appearance without remounting its trigger"
+        mounted_view_id(&headless, "settings-appearance-options")?,
+        appearance_group,
+        "locale changes translate the selected appearance without remounting the radio group"
     );
     assert_eq!(
         headless
@@ -275,9 +296,7 @@ fn preference_persistence_failure_keeps_the_applied_value_and_recovers_in_place(
     let language_trigger = app
         .screen()
         .press_target("id:settings-language >> role:combobox")?;
-    let appearance_trigger = app
-        .screen()
-        .press_target("id:settings-appearance >> role:combobox")?;
+    let appearance_group = mounted_view_id(&app, "settings-appearance-options")?;
 
     let config_path = fixture.app_dir().join("config.json");
     std::fs::remove_file(&config_path).expect("remove this fixture's configuration");
@@ -291,10 +310,13 @@ fn preference_persistence_failure_keeps_the_applied_value_and_recovers_in_place(
             .press_target("id:settings-language >> role:combobox")?,
         language_trigger
     );
-    assert_eq!(
+    assert!(
         app.screen()
-            .press_target("id:settings-appearance >> role:combobox")?,
-        appearance_trigger
+            .selected("id:settings-appearance-options >> role:radio[Light]")?
+    );
+    assert_eq!(
+        mounted_view_id(&app, "settings-appearance-options")?,
+        appearance_group
     );
 
     std::fs::remove_dir(&config_path).expect("unblock this fixture's configuration");
@@ -309,9 +331,8 @@ fn preference_persistence_failure_keeps_the_applied_value_and_recovers_in_place(
         language_trigger
     );
     assert_eq!(
-        app.screen()
-            .press_target("id:settings-appearance >> role:combobox")?,
-        appearance_trigger
+        mounted_view_id(&app, "settings-appearance-options")?,
+        appearance_group
     );
     Ok(())
 }

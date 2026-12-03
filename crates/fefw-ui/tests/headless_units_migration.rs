@@ -276,9 +276,9 @@ fn shared_catalog_creates_a_unit_only_after_character_class_and_confirmation() -
     let mut app = start_headless_at(1180.0, 740.0);
     app.wait_for("id:roster-add")?;
     app.press("id:roster-add >> role:button")?;
-    app.wait_for("label:Search character name…")?;
+    app.wait_for("role:dialog[Add Character] >> label:Search character name")?;
     app.press("id:catalog-option-0")?;
-    app.wait_for("label:Search class name…")?;
+    app.wait_for("label:Search class name")?;
     app.press("id:catalog-option-0")?;
     app.press("role:button[Add Character]")?;
     app.wait_for_gone("id:inspector-sheet", Duration::from_secs(2))?;
@@ -292,20 +292,26 @@ fn changing_a_new_unit_character_clears_the_prior_class() -> Result<(), String> 
     let _fixture = IsolatedApp::new("en-US", "light", WorkspaceMode::AutoLoad);
     let mut app = start_headless_at(1180.0, 740.0);
     app.press("id:roster-add >> role:button")?;
-    app.type_text("label:Search character name…", "Leda")?;
+    app.type_text(
+        "role:dialog[Add Character] >> label:Search character name",
+        "Leda",
+    )?;
     app.wait_for("role:option[/^Leda /]")?;
     app.press("role:option[/^Leda /]")?;
-    app.type_text("label:Search class name…", "Hunter")?;
+    app.type_text("label:Search class name", "Hunter")?;
     app.wait_for("role:option[/^Hunter /]")?;
     app.press("role:option[/^Hunter /]")?;
     app.press("id:new-unit-change-character >> role:button")?;
-    app.wait_for("label:Search character name…")?;
+    app.wait_for("role:dialog[Add Character] >> label:Search character name")?;
     assert!(!app.screen().enabled("role:button[Add Character]")?);
-    app.type_text("label:Search character name…", "Sofia")?;
+    app.type_text(
+        "role:dialog[Add Character] >> label:Search character name",
+        "Sofia",
+    )?;
     app.wait_for("role:option[/^Sofia /]")?;
     app.press("role:option[/^Sofia /]")?;
     assert!(!app.screen().enabled("role:button[Add Character]")?);
-    app.type_text("label:Search class name…", "Hunter")?;
+    app.type_text("label:Search class name", "Hunter")?;
     app.wait_for("role:option[/^Hunter /]")?;
     app.press("role:option[/^Hunter /]")?;
     app.press("role:button[Add Character]")?;
@@ -362,8 +368,8 @@ fn skill_destinations_share_the_unit_detail_scroll_at_every_width() -> Result<()
                 "{destination} must use the full-height detail scroll at {width}"
             );
         }
-        app.wait_for("id:unit-skills-traits >> role:button[Add…]")?;
-        app.press("id:unit-skills-traits >> role:button[Add…]")?;
+        app.wait_for("id:unit-skills-traits >> role:button[Add]")?;
+        app.press("id:unit-skills-traits >> role:button[Add]")?;
         app.wait_for("id:catalog-search")?;
         app.press_key("escape")?;
         app.wait_for_gone("id:inspector-sheet", Duration::from_secs(3))?;

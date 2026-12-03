@@ -23,6 +23,7 @@ serde_yaml = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+tracing-appender = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { workspace = true, default-features = false }

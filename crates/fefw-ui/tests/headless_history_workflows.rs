@@ -64,7 +64,7 @@ fn history_lists_committed_versions_with_their_provenance() -> Result<(), String
 fn history_actions_enable_only_with_a_selected_version() -> Result<(), String> {
     let (app, mut headless) = open_history_with_versions()?;
 
-    for label in ["Compare", "Restore", "Export…", "Delete…"] {
+    for label in ["Compare", "Restore", "Export", "Delete"] {
         assert!(
             !headless
                 .screen()
@@ -84,19 +84,19 @@ fn history_actions_enable_only_with_a_selected_version() -> Result<(), String> {
         "restore is available for any selected committed version"
     );
     assert!(
-        !headless.screen().enabled("role:button[Delete…]")?,
+        !headless.screen().enabled("role:button[Delete]")?,
         "the current version must stay protected from deletion"
     );
 
     // An older intermediate save is deletable; the initial baseline never is.
     select_version(&mut headless, 2)?;
     assert!(
-        headless.screen().enabled("role:button[Delete…]")?,
+        headless.screen().enabled("role:button[Delete]")?,
         "an intermediate committed version may be deleted"
     );
     select_version(&mut headless, 1)?;
     assert!(
-        !headless.screen().enabled("role:button[Delete…]")?,
+        !headless.screen().enabled("role:button[Delete]")?,
         "the initial baseline must stay protected from deletion"
     );
     assert!(
@@ -112,7 +112,7 @@ fn history_delete_asks_for_confirmation_and_removes_only_that_version() -> Resul
 
     select_version(&mut headless, 2)?;
     headless.answer_dialogs_myself();
-    headless.press("role:button[Delete…]")?;
+    headless.press("role:button[Delete]")?;
     assert_eq!(
         headless
             .pending_dialog()
@@ -123,14 +123,14 @@ fn history_delete_asks_for_confirmation_and_removes_only_that_version() -> Resul
     assert!(headless.pending_dialog().is_none());
     headless.wait_for("role:button[/Version #2 · /]")?;
 
-    headless.press("role:button[Delete…]")?;
+    headless.press("role:button[Delete]")?;
     assert_eq!(
         headless
             .pending_dialog()
             .and_then(|dialog| dialog.title.as_deref()),
         Some("Confirm delete")
     );
-    headless.answer_dialog(nsh_testing::DialogAnswer::Press("Delete…".to_owned()))?;
+    headless.answer_dialog(nsh_testing::DialogAnswer::Press("Delete".to_owned()))?;
     headless.wait_for("text:/Version #2 deleted/")?;
     headless.wait_for_gone(
         "role:button[/Version #2 · /]",
@@ -144,13 +144,13 @@ fn history_delete_asks_for_confirmation_and_removes_only_that_version() -> Resul
 fn history_filter_and_sort_narrow_the_visible_catalog() -> Result<(), String> {
     let (_app, mut headless) = open_history_with_versions()?;
 
-    headless.type_text("Filter versions…", "2")?;
+    headless.type_text("Filter versions", "2")?;
     headless.wait_for("role:button[/Version #2 · /]")?;
     assert!(
         !headless.screen().matches("role:button[/Version #3 · /]")?,
         "a numeric filter must hide versions whose number does not match"
     );
-    headless.clear("Filter versions…")?;
+    headless.clear("Filter versions")?;
     headless.wait_for("role:button[/Version #4 · /]")?;
 
     // The sort action is a real toggle over the live catalog.
@@ -190,9 +190,9 @@ fn history_filter_and_sort_narrow_the_visible_catalog() -> Result<(), String> {
 fn history_filter_survives_a_tab_switch() -> Result<(), String> {
     let (_app, mut headless) = open_history_with_versions()?;
 
-    headless.type_text("Filter versions…", "3")?;
+    headless.type_text("Filter versions", "3")?;
     assert_eq!(
-        headless.screen().input_text("Filter versions…")?,
+        headless.screen().input_text("Filter versions")?,
         Some("3"),
         "the filter input retains typed state"
     );
@@ -203,7 +203,7 @@ fn history_filter_survives_a_tab_switch() -> Result<(), String> {
     headless.wait_for("Version History Catalog")?;
 
     assert_eq!(
-        headless.screen().input_text("Filter versions…")?,
+        headless.screen().input_text("Filter versions")?,
         Some("3"),
         "the history filter must survive a tab switch instead of resetting the catalog"
     );

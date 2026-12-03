@@ -72,6 +72,7 @@ fn start_in(app_dir: &Path) -> Headless {
             FefwSaveEditorAppProps {
                 app_dir: Some(app_dir.clone()).into(),
                 catalog_dir: None.into(),
+                ..Default::default()
             }
         }))
     })
@@ -240,10 +241,12 @@ fn app_directory_is_applied_before_last_session_and_kept_for_preferences() -> Re
     first.press("id:open-settings >> role:button")?;
     first.wait_for("role:dialog[Settings]")?;
     first.wait_for("id:settings-appearance >> text:Dark")?;
-    first.press("id:settings-appearance >> role:combobox")?;
-    first.wait_for("role:listbox")?;
-    assert!(first.screen().selected("role:option[Dark]")?);
-    first.press("role:option[Light]")?;
+    assert!(
+        first
+            .screen()
+            .selected("id:settings-appearance >> role:radio[Dark]")?
+    );
+    first.press("id:settings-appearance >> role:radio[Light]")?;
     first.wait_for("id:settings-appearance >> text:Light")?;
 
     let persisted: AppConfig = serde_json::from_slice(

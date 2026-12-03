@@ -253,9 +253,9 @@ pub mod layout {
     pub const INSPECTOR_WIDTH: f32 = 300.0;
     pub const CONTROL_HEIGHT: f32 = 32.0;
     pub const NAV_ROW_HEIGHT: f32 = 36.0;
-    /// Compact preferences dialog with aligned label and Select lanes.
-    pub const PREFERENCES_WIDTH: f32 = 528.0;
-    pub const PREFERENCES_SELECT_WIDTH: f32 = 160.0;
+    /// Compact preferences dialog with room for the three-option appearance control.
+    pub const PREFERENCES_WIDTH: f32 = 560.0;
+    pub const PREFERENCES_CONTROL_WIDTH: f32 = 286.0;
 }
 
 #[cfg(test)]

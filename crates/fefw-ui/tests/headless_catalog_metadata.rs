@@ -20,7 +20,7 @@ fn legacy_catalogs_explain_empty_item_skill_and_convoy_choices() -> Result<(), S
     headless.press("id:inspector-sheet-close >> role:button")?;
     headless.wait_for_gone("id:inspector-sheet", Duration::from_secs(3))?;
     headless.press("role:tab[Skills]")?;
-    headless.press("role:button[Add…] >> nth=0")?;
+    headless.press("id:unit-skills-arts >> role:button[Add]")?;
     headless.wait_for(DEFINITIONS_REQUIRED)?;
     headless.type_text("label:Search skill name", "0x06572A0C")?;
     headless.wait_for(DEFINITIONS_REQUIRED)?;
@@ -28,7 +28,7 @@ fn legacy_catalogs_explain_empty_item_skill_and_convoy_choices() -> Result<(), S
     headless.press("id:inspector-sheet-close >> role:button")?;
     headless.wait_for_gone("id:inspector-sheet", Duration::from_secs(3))?;
     headless.press("role:button[Convoy]")?;
-    headless.press("role:button[Add Item…]")?;
+    headless.press("role:button[Add Item]")?;
     headless.wait_for(DEFINITIONS_REQUIRED)?;
     assert!(!headless.screen().matches("id:convoy-option-0")?);
     Ok(())
@@ -71,7 +71,7 @@ fn descriptions_preserve_paragraphs_and_report_unresolved_effects() -> Result<()
         headless.press("id:inspector-sheet-close >> role:button")?;
         headless.wait_for_gone("id:inspector-sheet", Duration::from_secs(3))?;
         headless.press("role:tab[Skills]")?;
-        headless.press("role:button[Add…] >> nth=0")?;
+        headless.press("id:unit-skills-arts >> role:button[Add]")?;
         headless.type_text("label:Search skill name", "0xCD7E6704")?;
         headless.wait_for("id:skill-option-0")?;
         headless.press("id:skill-option-0")?;
@@ -94,7 +94,7 @@ fn unavailable_skill_has_a_read_only_description_preview() -> Result<(), String>
     let before = std::fs::read(&auto).map_err(|error| error.to_string())?;
     let mut app = support::start_headless_desktop();
     app.press("role:tab[Skills]")?;
-    app.press("role:button[Add…] >> nth=0")?;
+    app.press("id:unit-skills-arts >> role:button[Add]")?;
     app.type_text("label:Search skill name", "0x00199DFE")?;
     app.wait_for("id:skill-option-0")?;
     assert!(
